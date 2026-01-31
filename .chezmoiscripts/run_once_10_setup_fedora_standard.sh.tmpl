@@ -1,0 +1,59 @@
+{{- if eq .machine.profile "linux-standard" -}}
+#!/bin/bash
+# =============================================================================
+# Fedora Standard - Dependencies Installation Script
+# =============================================================================
+# This script runs automatically via chezmoi on first apply for this profile.
+# =============================================================================
+
+set -eufo pipefail
+
+echo "[chezmoi] Installing Fedora Standard dependencies via dnf..."
+
+# Translating package list from apt to dnf
+sudo dnf install -y \
+    zsh \
+    git \
+    curl \
+    wget \
+    tmux \
+    fzf \
+    neovim \
+    fd-find \
+    ripgrep \
+    jq \
+    unzip \
+    bat \
+    fontconfig \
+    starship \
+    zoxide \
+    eza \
+    vivid \
+    util-linux-user # For chsh
+
+echo "[chezmoi] Packages installed"
+
+# Install Oh-My-Zsh if not present
+if [[ ! -d "$HOME/.oh-my-zsh" ]]; then
+    echo "[chezmoi] Installing Oh-My-Zsh..."
+    sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+fi
+
+# Install Zsh plugins
+ZSH_CUSTOM="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}"
+
+if [[ ! -d "$ZSH_CUSTOM/plugins/zsh-autosuggestions" ]]; then
+    git clone https://github.com/zsh-users/zsh-autosuggestions "$ZSH_CUSTOM/plugins/zsh-autosuggestions"
+fi
+
+if [[ ! -d "$ZSH_CUSTOM/plugins/zsh-syntax-highlighting" ]]; then
+    git clone https://github.com/zsh-users/zsh-syntax-highlighting "$ZSH_CUSTOM/plugins/zsh-syntax-highlighting"
+fi
+
+# Install TPM (Tmux Plugin Manager)
+if [[ ! -d "$HOME/.tmux/plugins/tpm" ]]; then
+    git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
+fi
+
+echo "[chezmoi] Fedora Standard setup complete!"
+{{- end -}}
