@@ -37,9 +37,20 @@ fi
 # Resolve project directory
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
-# Make absolute
+# Make absolute.
+# Prefer the CURRENT working directory over PROJECT_DIR: an agent working inside
+# .claude/worktrees/agent-*/ receives a relative path, and prefixing it with
+# CLAUDE_PROJECT_DIR (the ORIGINAL checkout) lands it in the wrong tree. The
+# manifest walk then finds nothing, has_test_infra sees the outer root, and the
+# hook falsely reports "no test infrastructure" -- which soft-blocked every
+# web/** edit for a whole frontend sprint even though web/package.json declares
+# a test script. Fall back to PROJECT_DIR when the cwd-relative path is absent.
 if [[ "$FILE_PATH" != /* ]]; then
-  FILE_PATH="$PROJECT_DIR/$FILE_PATH"
+  if [ -e "${PWD}/${FILE_PATH}" ]; then
+    FILE_PATH="${PWD}/${FILE_PATH}"
+  else
+    FILE_PATH="$PROJECT_DIR/$FILE_PATH"
+  fi
 fi
 
 # Source shared detection library
@@ -194,7 +205,13 @@ fi
 
 # === TEST FILE DISCOVERY ===
 
-find_test_candidates "$FILE_PATH" "$PROJECT_DIR"
+# Use EFFECTIVE_ROOT (set above from the nearest manifest), NOT PROJECT_DIR.
+# CLAUDE_PROJECT_DIR points at the ORIGINAL checkout, so for an agent working
+# inside .claude/worktrees/agent-*/ every candidate path lands in the wrong
+# tree and a legitimately test-first file is falsely blocked.
+# This has been fixed on the DEPLOYED copy four times and reverted every time
+# by `chezmoi apply` — the fix belongs here, in the chezmoi source.
+find_test_candidates "$FILE_PATH" "$EFFECTIVE_ROOT"
 
 # Check if any test file exists
 for candidate in "${TEST_CANDIDATES[@]}"; do
