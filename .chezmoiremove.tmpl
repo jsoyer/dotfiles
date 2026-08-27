@@ -5,3 +5,10 @@
 {{- if stat (joinPath .chezmoi.homeDir ".agents") }}
 .agents
 {{- end }}
+
+# media_automation is NAS-only (REDACTED-HOST / REDACTED-HOST). serie_renommer.py
+# was added after the ignore list and leaked onto other machines, including
+# Mac Pro. Ignore stops re-apply; this deletes the leftover.
+{{- if and (not (or (eq .chezmoi.hostname "REDACTED-HOST") (eq .chezmoi.hostname "REDACTED-HOST"))) (stat (joinPath .chezmoi.homeDir "bin/serie_renommer.py")) }}
+bin/serie_renommer.py
+{{- end }}
