@@ -16,8 +16,11 @@ without failing the run. Python 3.9, stdlib only.
 import argparse
 import importlib.util
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -39,6 +42,7 @@ UNIX_PROBE = "curl -s -o /dev/null -w '%{http_code}' --max-time 10 " + URL
 WINDOWS_PROBE = 'curl.exe -s -o NUL -w "%{http_code}" --max-time 10 ' + URL
 SSH_PREFIX = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 OUTPUT_CAP = 64  # bytes of remote stdout ever looked at
+TIMEOUT = 30  # seconds before the ssh child is killed
 HTTP_CODE = re.compile(r"^[0-9]{3}$")
 
 Runner = Callable[[Sequence[str]], Tuple[int, str]]
@@ -61,6 +65,7 @@ def load_inventory(path: str) -> Dict[str, Any]:
 def select_hosts(
     data: Dict[str, Any], only: Optional[Sequence[str]] = None
 ) -> List[Host]:
+    """Agent-kind hosts with an ssh_user; ValueError when such a host lacks tailnet_name."""
     wanted = set(only or [])
     out = []
     for alias, entry in data.get("hosts", {}).items():
@@ -68,10 +73,20 @@ def select_hosts(
             continue
         user = entry.get("ssh_user")
         if entry.get("kind") in AGENT_KINDS and user:
-            out.append(
-                Host(alias, str(user), str(entry["tailnet_name"]), entry["kind"])
-            )
+            target = entry.get("tailnet_name")
+            if not target:
+                raise ValueError("host %s has no tailnet_name" % alias)
+            out.append(Host(alias, str(user), str(target), entry["kind"]))
     return out
+
+
+def skip_reason(entry: Dict[str, Any]) -> Optional[str]:
+    """Why an inventory entry is never probed (None when it is)."""
+    if entry.get("kind") not in AGENT_KINDS:
+        return "kind %r is not an agent kind" % entry.get("kind")
+    if not entry.get("ssh_user"):
+        return "no ssh_user"
+    return None
 
 
 def ssh_argv(host: Host) -> List[str]:
@@ -80,10 +95,38 @@ def ssh_argv(host: Host) -> List[str]:
 
 
 def default_runner(argv: Sequence[str]) -> Tuple[int, str]:
-    proc = subprocess.run(
-        list(argv), capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL
+    """Run argv; keep at most OUTPUT_CAP bytes of stdout (the rest is drained and dropped),
+    discard stderr, kill the child after TIMEOUT seconds (-> TimeoutExpired)."""
+    proc = subprocess.Popen(
+        list(argv),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     )
-    return proc.returncode, proc.stdout[:OUTPUT_CAP]
+    timed_out = threading.Event()
+
+    def _kill() -> None:
+        timed_out.set()
+        proc.kill()
+
+    timer = threading.Timer(TIMEOUT, _kill)
+    timer.start()
+    try:
+        assert proc.stdout is not None
+        head = proc.stdout.read(OUTPUT_CAP)
+        while proc.stdout.read(65536):
+            pass
+        rc = proc.wait()
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(list(argv), TIMEOUT)
+    return rc, head.decode("utf-8", "replace")
 
 
 def classify(rc: int, stdout: str) -> Tuple[str, str]:
@@ -126,23 +169,39 @@ def main(
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    data = load_inventory(args.inventory)
-    unknown = [h for h in args.host if h not in data.get("hosts", {})]
+    try:
+        data = load_inventory(args.inventory)
+    except Exception as exc:  # noqa: BLE001 (InventoryError lives in a dynamically loaded module)
+        err.write("telegram_egress_check: %s\n" % exc)
+        return 2
+    inventory = data.get("hosts", {})
+    unknown = [h for h in args.host if h not in inventory]
     if unknown:
         err.write("telegram_egress_check: unknown host(s): %s\n" % ", ".join(unknown))
         return 2
-    hosts = select_hosts(data, args.host)
+    filtered = [
+        "%s (%s)" % (h, skip_reason(inventory[h]))
+        for h in args.host
+        if skip_reason(inventory[h])
+    ]
+    if filtered:
+        err.write(
+            "telegram_egress_check: host(s) not probed: %s\n" % ", ".join(filtered)
+        )
+        return 2
+    try:
+        hosts = select_hosts(data, args.host)
+    except ValueError as exc:
+        err.write("telegram_egress_check: %s\n" % exc)
+        return 2
     if args.dry_run:
         for host in hosts:
-            out.write(
-                "%s\t%s\n"
-                % (
-                    host.alias,
-                    " ".join(repr(a) if " " in a else a for a in ssh_argv(host)),
-                )
-            )
+            out.write("%s\t%s\n" % (host.alias, shlex.join(ssh_argv(host))))
         return 0
 
+    if runner is None and shutil.which("ssh") is None:
+        err.write("telegram_egress_check: ssh not found in PATH\n")
+        return 2
     run = runner or default_runner
     width = max([len(h.alias) for h in hosts] + [4])
     out.write("%-*s  %-11s  %s\n" % (width, "host", "result", "http_code"))

@@ -188,6 +188,60 @@ class EgressCheck(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("unreachable", out)
 
+    def test_ssh_missing_is_a_usage_error(self):
+        from unittest import mock
+
+        with mock.patch.object(egress.shutil, "which", return_value=None):
+            code, out, err = self.go([], None)
+        self.assertEqual(code, 2)
+        self.assertIn("ssh", err)
+        self.assertEqual(out, "")
+
+    def test_requested_host_that_is_filtered_out_is_an_error_with_reason(self):
+        rec = Recorder({})
+        code, _, err = self.go(["--host", "fw"], rec)
+        self.assertEqual(code, 2)
+        self.assertIn("not an agent kind", err)
+        code, _, err = self.go(["--host", "nouser"], rec)
+        self.assertEqual(code, 2)
+        self.assertIn("no ssh_user", err)
+        self.assertEqual(rec.calls, [])
+
+    def test_missing_tailnet_name_is_a_clear_error(self):
+        inv = INVENTORY.replace("    tailnet_name: linux1-ts\n", "")
+        rec = Recorder({})
+        code, _, err = self.go([], rec, inventory=inv)
+        self.assertEqual(code, 2)
+        self.assertIn("linux1", err)
+        self.assertIn("tailnet_name", err)
+
+    def test_dry_run_quotes_the_probe_with_shlex(self):
+        import shlex
+
+        _, out, _ = self.go(["--dry-run", "--host", "linux1"], Recorder({}))
+        cmd = out.split("\t", 1)[1].strip()
+        self.assertEqual(shlex.split(cmd), egress.ssh_argv(egress.select_hosts(
+            egress.load_inventory(str(Path(self.tmp) / "fleet.yml")), ["linux1"])[0]))
+
+    def test_default_runner_truncates_huge_stdout(self):
+        rc, out = egress.default_runner(
+            ["sh", "-c", "head -c 5000000 /dev/zero | tr '\\0' 'A'"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(out), egress.OUTPUT_CAP)
+
+    def test_default_runner_timeout_kills_child_and_is_unreachable(self):
+        from unittest import mock
+
+        with mock.patch.object(egress, "TIMEOUT", 0.3):
+            with self.assertRaises(egress.subprocess.TimeoutExpired):
+                egress.default_runner(["sh", "-c", "sleep 5"])
+            host = egress.Host("h", "u", "t", "chezmoi-linux")
+            self.assertEqual(
+                egress.check_host(host, lambda argv: egress.default_runner(["sh", "-c", "sleep 5"])),
+                ("unreachable", "-"),
+            )
+
     def test_shipped_inventory_selects_agent_hosts_only(self):
         hosts = egress.select_hosts(egress.load_inventory(str(FLEET_YML)))
         self.assertTrue(hosts)
