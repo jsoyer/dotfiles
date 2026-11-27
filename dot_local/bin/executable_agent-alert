@@ -134,6 +134,26 @@ resolve_telegram() {
   fi
 }
 
+# stdin -> stdout, at most 3900 bytes, never ending inside a UTF-8 character.
+# Byte-wise in the C locale (bash 3.2 / macOS safe): drop a trailing incomplete sequence.
+cap_text() {
+  local LC_ALL=C s c b n back=1 need=1
+  s="$(cat; printf x)"; s="${s%x}"
+  if (( ${#s} > 3900 )); then
+    s="${s:0:3900}"; n=${#s}
+    while (( back <= 4 && back <= n )); do
+      c="${s:n-back:1}"; b=$(( $(printf '%d' "'$c") & 255 ))
+      (( b >= 128 && b < 192 )) || break   # continuation byte: keep looking for the lead
+      back=$((back + 1))
+    done
+    if (( back <= 4 && back <= n )); then
+      if (( b >= 240 )); then need=4; elif (( b >= 224 )); then need=3; elif (( b >= 192 )); then need=2; fi
+      (( back >= need )) || s="${s:0:n-back}"
+    fi
+  fi
+  printf '%s' "$s"
+}
+
 # POST one message; $1 = topic id (may be empty), $2 = text file. Prints the HTTP code.
 tg_post() {
   {
@@ -153,12 +173,12 @@ send_telegram() {
   fi
   [[ "$TG_CHAT" =~ $CHAT_RE ]] || { warn "telegram chat id is not a supergroup id (-100...), nothing sent"; return 1; }
   [[ "$PRIO" != high ]] || urgent="[URGENT] "
-  printf '[%s] %s%s\n%s' "$(hostname)" "$urgent" "$TITLE" "$MSG" | head -c 3900 > "$TGFILE"
+  printf '[%s] %s%s\n%s' "$(hostname)" "$urgent" "$TITLE" "$MSG" | cap_text > "$TGFILE"
   code="$(tg_post "$TG_THREAD" "$TGFILE")"; rc=$?
   [[ $rc -eq 0 && "$code" == 200 ]] && return 0
   # Topic gone: resend once to General rather than losing the alert (body is never printed).
   if [[ $rc -eq 0 && "$code" == 400 && -n "$TG_THREAD" ]] && grep -qi thread "$RESPFILE" 2>/dev/null; then
-    { printf '[sujet %s introuvable] ' "$CATEGORY"; cat "$TGFILE"; } | head -c 3900 > "$TGFILE2"
+    { printf '[sujet %s introuvable] ' "$CATEGORY"; cat "$TGFILE"; } | cap_text > "$TGFILE2"
     code="$(tg_post "" "$TGFILE2")"; rc=$?
     [[ $rc -eq 0 && "$code" == 200 ]] && return 0
   fi
@@ -176,14 +196,24 @@ configure() {
   local target="${HOME}/.config/agent-alert.conf" backend url tok chat c th ntfy_keep="" lines=""
   if [[ "$SYSTEM" -eq 1 ]]; then
     target=/etc/agent-alert.conf
-    [[ "$EUID" -eq 0 ]] || exec sudo -E "$0" --configure --system
+    if [[ "$EUID" -ne 0 ]]; then
+      local self="$0"
+      case "$self" in
+        /*) ;;
+        */*) self="$(cd "$(dirname "$self")" && pwd)/$(basename "$self")" ;;
+        *) if [[ -f "$PWD/$self" ]]; then self="$PWD/$self"; else self="$(command -v "$self")"; fi ;;
+      esac
+      exec sudo -E "$self" --configure --system
+    fi
   fi
   printf 'Backend [telegram/ntfy/none] (default telegram): '; read -r backend
   backend="${backend:-telegram}"
   mkdir -p "$(dirname "$target")"
   ntfy_keep="$(existing_ntfy_lines "$target")"
-  [[ ! -f "$target" ]] || cp -p "$target" "${target}.bak"
   umask 077
+  if [[ -f "$target" ]]; then
+    cp "$target" "${target}.bak" && chmod 600 "${target}.bak"   # may hold a token: never 0644
+  fi
   case "$backend" in
     telegram)
       printf 'Bot token (hidden): '; read -rs tok; echo

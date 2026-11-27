@@ -547,6 +547,70 @@ class AgentAlertMulti(AgentAlert):
             self.assert_no_secret(sb, r, TG_TOKEN, short)
 
 
+    # ---- review round 1
+    def _tg_box(self):
+        return self.box(
+            'ALERT_BACKEND="telegram"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n'
+            'ALERT_TELEGRAM_CHAT_ID="%s"\n' % (TG_TOKEN, CHAT)
+        )
+
+    def test_truncation_never_splits_a_utf8_character(self):
+        for unit in ("€", "é", "\U0001F600"):
+            for pad in range(0, 4):
+                sb = self._tg_box()
+                r = sb.run("agent-alert", "a" * pad + unit * 4000)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                raw = (sb.stubs / "curl.body").read_bytes()
+                raw.decode("utf-8")  # raises when a character was split
+                self.assertLessEqual(len(raw), 3900)
+                self.assertGreater(len(raw), 3800)
+
+    def test_configure_backup_is_0600(self):
+        sb = self.box()
+        conf = sb.home / ".config/agent-alert.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text('ALERT_TELEGRAM_BOT_TOKEN="%s"\n' % TG_TOKEN)
+        conf.chmod(0o644)
+        r = sb.run(
+            "agent-alert", "--configure",
+            stdin="telegram\n%s\n%s\n\n\n\n\n" % (TG_TOKEN, CHAT),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        bak = conf.with_name(conf.name + ".bak")
+        self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(conf.stat().st_mode), 0o600)
+
+    def test_system_configure_re_execs_sudo_with_an_absolute_path(self):
+        import os
+        import subprocess
+
+        if os.geteuid() == 0:
+            self.skipTest("needs a non-root caller")
+        sb = self.box()
+        (sb.stubs / "sudo").write_text('#!/bin/sh\necho "sudo $*" >> "$STUB_LOG"\n')
+        (sb.stubs / "sudo").chmod(0o755)
+        subprocess.run(
+            ["bash", "executable_agent-alert", "--configure", "--system"],
+            env=sb.env, cwd=str(BIN), input="none\n",
+            capture_output=True, text=True, timeout=60,
+        )
+        line = [x for x in sb.calls().splitlines() if x.startswith("sudo")][0]
+        self.assertIn(" -E %s/executable_agent-alert " % BIN, line)
+
+    def test_title_with_quote_and_backslash_keeps_curl_config_well_formed(self):
+        line_re = re.compile(r'^[a-z-]+ = "(?:[^"\\]|\\.)*"$')
+        sb = self.box(
+            'ALERT_BACKEND="ntfy,telegram"\nALERT_NTFY_URL="https://ntfy.example/t"\n'
+            'ALERT_TELEGRAM_BOT_TOKEN="%s"\nALERT_TELEGRAM_CHAT_ID="%s"\n' % (TG_TOKEN, CHAT)
+        )
+        r = sb.run("agent-alert", "--title", 'say "hi" \\ \\" end', "msg")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n in (1, 2):
+            text = (sb.stubs / ("curl.%d.stdin" % n)).read_text()
+            for line in text.splitlines():
+                self.assertRegex(line, line_re)
+
+
 class Bash32Portability(unittest.TestCase):
     FORBIDDEN = [
         r"declare\s+-A",
