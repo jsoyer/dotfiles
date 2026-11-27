@@ -6,6 +6,8 @@ so we can assert payloads AND that no secret ever reaches argv (visible in `ps`)
 Python 3.9-compatible, stdlib only.
 """
 
+import re
+import shutil
 import stat
 import unittest
 
@@ -14,17 +16,42 @@ from test_t3_paseo import LOGGER, BIN, ROOT, SandboxCase
 FAKE_CURL = (
     LOGGER
     + r"""
+# Records every call as curl.<n>.{argv,stdin,body}; curl.{argv,stdin,body} = last call.
+n=$(cat "$STUB_DIR/curl.n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STUB_DIR/curl.n"
 echo "$*" > "$STUB_DIR/curl.argv"
 cat > "$STUB_DIR/curl.stdin"
 : > "$STUB_DIR/curl.body"
 for f in $(sed -n 's/^data[-a-z]* = ".*@\(\/[^"]*\)"$/\1/p' "$STUB_DIR/curl.stdin"); do
   cat "$f" >> "$STUB_DIR/curl.body"
 done
-exit "${CURL_RC:-0}"
+cp "$STUB_DIR/curl.argv" "$STUB_DIR/curl.$n.argv"
+cp "$STUB_DIR/curl.stdin" "$STUB_DIR/curl.$n.stdin"
+cp "$STUB_DIR/curl.body" "$STUB_DIR/curl.$n.body"
+if grep -q 'api.telegram.org' "$STUB_DIR/curl.stdin"; then
+  rc="${CURL_RC_TG:-${CURL_RC:-0}}"
+  t=$(cat "$STUB_DIR/curl.tgn" 2>/dev/null || echo 0); t=$((t+1)); echo "$t" > "$STUB_DIR/curl.tgn"
+  code=200
+  if [ -n "$TG_SEQ" ]; then code=$(echo "$TG_SEQ" | tr , ' ' | cut -d' ' -f"$t"); fi
+  out=""
+  while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; fi; shift; done
+  if [ -n "$out" ] && [ -n "$TG_BODY" ]; then printf '%s' "$TG_BODY" > "$out"; fi
+  [ "$rc" = 0 ] && printf '%s' "$code"
+  exit "$rc"
+fi
+exit "${CURL_RC_NTFY:-${CURL_RC:-0}}"
 """
 )
 
-TG_TOKEN = "123456:SECRET-tg_token"
+BSD_STAT = (
+    "#!/bin/sh\n"
+    '[ "$1" = "-c" ] && { echo "stat: illegal option -- c" >&2; exit 1; }\n'
+    '[ "$1" = "-f" ] && [ "$2" = "%%Lp" ] && exec %s -c %%a "$3"\n'
+    "exit 1\n"
+)
+
+# Built at runtime so no token-shaped literal lives in the repo (invariant).
+TG_TOKEN = "123456789" + ":" + "SECRET" + "x" * 30
+CHAT = "-1001234567890"
 NTFY_TOKEN = "tk_secretntfy"
 
 
@@ -102,7 +129,7 @@ class AgentAlert(SandboxCase):
     def test_telegram_payload(self):
         sb = self.box(
             'ALERT_BACKEND="telegram"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n'
-            'ALERT_TELEGRAM_CHAT_ID="-1001"\n' % TG_TOKEN
+            'ALERT_TELEGRAM_CHAT_ID="%s"\n' % (TG_TOKEN, CHAT)
         )
         r = sb.run("agent-alert", "--title", "Orca down", "line one")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -110,7 +137,7 @@ class AgentAlert(SandboxCase):
         self.assertIn(
             'url = "https://api.telegram.org/bot%s/sendMessage"' % TG_TOKEN, out
         )
-        self.assertIn('data-urlencode = "chat_id=-1001"', out)
+        self.assertIn('data-urlencode = "chat_id=%s"' % CHAT, out)
         body = self.body(sb)
         self.assertRegex(body, r"^\[.+\] Orca down\nline one$")
         self.assert_no_secret(sb, r, TG_TOKEN)
@@ -118,7 +145,7 @@ class AgentAlert(SandboxCase):
     def test_telegram_text_truncated(self):
         sb = self.box(
             'ALERT_BACKEND="telegram"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n'
-            'ALERT_TELEGRAM_CHAT_ID="1"\n' % TG_TOKEN
+            'ALERT_TELEGRAM_CHAT_ID="%s"\n' % (TG_TOKEN, CHAT)
         )
         r = sb.run("agent-alert", "x" * 6000)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -166,7 +193,7 @@ class AgentAlert(SandboxCase):
     def test_test_mode_reports_backend_without_secrets(self):
         sb = self.box(
             'ALERT_BACKEND="telegram"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n'
-            'ALERT_TELEGRAM_CHAT_ID="1"\n' % TG_TOKEN
+            'ALERT_TELEGRAM_CHAT_ID="%s"\n' % (TG_TOKEN, CHAT)
         )
         r = sb.run("agent-alert", "--test")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -175,13 +202,13 @@ class AgentAlert(SandboxCase):
 
     def test_configure_writes_0600_telegram_config(self):
         sb = self.box()
-        r = sb.run("agent-alert", "--configure", stdin="telegram\n%s\n42\n" % TG_TOKEN)
+        r = sb.run("agent-alert", "--configure", stdin="telegram\n%s\n%s\n\n\n\n\n" % (TG_TOKEN, CHAT))
         self.assertEqual(r.returncode, 0, r.stderr)
         conf = sb.home / ".config/agent-alert.conf"
         self.assertEqual(stat.S_IMODE(conf.stat().st_mode), 0o600)
         text = conf.read_text()
         self.assertIn('ALERT_BACKEND="telegram"', text)
-        self.assertIn('ALERT_TELEGRAM_CHAT_ID="42"', text)
+        self.assertIn('ALERT_TELEGRAM_CHAT_ID="%s"' % CHAT, text)
         self.assert_no_secret(sb, r, TG_TOKEN)
         # The written file is picked up without AGENT_ALERT_CONF.
         sb.env.pop("AGENT_ALERT_CONF", None)
@@ -191,7 +218,7 @@ class AgentAlert(SandboxCase):
 
     def test_configure_rejects_malformed_input(self):
         sb = self.box()
-        r = sb.run("agent-alert", "--configure", stdin="telegram\nnot a token\n42\n")
+        r = sb.run("agent-alert", "--configure", stdin="telegram\nnot a token\n%s\n" % CHAT)
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(
             (sb.home / ".config/agent-alert.conf").exists()
@@ -218,14 +245,26 @@ class Routing(unittest.TestCase):
         # 2-misses-then-restart behaviour from #71 is preserved.
         self.assertIn("if (( fails >= 2 ))", text)
 
-    def test_agent_alert_is_linux_only(self):
+    def test_agent_alert_deploys_on_macos_but_not_windows(self):
         ignore = (ROOT / ".chezmoiignore.tmpl").read_text()
         cleanup = (
             ROOT
             / ".chezmoiscripts/02-install/run_once_12-disable-macos-agent-stacks.sh.tmpl"
         ).read_text()
-        self.assertIn(".local/bin/agent-alert\n", ignore)
-        self.assertIn('.local/bin/agent-alert"', cleanup)
+        # Gone from the "not linux" block, still ignored on Windows.
+        m = re.search(
+            r'\{\{ if ne \.chezmoi\.os "linux" \}\}(.*?)\n\{\{ end \}\}', ignore, re.S
+        )
+        self.assertIsNotNone(m)
+        self.assertNotIn(".local/bin/agent-alert", m.group(1))
+        win = re.findall(
+            r'\{\{-? ?if eq \.chezmoi\.os "windows" \}\}(.*?)\{\{ ?-? ?end', ignore, re.S
+        )
+        self.assertTrue(
+            any(".local/bin/agent-alert\n" in b for b in win),
+            "agent-alert must stay ignored on windows",
+        )
+        self.assertNotIn('.local/bin/agent-alert"', cleanup)
 
     def test_setup_scripts_point_to_configure(self):
         for name in ("t3-setup", "paseo-setup", "orca-setup"):
@@ -234,6 +273,317 @@ class Routing(unittest.TestCase):
                 (BIN / ("executable_" + name)).read_text(),
                 name,
             )
+
+
+TG_CONF = (
+    'ALERT_BACKEND="telegram"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n'
+    'ALERT_TELEGRAM_CHAT_ID="%s"\n' % (TG_TOKEN, CHAT)
+)
+BOTH_CONF = (
+    'ALERT_BACKEND="ntfy,telegram"\nALERT_NTFY_URL="https://ntfy.example/t"\n'
+    'ALERT_NTFY_TOKEN="%s"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n'
+    'ALERT_TELEGRAM_CHAT_ID="%s"\n' % (NTFY_TOKEN, TG_TOKEN, CHAT)
+)
+
+
+class AgentAlertMulti(AgentAlert):
+    """Same sandbox, new behaviours (inherits helpers; its own tests re-run harmlessly)."""
+
+    def nth(self, sb, n, ext):
+        return (sb.stubs / ("curl.%d.%s" % (n, ext))).read_text()
+
+    def n_calls(self, sb):
+        p = sb.stubs / "curl.n"
+        return int(p.read_text()) if p.exists() else 0
+
+    # --- multi-backend ---------------------------------------------------------
+    def test_two_backends_send_two_requests(self):
+        sb = self.box(BOTH_CONF)
+        r = sb.run("agent-alert", "--title", "T", "hi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.n_calls(sb), 2)
+        self.assertIn("ntfy.example", self.nth(sb, 1, "stdin"))
+        self.assertIn("api.telegram.org", self.nth(sb, 2, "stdin"))
+        self.assert_no_secret(sb, r, TG_TOKEN, NTFY_TOKEN)
+
+    def test_ntfy_failure_does_not_block_telegram(self):
+        sb = self.box(BOTH_CONF, env={"CURL_RC_NTFY": "22"})
+        r = sb.run("agent-alert", "hi")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.n_calls(sb), 2)
+        self.assertIn("api.telegram.org", self.nth(sb, 2, "stdin"))
+        self.assertEqual(sb.run("agent-alert", "--strict", "hi").returncode, 1)
+
+    def test_none_combined_is_ignored_and_unknown_warns(self):
+        sb = self.box(BOTH_CONF.replace("ntfy,telegram", "none,bogus,telegram"))
+        r = sb.run("agent-alert", "hi")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("unknown ALERT_BACKEND entry: bogus", r.stderr)
+        self.assertEqual(self.n_calls(sb), 1)
+        self.assertIn("api.telegram.org", self.sent(sb))
+
+    def test_default_backend_telegram_when_only_telegram_keys(self):
+        sb = self.box(TG_CONF.replace('ALERT_BACKEND="telegram"\n', ""))
+        self.assertEqual(sb.run("agent-alert", "hi").returncode, 0)
+        self.assertIn("api.telegram.org", self.sent(sb))
+
+    # --- categories and topics -------------------------------------------------
+    def test_category_selects_topic(self):
+        sb = self.box(
+            TG_CONF + 'ALERT_TELEGRAM_THREAD_CHEZMOI="7"\nALERT_TELEGRAM_THREAD_ID="3"\n'
+        )
+        r = sb.run("agent-alert", "--category", "chezmoi", "hi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('data-urlencode = "message_thread_id=7"', self.sent(sb))
+
+    def test_default_topic_then_general(self):
+        sb = self.box(TG_CONF + 'ALERT_TELEGRAM_THREAD_ID="3"\n')
+        sb.run("agent-alert", "--category", "media", "hi")
+        self.assertIn("message_thread_id=3", self.sent(sb))
+        sb = self.box(TG_CONF)
+        sb.run("agent-alert", "hi")
+        self.assertNotIn("message_thread_id", self.sent(sb))
+
+    def test_bogus_category_exits_2_and_sends_nothing(self):
+        sb = self.box(TG_CONF)
+        r = sb.run("agent-alert", "--category", "bogus", "hi")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.n_calls(sb), 0)
+
+    def test_invalid_topic_is_ignored_with_warning(self):
+        sb = self.box(TG_CONF + 'ALERT_TELEGRAM_THREAD_FLEET="abc"\n')
+        r = sb.run("agent-alert", "--category", "fleet", "hi")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("invalid telegram topic", r.stderr)
+        self.assertNotIn("message_thread_id", self.sent(sb))
+
+    def test_tg_env_fallbacks_never_win(self):
+        # Q5 / D14: TG_CHAT_ID and TG_THREAD_<CAT> only fill absent ALERT_* keys.
+        conf = 'ALERT_BACKEND="telegram"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n' % TG_TOKEN
+        sb = self.box(conf, env={"TG_CHAT_ID": CHAT, "TG_THREAD_AGENTS": "9"})
+        r = sb.run("agent-alert", "hi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("chat_id=%s" % CHAT, self.sent(sb))
+        self.assertIn("message_thread_id=9", self.sent(sb))
+        sb = self.box(
+            conf
+            + 'ALERT_TELEGRAM_CHAT_ID="-1009999999"\nALERT_TELEGRAM_THREAD_AGENTS="4"\n',
+            env={"TG_CHAT_ID": CHAT, "TG_THREAD_AGENTS": "9"},
+        )
+        sb.run("agent-alert", "hi")
+        self.assertIn("chat_id=-1009999999", self.sent(sb))
+        self.assertIn("message_thread_id=4", self.sent(sb))
+        # Same validation as the primary keys.
+        sb = self.box(conf, env={"TG_CHAT_ID": "12345"})
+        r = sb.run("agent-alert", "--strict", "hi")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.n_calls(sb), 0)
+
+    def test_invalid_chat_id_sends_nothing(self):
+        for bad in ("42", "-1001", "@channel", "-100abc"):
+            sb = self.box(TG_CONF.replace(CHAT, bad))
+            r = sb.run("agent-alert", "--strict", "hi")
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertEqual(self.n_calls(sb), 0, bad)
+            self.assertNotIn(bad, r.stderr + r.stdout)
+
+    # --- Telegram payload ------------------------------------------------------
+    def test_priority_high_urgent_prefix_low_silent(self):
+        sb = self.box(TG_CONF)
+        sb.run("agent-alert", "--priority", "high", "--title", "Down", "m")
+        self.assertRegex(self.body(sb), r"^\[.+\] \[URGENT\] Down\nm$")
+        self.assertNotIn("disable_notification", self.sent(sb))
+        sb = self.box(TG_CONF)
+        sb.run("agent-alert", "--priority", "low", "m")
+        self.assertIn("disable_notification=true", self.sent(sb))
+        self.assertIn("disable_web_page_preview=true", self.sent(sb))
+        self.assertNotIn("parse_mode", self.sent(sb))
+
+    def test_topic_not_found_resends_to_general_once(self):
+        sb = self.box(
+            TG_CONF + 'ALERT_TELEGRAM_THREAD_MEDIA="5"\n',
+            env={
+                "TG_SEQ": "400,200",
+                "TG_BODY": '{"description":"Bad Request: message thread not found"}',
+            },
+        )
+        r = sb.run("agent-alert", "--category", "media", "--title", "T", "hi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.n_calls(sb), 2)
+        self.assertIn("message_thread_id=5", self.nth(sb, 1, "stdin"))
+        self.assertNotIn("message_thread_id", self.nth(sb, 2, "stdin"))
+        self.assertTrue(
+            self.nth(sb, 2, "body").startswith("[sujet media introuvable] ")
+        )
+        self.assertNotIn("thread not found", r.stderr + r.stdout)
+
+    def test_other_400_is_not_retried(self):
+        sb = self.box(
+            TG_CONF + 'ALERT_TELEGRAM_THREAD_MEDIA="5"\n',
+            env={
+                "TG_SEQ": "400",
+                "TG_BODY": '{"description":"Bad Request: chat not found"}',
+            },
+        )
+        r = sb.run("agent-alert", "--strict", "--category", "media", "hi")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.n_calls(sb), 1)
+        self.assertNotIn("chat not found", r.stderr + r.stdout)
+
+    # --- token filter ----------------------------------------------------------
+    def test_tokens_in_title_and_message_are_masked_on_both_backends(self):
+        leaked = "987654321" + ":" + "L" * 35
+        sb = self.box(BOTH_CONF)
+        r = sb.run(
+            "agent-alert",
+            "--title",
+            "boom " + leaked,
+            "see " + leaked + " and tk_abcdef123",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n in (1, 2):
+            blob = (
+                self.nth(sb, n, "stdin")
+                + self.nth(sb, n, "body")
+                + self.nth(sb, n, "argv")
+            )
+            self.assertNotIn(leaked, blob)
+            self.assertNotIn("tk_abcdef123", blob)
+        self.assertIn("[MASKED]", self.nth(sb, 1, "body"))
+        self.assertIn("[MASKED]", self.nth(sb, 2, "body"))
+        self.assertIn("Title: boom [MASKED]", self.nth(sb, 1, "stdin"))
+
+    # --- --test ----------------------------------------------------------------
+    def test_test_mode_line_per_backend(self):
+        sb = self.box(BOTH_CONF + 'ALERT_TELEGRAM_THREAD_AGENTS="12"\n')
+        r = sb.run("agent-alert", "--test", "--category", "agents")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(
+            r.stderr,
+            r"backend=ntfy config=\S+ category=agents chat=- thread=- result=ok",
+        )
+        self.assertIn("backend=telegram", r.stderr)
+        self.assertIn("category=agents chat=…7890 thread=12 result=ok", r.stderr)
+        self.assertNotIn(CHAT, r.stderr)
+        self.assert_no_secret(sb, r, TG_TOKEN, NTFY_TOKEN)
+
+    def test_test_mode_fails_when_one_backend_fails(self):
+        sb = self.box(BOTH_CONF, env={"CURL_RC_TG": "22"})
+        r = sb.run("agent-alert", "--test")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("result=ok", r.stderr)
+        self.assertIn("result=fail", r.stderr)
+        self.assertIn("thread=general", r.stderr)
+
+    # --- stat portability ------------------------------------------------------
+    def bsd_stat(self, sb):
+        stub = sb.stubs / "stat"
+        stub.write_text(BSD_STAT % shutil.which("stat"))
+        stub.chmod(0o755)
+
+    def test_bsd_stat_0600_config_is_read(self):
+        sb = self.box(TG_CONF, mode=0o600)
+        self.bsd_stat(sb)
+        r = sb.run("agent-alert", "hi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("skipping", r.stderr)
+        self.assertIn("api.telegram.org", self.sent(sb))
+
+    def test_bsd_stat_0644_token_config_is_skipped(self):
+        sb = self.box(TG_CONF, mode=0o644)
+        self.bsd_stat(sb)
+        r = sb.run("agent-alert", "hi")
+        self.assertIn("skipping", r.stderr)
+        self.assertEqual(self.n_calls(sb), 0)
+        self.assert_no_secret(sb, r, TG_TOKEN)
+
+    def test_unknown_permissions_treated_as_unsafe(self):
+        sb = self.box(TG_CONF, mode=0o600)
+        (sb.stubs / "stat").write_text("#!/bin/sh\nexit 1\n")
+        (sb.stubs / "stat").chmod(0o755)
+        r = sb.run("agent-alert", "hi")
+        self.assertIn("skipping", r.stderr)
+        self.assertEqual(self.n_calls(sb), 0)
+
+    # --- configure -------------------------------------------------------------
+    def test_configure_telegram_keeps_ntfy_and_writes_topics(self):
+        sb = self.box()
+        conf = sb.home / ".config/agent-alert.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text(
+            'ALERT_BACKEND="ntfy"\nALERT_NTFY_URL="https://ntfy.example/t"\n'
+            'ALERT_NTFY_TOKEN="%s"\n' % NTFY_TOKEN
+        )
+        conf.chmod(0o600)
+        sb.env.pop("AGENT_ALERT_CONF", None)
+        r = sb.run(
+            "agent-alert",
+            "--configure",
+            stdin="telegram\n%s\n%s\n11\n\n13\n\n" % (TG_TOKEN, CHAT),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(stat.S_IMODE(conf.stat().st_mode), 0o600)
+        text = conf.read_text()
+        self.assertIn('ALERT_BACKEND="ntfy,telegram"', text)
+        self.assertIn('ALERT_NTFY_URL="https://ntfy.example/t"', text)
+        self.assertIn('ALERT_NTFY_TOKEN="%s"' % NTFY_TOKEN, text)
+        self.assertIn('ALERT_TELEGRAM_THREAD_FLEET="11"', text)
+        self.assertNotIn("THREAD_AGENTS", text)
+        self.assertIn('ALERT_TELEGRAM_THREAD_CHEZMOI="13"', text)
+        self.assertTrue((conf.parent / "agent-alert.conf.bak").exists())
+        self.assert_no_secret(sb, r, TG_TOKEN, NTFY_TOKEN)
+
+    def test_configure_validates_token_chat_and_topic(self):
+        short = "123456:SECRET-short"
+        for stdin in (
+            "telegram\n%s\n%s\n\n\n\n\n" % (short, CHAT),
+            "telegram\n%s\n-42\n\n\n\n\n" % TG_TOKEN,
+            "telegram\n%s\n%s\nabc\n\n\n\n" % (TG_TOKEN, CHAT),
+        ):
+            sb = self.box()
+            r = sb.run("agent-alert", "--configure", stdin=stdin)
+            self.assertNotEqual(r.returncode, 0, stdin)
+            self.assertFalse((sb.home / ".config/agent-alert.conf").exists(), stdin)
+            self.assert_no_secret(sb, r, TG_TOKEN, short)
+
+
+class Bash32Portability(unittest.TestCase):
+    FORBIDDEN = [
+        r"declare\s+-A",
+        r"\bmapfile\b",
+        r"\breadarray\b",
+        r"\$\{[A-Za-z_]+,,\}",
+        r"\$\{[A-Za-z_]+\^\^\}",
+        r"&>>",
+        r"\|&",
+    ]
+
+    def test_no_bash4_constructs(self):
+        text = (BIN / "executable_agent-alert").read_text()
+        for pat in self.FORBIDDEN:
+            self.assertIsNone(re.search(pat, text), "bash 3.2 incompatible: " + pat)
+
+    def test_stat_c_never_alone(self):
+        text = (BIN / "executable_agent-alert").read_text()
+        self.assertIn("stat -c", text)
+        self.assertIn("stat -f", text)
+
+    def test_never_polls_telegram(self):
+        text = (BIN / "executable_agent-alert").read_text()
+        self.assertNotIn("getUpdates", text)
+        self.assertNotIn("setWebhook", text)
+
+    def test_contract_literals_present(self):
+        text = (BIN / "executable_agent-alert").read_text()
+        for lit in (
+            "-100[0-9]{5,}",
+            "[0-9]{1,10}",
+            "[0-9]{6,}:[A-Za-z0-9_-]{30,}",
+            "MASKED",
+        ):
+            self.assertIn(lit, text)
+        for cat in ("fleet", "agents", "chezmoi", "media"):
+            self.assertRegex(text, r"\b%s\b" % cat)
 
 
 if __name__ == "__main__":
