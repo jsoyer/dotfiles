@@ -1240,7 +1240,7 @@ class TelegramChannelTest(unittest.TestCase):
         self.assertEqual((err.code, err.retry_after), (429, 12))
         self.assertNotIn(TG_TOKEN, str(err) + repr(err))
         self.assertIsNone(err.__cause__)
-        self.assertTrue(err.__suppress_context__)
+        self.assertIsNone(err.__context__)
 
     def test_categories_match_agent_alert(self):
         self.assertEqual(notify.CATEGORIES, ("fleet", "agents", "chezmoi", "media"))
@@ -1432,6 +1432,133 @@ class TelegramMaskingTest(unittest.TestCase):
 
     def test_legacy_tk_token_is_still_masked(self):
         self.assertNotIn(FAKE_TOKEN, schema.mask_secrets("x " + FAKE_TOKEN))
+
+
+class ReviewFixRound1Test(unittest.TestCase):
+    """Round-1 review fixes: no exception chaining of token-bearing errors, bounded op output,
+    Notifier edge cases."""
+
+    def _sender_error(self, raiser):
+        import traceback
+
+        class Opener:
+            def open(self, req, timeout=None):
+                raiser()
+
+        orig = notify._TG_OPENER
+        notify._TG_OPENER = Opener()
+        try:
+            with self.assertRaises(notify.TelegramError) as ctx:
+                notify.telegram_sender("https://api.telegram.org/bot%s/sendMessage" % TG_TOKEN,
+                                       {"chat_id": TG_CHAT, "text": "x"})
+        finally:
+            notify._TG_OPENER = orig
+        exc = ctx.exception
+        self.assertIsNone(exc.__context__)
+        self.assertIsNone(exc.__cause__)
+        blob = repr(exc) + str(exc) + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        self.assertNotIn(TG_TOKEN, blob)
+        self.assertNotIn("api.telegram.org", blob)
+        return exc
+
+    def test_sender_http_error_has_no_context(self):
+        def raiser():
+            raise tg_http_error(429, "slow", retry_after=5)
+        exc = self._sender_error(raiser)
+        self.assertEqual((exc.code, exc.retry_after), (429, 5))
+
+    def test_sender_network_error_has_no_context(self):
+        import urllib.error
+
+        def raiser():
+            raise urllib.error.URLError("https://api.telegram.org/bot%s/x" % TG_TOKEN)
+        self.assertEqual(self._sender_error(raiser).code, 0)
+
+    def test_sender_unreadable_reply_has_no_context(self):
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n):
+                return b"\xff not json"
+
+        class Opener:
+            def open(self, req, timeout=None):
+                return Resp()
+
+        orig = notify._TG_OPENER
+        notify._TG_OPENER = Opener()
+        try:
+            with self.assertRaises(notify.TelegramError) as ctx:
+                notify.telegram_sender("https://x/bot" + TG_TOKEN, {})
+        finally:
+            notify._TG_OPENER = orig
+        self.assertIsNone(ctx.exception.__context__)
+        self.assertIsNone(ctx.exception.__cause__)
+
+    def test_op_runner_caps_stdout(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        fake = Path(d) / "fakeop"
+        fake.write_text("#!/bin/sh\nhead -c 200000 /dev/zero | tr '\\0' 'A'\n")
+        fake.chmod(0o755)
+        out = notify.default_op_runner(["op", "read", "x"], {"FLEET_OP": str(fake)})
+        self.assertLessEqual(len(out), 4096)
+        self.assertGreater(len(out), 0)
+
+    def test_op_runner_failure_raises_oserror(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        fake = Path(d) / "fakeop"
+        fake.write_text("#!/bin/sh\necho secret\nexit 1\n")
+        fake.chmod(0o755)
+        with self.assertRaises(OSError):
+            notify.default_op_runner(["op", "read", "x"], {"FLEET_OP": str(fake)})
+
+    def test_empty_notifier_getattr_raises_attribute_error(self):
+        n = notify.Notifier([])
+        with self.assertRaises(AttributeError):
+            n.token
+        self.assertFalse(hasattr(n, "token"))
+
+    def test_setting_sender_does_not_overwrite_a_telegram_sender(self):
+        with tempfile.TemporaryDirectory() as d:
+            tg_sender = lambda url, form: {"ok": True}  # noqa: E731
+            tg = notify.TelegramChannel(TG_TOKEN, TG_CHAT, None, Path(d) / "tq", sender=tg_sender)
+            ntfy = notify.NtfyChannel("https://ntfy.invalid", "fleet", None, Path(d) / "nq",
+                                      sender=lambda u, t, h, b: None)
+            n = notify.Notifier([ntfy, tg])
+            n.sender = lambda *a: None
+            self.assertIs(tg.sender, tg_sender)
+
+    def test_errors_are_bounded(self):
+        class Boom:
+            def send(self, msg):
+                raise RuntimeError("x")
+
+            def flush(self):
+                raise RuntimeError("x")
+
+        n = notify.Notifier([Boom()])
+        for _ in range(200):
+            n.send({})
+        self.assertLessEqual(len(n.errors), 50)
+
+    def test_transient_failure_on_thread_resend_stays_queued(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = [tg_http_error(400, "Bad Request: message thread not found"),
+                      tg_http_error(500, "boom")]
+
+            def sender(url, form):
+                raise script.pop(0)
+
+            ch = notify.TelegramChannel(TG_TOKEN, TG_CHAT, "7", Path(d) / "tq", sender=sender)
+            self.assertFalse(ch.send(notify.message("T", 3, [], "B")))
+            self.assertEqual(len(ch.pending()), 1)
+            self.assertEqual(list((Path(d) / "tq").glob("*.bad")), [])
 
 
 if __name__ == "__main__":

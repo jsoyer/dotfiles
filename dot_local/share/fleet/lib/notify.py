@@ -154,12 +154,32 @@ def http_sender(url: str, topic: str, headers: Dict[str, str], body: str) -> Non
         resp.read(1024)
 
 
+OP_OUTPUT_CAP = 4096
+
+
 def default_op_runner(args: List[str], env: Optional[Dict[str, str]] = None) -> str:
+    """Run ``op read``; stdout is read at most OP_OUTPUT_CAP bytes, stderr is discarded."""
     cmd = [(env if env is not None else os.environ).get("FLEET_OP", "op")] + args[1:]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
-    if proc.returncode != 0:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL)
+    watchdog = threading.Timer(20, proc.kill)
+    watchdog.start()
+    try:
+        data = proc.stdout.read(OP_OUTPUT_CAP) if proc.stdout else b""
+        capped = len(data) >= OP_OUTPUT_CAP
+        if capped:
+            proc.kill()
+        rc = proc.wait()
+    finally:
+        watchdog.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+    if rc != 0 and not capped:
         raise OSError("op read failed")
-    return proc.stdout
+    return data.decode("utf-8", "replace")
 
 
 def resolve_token(
@@ -357,6 +377,8 @@ def telegram_sender(url: str, form: Dict[str, str]) -> Dict[str, Any]:
     ``url`` / ``filename`` / traceback would expose the token. Code 0 = network error.
     """
     req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode("utf-8"), method="POST")
+    failure: Optional[TelegramError] = None
+    raw = b""
     try:
         with _TG_OPENER.open(req, timeout=10) as resp:  # noqa: S310 (fixed https host, no redirects)
             raw = resp.read(65536)
@@ -368,13 +390,21 @@ def telegram_sender(url: str, form: Dict[str, str]) -> Dict[str, Any]:
             retry = (body.get("parameters") or {}).get("retry_after")
         except (OSError, ValueError, AttributeError, TypeError):
             pass
-        raise TelegramError(code, desc, retry if isinstance(retry, int) else None) from None
+        failure = TelegramError(code, desc, retry if isinstance(retry, int) else None)
     except (OSError, ValueError, http.client.HTTPException):
-        raise TelegramError(0, "network") from None
+        failure = TelegramError(0, "network")
+    # Raised outside every ``except`` so __context__ / __cause__ stay None: the urllib
+    # exception (its .url holds the token) is never reachable from the error we raise.
+    if failure is not None:
+        raise failure
+    data: Any = None
+    parsed_ok = True
     try:
         data = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
-        raise TelegramError(0, "unreadable reply") from None
+        parsed_ok = False
+    if not parsed_ok:
+        raise TelegramError(0, "unreadable reply")
     return data if isinstance(data, dict) else {"ok": False, "error_code": 0}
 
 
@@ -397,7 +427,7 @@ class TelegramChannel(_QueueChannel):
         clock: Callable[[], datetime] = fstate.utcnow,
     ) -> None:
         super().__init__(queue_dir, clock)
-        self._token = token
+        self._token = token   # secret: never log, repr or put in an error
         self._chat_id = chat_id
         self._thread_id = thread_id or ""
         self.sender = sender or telegram_sender
@@ -478,7 +508,7 @@ class TelegramChannel(_QueueChannel):
     def _deliver(self, msg: Dict[str, Any]) -> str:
         verdict, _ = self._post(self._form(msg, True))
         if verdict == "thread" and self._thread_id:
-            verdict, _ = self._post(self._form(msg, False, "[sujet %s introuvable] " % CATEGORIES[0]))
+            verdict, _ = self._post(self._form(msg, False, "[sujet fleet introuvable] "))
         if verdict == "ok":
             return "ok"
         return "retry" if verdict == "retry" else "bad"
@@ -491,22 +521,30 @@ class Notifier:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         if len(args) == 1 and not kwargs and isinstance(args[0], (list, tuple)):
             self.channels: List[Any] = list(args[0])
+            self._legacy = False
         else:
             self.channels = [NtfyChannel(*args, **kwargs)]
-        self.errors: List[str] = []      # exception class names only, never messages
+            self._legacy = True
+        self.errors: List[str] = []      # last ERRORS_MAX exception class names, never messages
 
     # Legacy attribute access (``notifier.token``, ``notifier.sender = ...``) hits the first channel.
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("_") or name in ("channels", "errors"):
+        if name.startswith("_") or name in ("channels", "errors") or not self.channels:
             raise AttributeError(name)
         return getattr(self.channels[0], name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in ("sender", "clock") and self.__dict__.get("channels"):
+        if name in ("sender", "clock") and self.__dict__.get("_legacy") and self.__dict__.get("channels"):
             for channel in self.channels:
                 setattr(channel, name, value)
             return
         object.__setattr__(self, name, value)
+
+    ERRORS_MAX = 50
+
+    def _note(self, exc: BaseException) -> None:
+        self.errors.append(type(exc).__name__)
+        del self.errors[:-self.ERRORS_MAX]
 
     def pending(self) -> List[Path]:
         out: List[Path] = []
@@ -521,7 +559,7 @@ class Notifier:
             try:
                 delivered = bool(channel.send(msg)) and delivered
             except Exception as exc:   # noqa: BLE001 (contained; only the class name is kept)
-                self.errors.append(type(exc).__name__)
+                self._note(exc)
                 delivered = False
         return delivered
 
@@ -531,7 +569,7 @@ class Notifier:
             try:
                 sent += int(channel.flush())
             except Exception as exc:   # noqa: BLE001
-                self.errors.append(type(exc).__name__)
+                self._note(exc)
         return sent
 
 

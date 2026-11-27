@@ -185,3 +185,11 @@ sujet, sans fuite de jeton, en gardant ntfy pour le double envoi : `agent-alert`
   - BLOCKED (live; sprint 0 not done): `agent-alert --test` on Linux and Mac, `telegram_egress_check.py` over real ssh, orca-setup/paseo-setup rerun, `sudo agent-alert --configure --system`, real Telegram 400/429 payload shapes.
   - `fleet.yml` now has `telegram:` but `orchestrate.py` (read-only) still builds only an ntfy Notifier; wiring is sprint 3.
 - Files outside boundary needing changes: none.
+
+- Review fixes (round 1):
+  - `notify.telegram_sender` now builds the `TelegramError` inside `except` and raises it after the `try`: `__context__` and `__cause__` are None (the urllib exception, whose `.url` holds the token, is unreachable from tracebacks).
+  - `default_op_runner` reads at most 4096 bytes of `op` stdout (Popen, stderr discarded, 20 s watchdog kill).
+  - `telegram_egress_check.default_runner` keeps 64 bytes of stdout, drains the rest, stderr to DEVNULL, kills the child at TIMEOUT (-> `TimeoutExpired` -> unreachable). Exit 2 when `ssh` is missing, when a `--host` is filtered out (reason given) or the inventory is invalid/lacks `tailnet_name`; dry-run uses `shlex.join`.
+  - `agent-alert`: `.bak` is created under umask 077 and chmod 600; the 3900-byte cap is now `cap_text` (never ends mid UTF-8 character, bash 3.2, C locale); `exec sudo -E` gets an absolute path.
+  - `Notifier`: empty `__getattr__` raises AttributeError, `sender`/`clock` propagate only in the legacy single-ntfy case, `errors` keeps the last 50, literal `[sujet fleet introuvable] ` prefix, comment on `TelegramChannel._token`.
+  - New tests for each fix, plus thread-resend transient failure staying queued. The existing `__suppress_context__` assertion became `__context__ is None` (stronger).
