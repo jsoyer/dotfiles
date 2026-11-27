@@ -183,6 +183,7 @@ Library/
 .qwen/**
 .vibe/**
 .mistralcode/**
+.local/bin/agent-alert
 {{- end }}
 
 # ── ~/.claude runtime / ephemeral state (never belongs in dotfiles) ──
@@ -269,7 +270,6 @@ bin/media_automation
 # wrappers are wiped (mac-pro only).
 {{ if ne .chezmoi.os "linux" }}
 .config/systemd
-.local/bin/agent-alert
 .local/bin/agent-host-setup
 .local/share/agent-host
 .local/bin/agents-update
