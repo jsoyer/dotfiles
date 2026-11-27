@@ -193,3 +193,12 @@ sujet, sans fuite de jeton, en gardant ntfy pour le double envoi : `agent-alert`
   - `agent-alert`: `.bak` is created under umask 077 and chmod 600; the 3900-byte cap is now `cap_text` (never ends mid UTF-8 character, bash 3.2, C locale); `exec sudo -E` gets an absolute path.
   - `Notifier`: empty `__getattr__` raises AttributeError, `sender`/`clock` propagate only in the legacy single-ntfy case, `errors` keeps the last 50, literal `[sujet fleet introuvable] ` prefix, comment on `TelegramChannel._token`.
   - New tests for each fix, plus thread-resend transient failure staying queued. The existing `__suppress_context__` assertion became `__context__ is None` (stronger).
+- Orchestrator (2026-11-27): merged into `feat/telegram-migration` at 59af358f
+  (branches `sprint/01-emetteurs-communs` + `sprint/01-review-fixes`). Post-merge:
+  test_agent_alert 57 OK (x2), test_orca_headless 29 OK, `uvx pytest scripts/test_fleet_*.py`
+  606 passed, egress 15 passed, shellcheck 1 info (SC2329, pre-existing), run_once_12
+  rendered for darwin: bash -n + shellcheck clean, 0 `agent-alert`. Invariants owned by
+  sprint 1 PASS; Catégories (generator, sprint 2), Validation stricte pull (sprint 3),
+  Battement de cœur (sprint 2), Fin de ntfy (sprint 4) fail as their "Cible" expects.
+  Live items BLOCKED until sprint 0. Deviation kept: transient failure on the thread
+  resend stays queued (retry) instead of `.bad` (reviewer agreed: nothing was delivered).

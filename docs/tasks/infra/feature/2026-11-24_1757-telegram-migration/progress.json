@@ -11,19 +11,24 @@
       "id": 1,
       "file": "sprints/01-emetteurs-communs.md",
       "title": "Émetteurs communs : agent-alert, canal Telegram fleet, contrôle de sortie",
-      "status": "not_started",
+      "status": "complete",
       "depends_on": [],
       "batch": 1,
       "model": "sonnet",
-      "branch": null,
-      "merged": false
+      "branch": "sprint/01-review-fixes",
+      "merged": true,
+      "merged_into": "feat/telegram-migration",
+      "merge_commit": "59af358f",
+      "live_verification": "blocked: sprint 0 not done (agent-alert --test, egress check over ssh, orca/paseo-setup refresh)"
     },
     {
       "id": 2,
       "file": "sprints/02-chezmoi-autoupdate-media-config.md",
       "title": "chezmoi-autoupdate, media_automation et configuration générée",
       "status": "not_started",
-      "depends_on": [1],
+      "depends_on": [
+        1
+      ],
       "batch": 2,
       "model": "sonnet",
       "branch": null,
@@ -34,7 +39,9 @@
       "file": "sprints/03-cablage-fleet.md",
       "title": "Câblage fleet : orchestrateur, agents pull, notify-test",
       "status": "not_started",
-      "depends_on": [1],
+      "depends_on": [
+        1
+      ],
       "batch": 2,
       "model": "sonnet",
       "branch": null,
@@ -45,7 +52,10 @@
       "file": "sprints/04-bascule-suppression-ntfy.md",
       "title": "Bascule : suppression de ntfy",
       "status": "not_started",
-      "depends_on": [2, 3],
+      "depends_on": [
+        2,
+        3
+      ],
       "batch": 3,
       "model": "sonnet",
       "branch": null,
