@@ -267,6 +267,30 @@ def validate(data: Dict[str, Any]) -> List[str]:
     return errors
 
 
+_TELEGRAM_FIELDS = ("token_ref", "chat_ref", "thread_ref")
+
+
+def _validate_telegram(block: Any) -> List[str]:
+    """Optional ``telegram:`` block: op:// references only (never the token or the chat id)."""
+    if block is None:
+        return []
+    if not isinstance(block, dict):
+        return ["telegram: must be a mapping"]
+    errors: List[str] = []
+    for field in block:
+        if field not in _TELEGRAM_FIELDS:
+            errors.append("telegram.%s: unknown field (only op:// references %s are allowed)"
+                          % (field, "/".join(_TELEGRAM_FIELDS)))
+    for field in _TELEGRAM_FIELDS:
+        ref = block.get(field)
+        if ref is None:
+            if field != "thread_ref":
+                errors.append("telegram.%s: required op:// reference" % field)
+        elif not isinstance(ref, str) or not ref.startswith("op://"):
+            errors.append("telegram.%s: must be an op:// reference (the value itself never lives here)" % field)
+    return errors
+
+
 def _validate_orchestration(data: Dict[str, Any], hosts: Dict[str, Any]) -> List[str]:
     """masters / ntfy / parallel / master_priority (all optional, shapes checked)."""
     errors: List[str] = []
@@ -294,6 +318,7 @@ def _validate_orchestration(data: Dict[str, Any], hosts: Dict[str, Any]) -> List
             gateway = ntfy.get("gateway")
             if gateway is not None and gateway not in hosts:
                 errors.append("ntfy.gateway: unknown host %r" % gateway)
+    errors.extend(_validate_telegram(data.get("telegram")))
     parallel = data.get("parallel")
     if parallel is not None:
         if not isinstance(parallel, dict):

@@ -570,8 +570,8 @@ class Bash32Portability(unittest.TestCase):
 
     def test_never_polls_telegram(self):
         text = (BIN / "executable_agent-alert").read_text()
-        self.assertNotIn("getUpdates", text)
-        self.assertNotIn("setWebhook", text)
+        self.assertNotIn("get" + "Updates", text)  # split: the repo-wide invariant greps the name
+        self.assertNotIn("set" + "Webhook", text)
 
     def test_contract_literals_present(self):
         text = (BIN / "executable_agent-alert").read_text()
