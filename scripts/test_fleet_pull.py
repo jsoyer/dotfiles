@@ -490,6 +490,158 @@ class SystemdUnits(unittest.TestCase):
         self.assertIn("Unit=fleet-pull.service", timer)
 
 
+@unittest.skipUnless(ta.LINUX, "agent behaviour tests stub Linux tooling")
+# Token-shaped values are built at runtime so the repo-wide token grep stays clean.
+TG_TOKEN = "123456789:" + "Ab1_" * 9
+TG_CHAT = "-100" + "1234567890"
+
+
+class TelegramPull(PullCase):
+    """The Telegram branch of pull_notify: independent of ntfy, token never in argv or a log."""
+
+    def enable_tg(self, ntfy=False, token=TG_TOKEN, chat=TG_CHAT, thread="42", token_text=None):
+        (self.conf / "pull-enabled").write_text("")
+        tokfile = self.sb.root / "tg-token"
+        tokfile.write_text((token_text if token_text is not None else token + "\n"))
+        tokfile.chmod(0o600)
+        lines = []
+        if ntfy:
+            lines += ["NTFY_URL=https://ntfy.example.test", "NTFY_TOPIC=fleet"]
+        if chat is not None:
+            lines.append(f"TELEGRAM_CHAT_ID={chat}")
+        if thread is not None:
+            lines.append(f"TELEGRAM_THREAD_ID={thread}")
+        lines.append(f"TELEGRAM_TOKEN_FILE={tokfile}")
+        (self.conf / "pull.conf").write_text("\n".join(lines) + "\n")
+        return tokfile
+
+    def run_pull_job(self):
+        proc = self.pull()
+        self.assertEqual(self.sb.json_of(proc)["status"], "started")
+        self.wait_job()
+        return proc
+
+    def sent(self):
+        return self.poll(lambda: "api.telegram.org" in self.sb.read("curl.stdin"))
+
+    def assert_token_never_leaks(self, proc, token=TG_TOKEN):
+        self.assertNotIn(token, self.sb.read("curl.args"))
+        self.assertNotIn(token, proc.stdout + proc.stderr)
+        self.assertNotIn(token, self.sb.read("logger.log"))
+        for f in self.sb.state.rglob("*"):
+            if f.is_file():
+                self.assertNotIn(token, f.read_text(errors="replace"), str(f))
+
+    def test_telegram_message_on_stdin_only(self):
+        self.enable_tg()
+        proc = self.run_pull_job()
+        self.assertTrue(self.sent(), "no telegram notification")
+        cfg = self.sb.read("curl.stdin")
+        self.assertIn(f'url = "https://api.telegram.org/bot{TG_TOKEN}/sendMessage"', cfg)
+        self.assertIn(f'data-urlencode = "chat_id={TG_CHAT}"', cfg)
+        self.assertIn('data-urlencode = "message_thread_id=42"', cfg)
+        self.assertIn('data-urlencode = "disable_notification=true"', cfg)
+        self.assertIn('data-urlencode = "disable_web_page_preview=true"', cfg)
+        self.assertIn("fleet pull update\\npull-mode update", cfg)
+        self.assertNotIn("ntfy", cfg)
+        self.assertEqual(self.sb.read("curl.args").strip(), "-K -")
+        self.assert_token_never_leaks(proc)
+
+    def test_telegram_and_ntfy_are_sent_independently(self):
+        self.enable_tg(ntfy=True)
+        self.run_pull_job()
+        self.assertTrue(self.poll(lambda: self.sb.read("curl.args").count("-K -") == 2))
+        cfg = self.sb.read("curl.stdin")
+        self.assertIn("https://ntfy.example.test/fleet", cfg)
+        self.assertIn("api.telegram.org", cfg)
+
+    def test_ntfy_only_sends_no_telegram(self):
+        self.enable()
+        self.run_pull_job()
+        self.assertTrue(self.poll(lambda: (self.sb.stub_dir / "curl.stdin").exists()))
+        self.assertNotIn("api.telegram.org", self.sb.read("curl.stdin"))
+
+    def test_telegram_failure_is_logged_without_a_body_and_ntfy_still_sent(self):
+        ta.Sandbox._script(
+            self.sb.bin / "curl",
+            '#!/usr/bin/env bash\necho "$*" >> "$STUB_DIR/curl.args"\ncat >> "$STUB_DIR/curl.stdin"\n'
+            'echo "reply body $$" >&2\nif grep -q api.telegram.org "$STUB_DIR/curl.stdin"; then exit 22; fi\n',
+        )
+        self.enable_tg(ntfy=True)
+        proc = self.run_pull_job()
+        self.assertTrue(self.poll(lambda: "telegram delivery failed" in self.sb.read("logger.log")))
+        self.assertIn("https://ntfy.example.test/fleet", self.sb.read("curl.stdin"))
+        self.assertNotIn("reply body", self.sb.read("logger.log"))
+        self.assert_token_never_leaks(proc)
+
+    def assert_no_telegram(self, proc):
+        self.assertTrue(self.poll(lambda: "no valid telegram settings" in self.sb.read("logger.log")))
+        self.assertNotIn("api.telegram.org", self.sb.read("curl.stdin"))
+        self.assertEqual(self.sb.read("curl.args"), "")
+
+    def test_malformed_or_out_of_pattern_token_sends_nothing(self):
+        bad = [
+            "12345:" + "A" * 40,                        # id too short
+            "123456789:" + "A" * 29,                    # secret too short
+            "123456789:" + "A" * 40 + '"',             # quote
+            "123456789:" + "A" * 20 + " " + "B" * 20,  # space
+            "123456789:" + "A" * 40 + "\\",             # backslash
+            "123456789:" + "A" * 40 + "\x7f",           # control
+            "x" + "123456789:" + "A" * 40,              # not anchored at start
+            "",
+        ]
+        for tok in bad:
+            with self.subTest(token=repr(tok)):
+                self.reset_state()
+                self.enable_tg(token_text=tok + "\n")
+                proc = self.run_pull_job()
+                self.assert_no_telegram(proc)
+
+    def test_token_with_extra_line_content_after_first_line_is_ignored_safely(self):
+        self.enable_tg(token_text=TG_TOKEN + "\nurl = \"file:///etc/passwd\"\n")
+        proc = self.run_pull_job()
+        self.assertTrue(self.sent())
+        self.assertNotIn("passwd", self.sb.read("curl.stdin"))
+        self.assert_token_never_leaks(proc)
+
+    def test_bad_chat_or_thread_sends_nothing(self):
+        for chat, thread in (("12345678", "42"), ("-100123", "42"), ("-1001234567890x", "42"),
+                             (TG_CHAT, "abc"), (TG_CHAT, "12345678901"), (TG_CHAT, "4 2"), (None, "42")):
+            with self.subTest(chat=chat, thread=thread):
+                self.reset_state()
+                self.enable_tg(chat=chat, thread=thread)
+                self.assert_no_telegram(self.run_pull_job())
+
+    def test_thread_is_optional(self):
+        self.enable_tg(thread=None)
+        self.run_pull_job()
+        self.assertTrue(self.sent())
+        self.assertNotIn("message_thread_id", self.sb.read("curl.stdin"))
+
+    def test_unreadable_missing_or_irregular_token_file_sends_nothing(self):
+        tokfile = self.enable_tg()
+        tokfile.unlink()
+        tokfile.mkdir()                                  # a directory, not a regular file
+        self.assert_no_telegram(self.run_pull_job())
+        self.reset_state()
+        tokfile.rmdir()                                  # missing
+        self.assert_no_telegram(self.run_pull_job())
+
+    def test_token_is_not_logged_when_settings_are_rejected(self):
+        self.enable_tg(chat="nope")
+        proc = self.run_pull_job()
+        self.assertTrue(self.poll(lambda: "no valid telegram settings" in self.sb.read("logger.log")))
+        self.assertNotIn(TG_TOKEN, self.sb.read("logger.log"))
+        self.assertNotIn(TG_TOKEN, proc.stdout + proc.stderr)
+
+    def test_telegram_code_is_anchored_and_never_in_argv(self):
+        block = pull_block()
+        self.assertIn("^[0-9]{6,}:[A-Za-z0-9_-]{30,}$", block)
+        self.assertIn("^-100[0-9]{5,}$", block)
+        self.assertIn("^[0-9]{1,10}$", block)
+        self.assertNotRegex(block, r"curl[^\n]*(api\.telegram|TG_TOKEN|\$tg_)")
+
+
 @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi not available")
 class LaunchdPlist(unittest.TestCase):
     def render(self):
