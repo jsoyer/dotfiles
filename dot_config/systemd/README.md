@@ -20,9 +20,8 @@ Auto-update and daemon services managed by systemd (Linux only).
 3. Auto-heals common issues (conflicts, stale caches, permissions)
 4. Validates post-apply (shell/starship/tmux startup)
 5. Auto-rollbacks if validation fails
-6. Sends notifications (desktop, webhooks) on errors
+6. Sends notifications on errors (desktop + `agent-alert --category chezmoi`, once per error per 24 h)
 7. Logs status to `~/.cache/chezmoi-autoupdate/`
-8. Posts heartbeat to fleet monitoring system
 
 **Runs on:**
 - Linux desktop (fedora-desktop, ubuntu-desktop, arch-desktop, omarchy)
@@ -170,20 +169,14 @@ On error, sends desktop notification via `notify-send`:
 notify-send "Chezmoi Auto-Update" "Last update failed. See cmlog for details."
 ```
 
-### Webhook Notifications
+### Remote Notifications (agent-alert)
 
-Errors also trigger webhooks (if configured in `secrets.zsh`):
-- **ntfy.sh**: POST to topic (all outcomes for fleet tracking)
-- **Telegram**: API sendMessage to chat
-- **Discord**: Webhook POST to channel
-
-**Configure in `~/.zsh/secrets.zsh`:**
-```bash
-export NTFY_TOPIC="chezmoi-fleet-myname"
-export TELEGRAM_BOT_TOKEN="xxx"
-export TELEGRAM_CHAT_ID="xxx"
-export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
-```
+Errors are also sent with `agent-alert --category chezmoi --priority high`
+(Telegram, `chezmoi` topic). `agent-alert` reads `~/.config/agent-alert.conf`
+(generated from 1Password by `dotfiles-generated-config alert`, or written by
+`agent-alert --configure` on hosts without `op`). The same error is sent at most
+once per 24 h; a successful run resets the limiter. The optional
+`~/.config/chezmoi-autoupdate.env` is no longer used for notifications.
 
 ### Starship Integration
 
@@ -267,9 +260,9 @@ echo $DISCORD_WEBHOOK_URL
 echo $TELEGRAM_BOT_TOKEN
 ```
 
-**Test curl to ntfy.sh:**
+**Test the remote alert path:**
 ```bash
-curl -d "test" https://ntfy.sh/test-topic
+agent-alert --category chezmoi --test
 ```
 
 ---

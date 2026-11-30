@@ -68,10 +68,3 @@ if [[ -f "${LAST_LOG}" ]]; then
     printf '\n%b\n' "${BOLD}Last run log (tail -20):${NC}"
     tail -20 "${LAST_LOG}"
 fi
-
-# --- Ntfy hint ---
-ntfy_topic="${NTFY_TOPIC:-${CHEZMOI_NTFY_TOPIC:-}}"
-if [[ -n "${ntfy_topic}" ]]; then
-    printf '\n%b\n' "${BLUE}Fleet status:${NC} https://ntfy.sh/${ntfy_topic}"
-    printf 'Subscribe with: ntfy subscribe %s\n' "${ntfy_topic}"
-fi
