@@ -108,6 +108,29 @@ class AutoupdateAlertTest(unittest.TestCase):
         r = self.run_bash('notify_error "failed: B: boom"; echo rc=$?')
         self.assertIn("rc=0", r.stdout)
 
+    def test_failed_delivery_writes_no_state_and_next_run_resends(self):
+        good = (self.bin / "agent-alert").read_text()
+        (self.bin / "agent-alert").write_text("#!/bin/sh\nexit 1\n")
+        r = self.run_bash('notify_error "failed: B: boom"; echo rc=$?')
+        self.assertIn("rc=0", r.stdout)
+        self.assertFalse((self.cache / "last-alert").exists())
+        (self.bin / "agent-alert").write_text(good)
+        self.run_bash('notify_error "failed: B: boom"')
+        self.assertEqual(len(self.lines()), 1)
+        self.assertTrue((self.cache / "last-alert").exists())
+
+    def test_passes_strict_to_agent_alert(self):
+        self.run_bash('notify_error "failed: B: boom"')
+        self.assertIn("--strict", self.lines()[0])
+
+    def test_future_timestamp_does_not_suppress(self):
+        self.run_bash('notify_error "failed: B: boom"')
+        f = self.cache / "last-alert"
+        h = f.read_text().split()[0]
+        f.write_text("%s %d\n" % (h, 4102444800))  # year 2100: clock skew
+        self.run_bash('notify_error "failed: B: boom"')
+        self.assertEqual(len(self.lines()), 2)
+
     def test_script_has_no_phase_e_or_ntfy_curl(self):
         text = SCRIPT.read_text()
         self.assertNotIn("Phase E", text)
