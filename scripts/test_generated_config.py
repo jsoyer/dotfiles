@@ -291,6 +291,195 @@ class GeneratedFiles(unittest.TestCase):
         )
 
 
+def synthetic_token():
+    # Built at runtime so the repo-wide token-shaped string check stays green.
+    return "123456789" + ":" + "A" * 35
+
+
+def telegram_item(**overrides):
+    values = {
+        "bot-token": synthetic_token(),
+        "chat-id": "-1001234567890",
+        "thread-fleet": "11",
+        "thread-agents": "22",
+        "thread-chezmoi": "33",
+        "thread-media": "44",
+    }
+    values.update(overrides)
+    fields = [
+        {"label": label, "value": value}
+        for label, value in values.items()
+        if value is not None
+    ]
+    return json.dumps({"fields": fields}).encode()
+
+
+@unittest.skipUnless(os.name == "posix", "Unix required")
+class AlertConfig(unittest.TestCase):
+    HEADER = "# Generated from 1Password; refresh with: dotfiles-generated-config alert\n"
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.home = Path(self.temporary.name) / "home"
+        self.home.mkdir()
+        self.conf = self.home / ".config/agent-alert.conf"
+        self.raw = telegram_item()
+        self.fail = False
+        self.calls = []
+        real_run = subprocess.run
+
+        def run(command, **kwargs):
+            if command[0] != "op":
+                return real_run(command, **kwargs)
+            self.calls.append(command)
+            if self.fail:
+                return subprocess.CompletedProcess(
+                    command, 1, stdout=b"leak-out", stderr=b"leak-err"
+                )
+            return subprocess.CompletedProcess(command, 0, stdout=self.raw, stderr=b"")
+
+        patcher = patch.object(generated.subprocess, "run", side_effect=run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def generate(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                generated.generate_alert(self.home)
+            finally:
+                self.output = out.getvalue()
+
+    def write_conf(self, text, mode=0o600):
+        self.conf.parent.mkdir(parents=True, exist_ok=True)
+        self.conf.write_text(text)
+        self.conf.chmod(mode)
+
+    def test_writes_private_valid_file_with_one_op_read(self):
+        self.generate()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(
+            self.calls[0][1:],
+            ["item", "get", "Telegram", "--vault", "Private", "--format=json"],
+        )
+        self.assertEqual(self.conf.stat().st_mode & 0o777, 0o600)
+        text = self.conf.read_text()
+        self.assertTrue(text.startswith(self.HEADER))
+        for line in (
+            'ALERT_BACKEND="telegram"',
+            'ALERT_TELEGRAM_BOT_TOKEN="%s"' % synthetic_token(),
+            'ALERT_TELEGRAM_CHAT_ID="-1001234567890"',
+            'ALERT_TELEGRAM_THREAD_FLEET="11"',
+            'ALERT_TELEGRAM_THREAD_AGENTS="22"',
+            'ALERT_TELEGRAM_THREAD_CHEZMOI="33"',
+            'ALERT_TELEGRAM_THREAD_MEDIA="44"',
+        ):
+            self.assertIn(line + "\n", text)
+        shell = subprocess.run(
+            ["bash", "-c", '. "$1"; printf %s "$ALERT_TELEGRAM_THREAD_MEDIA"', "x", str(self.conf)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(shell.stdout, "44")
+
+    def test_prints_no_value_and_a_fixed_message(self):
+        self.generate()
+        self.assertEqual(self.output.strip(), "agent-alert config generated (telegram)")
+        for secret in (synthetic_token(), "-1001234567890"):
+            self.assertNotIn(secret, self.output)
+
+    def test_op_failure_keeps_previous_file_and_leaks_nothing(self):
+        self.write_conf('# old\nALERT_BACKEND="none"\n')
+        before = self.conf.read_bytes()
+        self.fail = True
+        with self.assertRaises(generated.ConfigError) as raised:
+            self.generate()
+        self.assertEqual(self.conf.read_bytes(), before)
+        self.assertNotIn("leak", str(raised.exception) + self.output)
+
+    def test_invalid_values_keep_previous_file(self):
+        self.write_conf("# old\n")
+        before = self.conf.read_bytes()
+        for override in (
+            {"bot-token": "not-a-token"},
+            {"bot-token": None},
+            {"chat-id": "12345"},
+            {"chat-id": None},
+            {"thread-media": "abc"},
+            {"thread-fleet": "12345678901"},
+            {"thread-agents": '1"; touch x; "'},
+        ):
+            self.raw = telegram_item(**override)
+            with self.assertRaises(generated.ConfigError, msg=str(override)):
+                self.generate()
+            self.assertEqual(self.conf.read_bytes(), before)
+            self.assertNotIn(synthetic_token(), self.output)
+        self.assertFalse(self.conf.with_name("agent-alert.conf.bak").exists())
+
+    def test_missing_threads_are_omitted(self):
+        self.raw = telegram_item(**{"thread-media": None, "thread-agents": ""})
+        self.generate()
+        text = self.conf.read_text()
+        self.assertNotIn("THREAD_MEDIA", text)
+        self.assertNotIn("THREAD_AGENTS", text)
+        self.assertIn("THREAD_FLEET", text)
+
+    def test_ntfy_settings_are_carried_over_from_existing_generated_file(self):
+        self.write_conf(
+            self.HEADER + 'ALERT_BACKEND="telegram"\n'
+            'ALERT_NTFY_URL="https://ntfy.example/topic"\n'
+            'ALERT_NTFY_TOKEN="tk_abc-123"\n'
+        )
+        self.generate()
+        text = self.conf.read_text()
+        self.assertIn('ALERT_BACKEND="ntfy,telegram"\n', text)
+        self.assertIn('ALERT_NTFY_URL="https://ntfy.example/topic"\n', text)
+        self.assertIn('ALERT_NTFY_TOKEN="tk_abc-123"\n', text)
+        self.assertEqual(self.output.strip(), "agent-alert config generated (telegram, ntfy)")
+        self.assertNotIn("tk_abc-123", self.output)
+
+    def test_ntfy_settings_are_carried_over_from_shell_secrets(self):
+        secrets = self.home / ".zsh/secrets.zsh"
+        secrets.parent.mkdir(parents=True)
+        secrets.write_text(
+            "export CHEZMOI_NTFY_URL='https://ntfy.example'\n"
+            "export CHEZMOI_NTFY_TOPIC=alerts\n"
+            "export CHEZMOI_NTFY_TOKEN=tk_def\n"
+        )
+        self.generate()
+        text = self.conf.read_text()
+        self.assertIn('ALERT_BACKEND="ntfy,telegram"\n', text)
+        self.assertIn('ALERT_NTFY_URL="https://ntfy.example/alerts"\n', text)
+        self.assertIn('ALERT_NTFY_TOKEN="tk_def"\n', text)
+
+    def test_unsafe_ntfy_values_are_dropped(self):
+        self.write_conf('ALERT_NTFY_URL="https://x/$(touch pwn)"\nALERT_NTFY_TOKEN="a b"\n')
+        self.generate()
+        text = self.conf.read_text()
+        self.assertIn('ALERT_BACKEND="telegram"\n', text)
+        self.assertNotIn("NTFY", text)
+
+    def test_hand_written_file_is_backed_up_privately(self):
+        self.write_conf('ALERT_BACKEND="none"\n', mode=0o644)
+        self.generate()
+        backup = self.conf.with_name("agent-alert.conf.bak")
+        self.assertEqual(backup.read_text(), 'ALERT_BACKEND="none"\n')
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+    def test_generated_file_is_not_backed_up_as_bak(self):
+        self.generate()
+        self.generate()
+        self.assertFalse(self.conf.with_name("agent-alert.conf.bak").exists())
+
+    def test_cli_accepts_alert_kind(self):
+        argv = ["x", "alert", "--home", str(self.home)]
+        with patch.object(generated.sys, "argv", argv):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(generated.main(), 0)
+        self.assertTrue(self.conf.exists())
+
+
 @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi required")
 class RenderedGenerators(unittest.TestCase):
     def render(self, text, source):

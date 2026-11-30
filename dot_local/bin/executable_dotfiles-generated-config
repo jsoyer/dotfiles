@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish SSH configuration and shell secrets without losing the previous files."""
+"""Publish SSH configuration, shell secrets and the alert config without losing the previous files."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -211,6 +212,135 @@ def generate_secrets(home: Path) -> None:
     print(f"Shell secrets generated ({len(values)} exports from one 1Password read)")
 
 
+ALERT_HEADER = (
+    "# Generated from 1Password; refresh with: dotfiles-generated-config alert\n"
+)
+ALERT_THREADS = ("fleet", "agents", "chezmoi", "media")
+TOKEN_RE = re.compile(r"^[0-9]{6,}:[A-Za-z0-9_-]{30,}$")
+CHAT_RE = re.compile(r"^-100[0-9]{5,}$")
+THREAD_RE = re.compile(r"^[0-9]{1,10}$")
+NTFY_URL_RE = re.compile(r"^https?://[^\s\"'\\$`]+$")
+NTFY_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def alert_values(raw: bytes) -> dict[str, str]:
+    """Validate the Telegram item; messages never contain a field value."""
+    preserved = "existing alert config was preserved"
+    try:
+        fields = json.loads(raw)["fields"]
+        if not isinstance(fields, list) or any(not isinstance(f, dict) for f in fields):
+            raise ValueError("invalid fields")
+    except (ValueError, KeyError, TypeError, UnicodeError) as error:
+        raise ConfigError(f"Invalid 1Password item JSON; {preserved}") from error
+    wanted = {"bot-token": TOKEN_RE, "chat-id": CHAT_RE}
+    wanted.update({f"thread-{name}": THREAD_RE for name in ALERT_THREADS})
+    values: dict[str, str] = {}
+    for field in fields:
+        label = field.get("label")
+        if label not in wanted:
+            continue
+        if label in values:
+            raise ConfigError(f"Ambiguous 1Password field {label}; {preserved}")
+        value = field.get("value")
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not wanted[label].match(value):
+            raise ConfigError(f"Invalid 1Password field {label}; {preserved}")
+        values[label] = value
+    for label in ("bot-token", "chat-id"):
+        if label not in values:
+            raise ConfigError(f"Missing 1Password field {label}; {preserved}")
+    return values
+
+
+def shell_assignments(text: str) -> dict[str, str]:
+    """Read simple KEY=value / export KEY=value lines without sourcing them."""
+    found = {}
+    for line in text.splitlines():
+        match = re.match(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=(.*)$", line)
+        if not match:
+            continue
+        try:
+            words = shlex.split(match.group(2), comments=True)
+        except ValueError:
+            continue
+        if len(words) == 1:
+            found[match.group(1)] = words[0]
+    return found
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+    except (OSError, UnicodeError):
+        return ""
+
+
+def ntfy_settings(home: Path, existing: str) -> dict[str, str]:
+    """Carry over a usable ntfy destination so alerts do not go silent."""
+    current = shell_assignments(existing)
+    url, token = current.get("ALERT_NTFY_URL", ""), current.get("ALERT_NTFY_TOKEN", "")
+    if not url:
+        legacy = shell_assignments(read_text(home / ".zsh/secrets.zsh"))
+        topic = legacy.get("CHEZMOI_NTFY_TOPIC", "")
+        if topic and re.match(r"^[A-Za-z0-9_.-]+$", topic):
+            base = legacy.get("CHEZMOI_NTFY_URL") or "https://ntfy.sh"
+            url = base.rstrip("/") + "/" + topic
+            token = legacy.get("CHEZMOI_NTFY_TOKEN", "")
+    if not NTFY_URL_RE.match(url):
+        return {}
+    if token and not NTFY_TOKEN_RE.match(token):
+        token = ""
+    return {"ALERT_NTFY_URL": url, **({"ALERT_NTFY_TOKEN": token} if token else {})}
+
+
+def render_alert(values: dict[str, str], ntfy: dict[str, str]) -> bytes:
+    lines = [
+        ALERT_HEADER,
+        f'ALERT_BACKEND="{"ntfy,telegram" if ntfy else "telegram"}"\n',
+        f'ALERT_TELEGRAM_BOT_TOKEN="{values["bot-token"]}"\n',
+        f'ALERT_TELEGRAM_CHAT_ID="{values["chat-id"]}"\n',
+    ]
+    for name in ALERT_THREADS:
+        if f"thread-{name}" in values:
+            lines.append(
+                f'ALERT_TELEGRAM_THREAD_{name.upper()}="{values[f"thread-{name}"]}"\n'
+            )
+    lines.extend(f'{key}="{value}"\n' for key, value in ntfy.items())
+    return "".join(lines).encode("utf-8")
+
+
+def backup_hand_written(target: Path) -> None:
+    previous, _ = current_file(target)
+    if previous is None or previous.startswith(ALERT_HEADER.encode()):
+        return
+    backup = target.with_name(target.name + ".bak")
+    old_umask = os.umask(0o077)
+    try:
+        backup.write_bytes(previous)
+    finally:
+        os.umask(old_umask)
+    backup.chmod(0o600)
+
+
+def generate_alert(home: Path) -> None:
+    with locked(home):
+        values = alert_values(
+            op_output(
+                ["item", "get", "Telegram", "--vault", "Private", "--format=json"]
+            )
+        )
+        target = home / ".config/agent-alert.conf"
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ntfy = ntfy_settings(home, read_text(target))
+        content = render_alert(values, ntfy)
+        backup_hand_written(target)
+        publish({target: content})
+    print(
+        "agent-alert config generated (telegram" + (", ntfy)" if ntfy else ")")
+    )
+
+
 def validate_ssh(content: bytes) -> None:
     try:
         text = content.decode("utf-8")
@@ -296,7 +426,7 @@ def generate_ssh(home: Path, platform: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("ssh", "secrets"))
+    parser.add_argument("kind", choices=("ssh", "secrets", "alert"))
     parser.add_argument(
         "--home", type=Path, default=Path.home(), help=argparse.SUPPRESS
     )
@@ -312,6 +442,8 @@ def main() -> int:
     try:
         if args.kind == "ssh":
             generate_ssh(args.home, args.platform)
+        elif args.kind == "alert":
+            generate_alert(args.home)
         else:
             generate_secrets(args.home)
     except (OSError, ConfigError, subprocess.SubprocessError) as error:
