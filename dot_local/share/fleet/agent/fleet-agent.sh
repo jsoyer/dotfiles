@@ -1120,7 +1120,7 @@ pull_message() {
   msg="$HOST: pull-mode update $V_status"
   if [ -n "${V_packages:-}" ] && [ "$V_packages" != null ]; then msg="$msg ($V_packages packages)"; fi
   if [ "$V_reboot_required" = true ]; then msg="$msg; restart required, NOT done (pull mode never restarts)"; fi
-  printf '%s' "$msg" | tr -d '"\\\r\n'
+  printf '%s' "$msg" | tr -d '"\\[:cntrl:]'
 }
 
 # pull_notify: ntfy and Telegram, independent of each other. Each failure is only logged.
@@ -1140,6 +1140,11 @@ pull_notify_telegram() {
   tokfile="$(conf_value TELEGRAM_TOKEN_FILE)"
   [ -n "$chat$thread$tokfile" ] || return 0   # Telegram not configured on this host
   tok=""
+  # As root, -f/-r follow symlinks: refuse a symlinked token file outright.
+  if [ -n "$tokfile" ] && [ -L "$tokfile" ]; then
+    log auth.warning "pull notify: telegram token file is a symlink, refused"
+    return 0
+  fi
   if [ -n "$tokfile" ] && [ -f "$tokfile" ] && [ -r "$tokfile" ]; then
     tok="$(head -n 1 "$tokfile" 2>/dev/null | head -c 256 | tr -d '\r\n')"
   fi
@@ -1150,7 +1155,7 @@ pull_notify_telegram() {
     return 0
   fi
   # Plain text (no parse_mode); "\n" is the curl-config escape for a line break.
-  text="[$(printf '%s' "$HOST" | tr -d '"\\\r\n')] fleet pull update\\n$(pull_message)"
+  text="[$(printf '%s' "$HOST" | tr -d '"\\[:cntrl:]')] fleet pull update\\n$(pull_message)"
   {
     printf 'silent\nshow-error\nfail\nmax-time = 15\n'
     printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$tok"

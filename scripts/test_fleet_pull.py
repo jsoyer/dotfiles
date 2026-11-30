@@ -561,6 +561,31 @@ class TelegramPull(PullCase):
         self.assertTrue(self.poll(lambda: (self.sb.stub_dir / "curl.stdin").exists()))
         self.assertNotIn("api.telegram.org", self.sb.read("curl.stdin"))
 
+    def test_telegram_symlinked_token_file_is_refused(self):
+        real = self.sb.root / "real-token"
+        real.write_text(TG_TOKEN + "\n")
+        tokfile = self.enable_tg(ntfy=True)
+        tokfile.unlink()
+        tokfile.symlink_to(real)
+        proc = self.run_pull_job()
+        self.assertTrue(self.poll(lambda: "token file is a symlink, refused" in self.sb.read("logger.log")))
+        self.assertTrue(self.poll(lambda: "https://ntfy.example.test/fleet" in self.sb.read("curl.stdin")))
+        self.assertNotIn("api.telegram.org", self.sb.read("curl.stdin"))
+        self.assert_token_never_leaks(proc)
+
+    def test_telegram_text_has_no_control_characters(self):
+        host = "web\x1b[31m\x07\ttab"
+        self.sb.env["FLEET_AGENT_HOST"] = host
+        self.enable_tg()
+        self.run_pull_job()
+        self.assertTrue(self.sent(), "no telegram notification")
+        cfg = self.sb.read("curl.stdin")
+        text = [ln for ln in cfg.split("\n") if ln.startswith("data-urlencode = \"text=")]
+        self.assertEqual(len(text), 1, cfg)
+        for ch in text[0]:
+            self.assertFalse(ord(ch) < 32 or ord(ch) == 127, repr(text[0]))
+        self.assertIn("\\n", text[0])   # the intended curl-config line-break escape survives
+
     def test_telegram_failure_is_logged_without_a_body_and_ntfy_still_sent(self):
         ta.Sandbox._script(
             self.sb.bin / "curl",

@@ -276,6 +276,12 @@ class StaticAgent(unittest.TestCase):
         self.assertNotIn("$bot", catch)
         self.assertNotIn("$Error", tg)
         self.assertIn("pull notify: telegram delivery failed", tg)
+        # a token file that is a symlink / reparse point is refused before it is read
+        self.assertIn("ReparsePoint", tg)
+        self.assertLess(tg.index("ReparsePoint"), tg.index("Get-Content"))
+        self.assertIn("telegram token file is a reparse point, refused", tg)
+        # a Telegram failure can never break the pull nor skip ntfy
+        self.assertRegex(pull, r"try \{ Send-TelegramNotification \}\s*catch")
         # the token only reaches the URI: never a log line, a body or a process argument
         for line in tg.splitlines():
             if "$bot" in line and "-Uri" not in line:

@@ -1002,6 +1002,11 @@ function Send-TelegramNotification {
     if (-not ($chat + $thread + $tokenFile)) { return }
     $bot = ''
     if ($tokenFile -and (Test-Path -LiteralPath $tokenFile -PathType Leaf)) {
+        $item = Get-Item -LiteralPath $tokenFile -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Write-AgentLog -Message 'pull notify: telegram token file is a reparse point, refused' -Level Warning
+            return
+        }
         $first = Get-Content -LiteralPath $tokenFile -TotalCount 1 -ErrorAction SilentlyContinue
         if ($first) { $bot = ([string]$first).Trim() }
     }
@@ -1028,7 +1033,8 @@ function Send-TelegramNotification {
 }
 
 function Send-PullNotification {
-    Send-TelegramNotification
+    try { Send-TelegramNotification }
+    catch { Write-AgentLog -Message 'pull notify: telegram failed' -Level Warning }
     $url = Get-ConfValue -Key 'NTFY_URL'
     $topic = Get-ConfValue -Key 'NTFY_TOPIC'
     $tokenFile = Get-ConfValue -Key 'NTFY_TOKEN_FILE'
