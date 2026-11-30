@@ -108,10 +108,10 @@ d'environnement.
 
 ## Verification
 
-- [x] `python3 -m pytest -q scripts/test_chezmoi_autoupdate_alert.py`
+- [x] `python3 scripts/test_chezmoi_autoupdate_alert.py`
 - [x] `python3 scripts/test_chezmoi_autoupdate_dirs.py`
 - [x] `python3 scripts/test_generated_config.py`
-- [x] `python3 -m pytest -q bin/test_media_automation.py`
+- [x] `python3 test_media_automation.py` run from a scratch dir holding every `bin/executable_*` copied under its deployed name (prefix dropped), plus the test file
 - [x] `bash -n dot_local/bin/executable_chezmoi-autoupdate` + `shellcheck` (0 nouveau constat)
 - [x] Commandes `Verify` de `../INVARIANTS.md` : « Plus de battement de cœur », « Portabilité bash 3.2 »
 - [ ] Manuel (Jérôme, après fusion — BLOCKED pour l'agent) : provoquer une erreur sur `fedora-pve` (hôte sans écran, sans `op` ⇒ `agent-alert --configure` d'abord) et vérifier la réception dans le sujet `chezmoi` ; ajouter `thread_id` au TOML média (Q3) et vérifier M1.
@@ -154,9 +154,15 @@ d'environnement.
   - Q1 validated (Jerome, 2026-11-24, option A), so the secrets block was implemented. (high)
   - Sprint 1 multi-backend contract (`ALERT_BACKEND="ntfy,telegram"`, categories) is merged before this branch lands; this worktree base still has the pre-sprint-1 `agent-alert`, so only the CLI contract (`--category --priority --title --`) was relied on, via fake agent-alert. (medium)
 - Issues found:
-  - `bin/test_media_automation.py` cannot run in-place: `import media_automation` resolves to the `bin/media_automation/` directory (deployed names drop `executable_`). Verified by copying the sources under their deployed names into a scratch dir: 229 tests, 228 pass; the single error is `AbsoluteNumbering.setUpClass`, a path-based loader that only works in the deployed layout (unrelated to this sprint). `python3 -m pytest` unavailable; unittest used.
+  - `bin/test_media_automation.py` cannot run in-place: `import media_automation` resolves to the `bin/media_automation/` directory (deployed names drop `executable_`). Verified by copying the sources under their deployed names into a scratch dir: 229 tests, 228 pass; the single error was `AbsoluteNumbering.setUpClass`, caused by an incomplete scratch copy (sibling `media_absolute_shows` module missing), not by the code. With all `bin/executable_*` copied, 237 tests pass (229 on the pre-sprint version). `python3 -m pytest` unavailable; unittest used.
   - shellcheck not installed; used `uvx --from shellcheck-py shellcheck`: 2 findings before and after (0 new).
   - `dot_local/bin/README.md` Alerting section was rewritten to the sprint 1 contract (multi-backend, categories, rotation procedure); rest of that README untouched.
   - Not touched (out of boundary / sprint 4): `docs/RUNBOOK.md:372` and `dot_local/bin/README.md:406` mention cminventory "heartbeats"; README.md:539-540 fleet ntfy; `dot_local/bin/README.md:1156` comment about "ONE backend".
 - Files outside boundary needing changes: none.
 - BLOCKED (live, user-run): real fedora-pve error alert; `dotfiles-generated-config alert` with real op; media `thread_id` in the host TOML (Q3).
+- Review fixes (round 1):
+  - `chezmoi-autoupdate`: `agent-alert --strict` so a failed delivery exits 1 and writes no `last-alert` state (next run re-sends); suppression requires `now >= last_ts` (clock skew). Note: with `--strict`, backend `none` still exits 0 (message goes to stderr/log only).
+  - `run_onchange_generate-secrets.sh.tmpl`: alert failure message now says chezmoi will not retry and to run `dotfiles-generated-config alert` or `agent-alert --configure`; documented in `docs/GENERATED_CONFIG.md`.
+  - `dotfiles-generated-config`: `alert_values` tracks a `seen` set (duplicate label with an empty value is now ambiguous); `backup_hand_written` writes a 0600 temp file and `os.replace`s it onto `.bak` (never follows a symlink).
+  - `media_automation` Sprint 2 diff reviewed for token leakage: no change needed (logs only class name and HTTP code; existing tests cover it).
+  - Verification wording corrected to the commands actually run.
