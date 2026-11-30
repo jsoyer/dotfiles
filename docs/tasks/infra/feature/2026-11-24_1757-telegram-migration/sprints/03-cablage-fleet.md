@@ -147,3 +147,9 @@ documenter le tout dans `docs/FLEET.md`.
 - Issues found: `shellcheck` is not installed on the host; ran it through `uvx --from shellcheck-py shellcheck` (0 findings on fleet-agent.sh and executable_fleet, base was also clean). The INVARIANTS "Portabilite bash 3.2" Verify only lists other files and matches a comment in fleet-agent.sh when pointed at it (comment text, no real construct).
 - Files outside boundary needing change: none. No sudoers / ACL change (the Windows doc says explicitly not to loosen ACLs).
 - BLOCKED (live, user-run): review of the agent diffs before merge; `fleet notify-test` then `--event stale|not-back|refused`; a real pull run on Linux and Windows; forced `fleet reminder`; `pwsh` parse check / PSScriptAnalyzer.
+- Review fixes (round 1):
+  - Security review of the agents, orchestrator, launcher, unit and docs: PASS (no HIGH/CRITICAL/MEDIUM finding).
+  - LOW fixed (fleet-agent.sh `pull_notify_telegram`): a symlinked `TELEGRAM_TOKEN_FILE` is refused (`[ -L ]`, fixed log `telegram token file is a symlink, refused`), since `-f`/`-r` follow symlinks as root.
+  - LOW fixed (fleet-agent.sh): the message text (host and `pull_message`) now strips every control character (`tr -d '"\\[:cntrl:]'`); the intended `\n` curl-config escape is added after sanitising and still works.
+  - Hardening (fleet-agent.ps1): token file with the ReparsePoint attribute refused before being read; `Send-TelegramNotification` wrapped in try/catch in `Send-PullNotification` so an unexpected error can never break the pull or skip ntfy.
+  - Tests added in test_fleet_pull.py (symlink refused with ntfy still sent; no control characters in the text) and test_fleet_windows_contract.py (reparse-point check before read; try/catch around the Telegram call).
