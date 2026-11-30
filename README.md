@@ -492,8 +492,7 @@ The dotfiles include an autonomous background daemon that:
 - **Runs every 1 hour** (systemd timer on Linux, launchd on macOS, Task Scheduler on Windows)
 - **Auto-heals**: Fixes git conflicts, stale caches, SSH permissions, deprecated packages, missing plugins
 - **Post-validation**: Tests shell/starship/tmux after apply, auto-rollback if broken
-- **Notifications**: Desktop alerts and webhooks on errors (ntfy.sh, Telegram, Discord)
-- **Fleet tracking**: Silent heartbeat to ntfy.sh for fleet monitoring (deadman-switch)
+- **Notifications**: Desktop alerts and Telegram (via `agent-alert`, once per error per 24 h) on errors
 - **Starship integration**: Red ✗ in prompt if last update failed
 
 **Manual Triggers:**

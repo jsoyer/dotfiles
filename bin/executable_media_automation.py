@@ -37,6 +37,7 @@ import sys
 import time
 import tomllib
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -187,6 +188,7 @@ class TelegramConfig:
     bot_token: str | None = None
     chat_id: str | None = None
     timeout: int = 15
+    thread_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -424,6 +426,9 @@ def load_automation_config(config_path):
             )
             or None,
             timeout=int(telegram_raw.get("timeout", 15)),
+            thread_id=parse_thread_id(
+                telegram_raw.get("thread_id") or os.environ.get("TELEGRAM_THREAD_ID")
+            ),
         ),
         ntfy=NtfyConfig(
             enabled=bool_from_config(ntfy_raw.get("enabled"), False),
@@ -539,6 +544,55 @@ def emojiize_telegram_message(message):
     return "\n".join(transformed)
 
 
+THREAD_ID_RE = re.compile(r"^[0-9]{1,10}$")
+THREAD_FALLBACK_PREFIX = "[sujet media introuvable] "
+
+
+def parse_thread_id(value):
+    """Return a valid Telegram topic id as a string, else None (with a warning)."""
+    if value is None or value == "":
+        return None
+    text = str(value).strip()
+    if not THREAD_ID_RE.match(text):
+        LOGGER.warning("Telegram thread_id ignored: expected 1 to 10 digits")
+        return None
+    return text
+
+
+def _log_telegram_failure(exc):
+    """Log the error class and HTTP code only: exc text can embed the bot URL."""
+    if isinstance(exc, urllib.error.HTTPError):
+        LOGGER.warning(
+            "Telegram notification failed: %s (HTTP %s)", type(exc).__name__, exc.code
+        )
+    else:
+        LOGGER.warning("Telegram notification failed: %s", type(exc).__name__)
+
+
+def _thread_not_found(exc):
+    if not isinstance(exc, urllib.error.HTTPError) or exc.code != 400:
+        return False
+    try:
+        body = exc.read().decode("utf-8", "replace").lower()
+    except Exception:
+        return False
+    return "thread" in body
+
+
+def _post_telegram(settings, url, text, thread_id):
+    fields = {
+        "chat_id": settings.chat_id,
+        "text": text,
+        "disable_web_page_preview": "true",
+    }
+    if thread_id:
+        fields["message_thread_id"] = thread_id
+    payload = urllib.parse.urlencode(fields).encode("utf-8")
+    request = urllib.request.Request(url, data=payload, method="POST")
+    with urllib.request.urlopen(request, timeout=settings.timeout):
+        pass
+
+
 def send_telegram_message(settings, message):
     """Send a Telegram notification when configured."""
     if not settings.enabled or not settings.bot_token or not settings.chat_id:
@@ -546,20 +600,22 @@ def send_telegram_message(settings, message):
 
     url = f"https://api.telegram.org/bot{settings.bot_token}/sendMessage"
     telegram_message = emojiize_telegram_message(message)
+    thread_id = parse_thread_id(getattr(settings, "thread_id", None))
     for chunk in split_telegram_message(telegram_message):
-        payload = urllib.parse.urlencode(
-            {
-                "chat_id": settings.chat_id,
-                "text": chunk,
-                "disable_web_page_preview": "true",
-            }
-        ).encode("utf-8")
-        request = urllib.request.Request(url, data=payload, method="POST")
+        failure = None
         try:
-            with urllib.request.urlopen(request, timeout=settings.timeout):
-                pass
+            _post_telegram(settings, url, chunk, thread_id)
         except Exception as exc:
-            LOGGER.warning("Telegram notification failed: %s", exc)
+            failure = exc
+        if failure is not None and thread_id and _thread_not_found(failure):
+            # Topic deleted: resend once without it rather than lose the alert.
+            failure = None
+            try:
+                _post_telegram(settings, url, THREAD_FALLBACK_PREFIX + chunk, None)
+            except Exception as exc:
+                failure = exc
+        if failure is not None:
+            _log_telegram_failure(failure)
 
 
 NTFY_TAILLE_MAX = 3900

@@ -1339,6 +1339,96 @@ class UnEnvoiNtfyViseLeBonSujet(unittest.TestCase):
             ma.send_ntfy_message(settings, "coucou")  # ne doit rien lever
 
 
+class TelegramSujetEtJournal(unittest.TestCase):
+    """Sujet (message_thread_id), repli sujet introuvable, journal sans jeton."""
+
+    JETON = "123456789:" + "B" * 35
+
+    def _envoyer(self, thread_id, reponses, message="bonjour"):
+        """reponses : liste d'exceptions (levees) ou None (succes), une par appel."""
+        corps = []
+
+        def faux_urlopen(request, timeout=None):
+            corps.append(dict(ma.urllib.parse.parse_qsl(request.data.decode())))
+            suite = reponses[len(corps) - 1]
+            if suite is not None:
+                raise suite
+            return contextlib.nullcontext()
+
+        settings = ma.TelegramConfig(
+            enabled=True, bot_token=self.JETON, chat_id="-1001234567890",
+            thread_id=thread_id,
+        )
+        with mock.patch.object(ma.urllib.request, "urlopen", faux_urlopen):
+            ma.send_telegram_message(settings, message)
+        return corps
+
+    def _http_400(self, description):
+        import io
+        import urllib.error
+
+        return urllib.error.HTTPError(
+            "https://api.telegram.org/x", 400, "Bad Request", {},
+            io.BytesIO(('{"ok":false,"description":"%s"}' % description).encode()),
+        )
+
+    def test_thread_id_envoye_quand_configure(self):
+        (corps,) = self._envoyer("42", [None])
+        self.assertEqual(corps["message_thread_id"], "42")
+
+    def test_pas_de_thread_id_par_defaut(self):
+        (corps,) = self._envoyer(None, [None])
+        self.assertNotIn("message_thread_id", corps)
+
+    def test_thread_id_invalide_est_ignore_avec_avertissement(self):
+        with self.assertLogs(ma.LOGGER, level="WARNING"):
+            self.assertIsNone(ma.parse_thread_id("abc"))
+            self.assertIsNone(ma.parse_thread_id("12345678901"))
+        self.assertEqual(ma.parse_thread_id(" 42 "), "42")
+        self.assertEqual(ma.parse_thread_id(42), "42")
+        self.assertIsNone(ma.parse_thread_id(None))
+        self.assertIsNone(ma.parse_thread_id(""))
+
+    def test_sujet_introuvable_renvoie_une_fois_sans_sujet(self):
+        erreur = self._http_400("Bad Request: message thread not found")
+        premier, second = self._envoyer("42", [erreur, None])
+        self.assertEqual(premier["message_thread_id"], "42")
+        self.assertNotIn("message_thread_id", second)
+        self.assertTrue(second["text"].startswith("[sujet media introuvable] "))
+
+    def test_repli_une_seule_fois(self):
+        erreur = self._http_400("Bad Request: message thread not found")
+        corps = self._envoyer("42", [erreur, erreur, None])
+        self.assertEqual(len(corps), 2)
+
+    def test_autre_400_sans_thread_ne_declenche_pas_de_repli(self):
+        erreur = self._http_400("Bad Request: chat not found")
+        corps = self._envoyer("42", [erreur, None])
+        self.assertEqual(len(corps), 1)
+
+    def test_le_jeton_n_apparait_pas_dans_le_journal(self):
+        url = "https://api.telegram.org/bot%s/sendMessage" % self.JETON
+        with self.assertLogs(ma.LOGGER, level="WARNING") as capture:
+            self._envoyer("42", [OSError("echec " + url)])
+        journal = "\n".join(capture.output)
+        self.assertNotIn(self.JETON, journal)
+        self.assertIn("OSError", journal)
+
+    def test_code_http_journalise_sans_jeton(self):
+        import io
+        import urllib.error
+
+        erreur = urllib.error.HTTPError(
+            "https://api.telegram.org/bot%s/sendMessage" % self.JETON,
+            401, "Unauthorized", {}, io.BytesIO(b"{}"),
+        )
+        with self.assertLogs(ma.LOGGER, level="WARNING") as capture:
+            self._envoyer(None, [erreur])
+        journal = "\n".join(capture.output)
+        self.assertIn("401", journal)
+        self.assertNotIn(self.JETON, journal)
+
+
 class UneNotificationSertLesCanauxActives(unittest.TestCase):
     """Le point de dispatch unique decide seul des canaux a servir."""
 
