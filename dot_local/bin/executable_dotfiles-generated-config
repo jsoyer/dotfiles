@@ -235,12 +235,14 @@ def alert_values(raw: bytes) -> dict[str, str]:
     wanted = {"bot-token": TOKEN_RE, "chat-id": CHAT_RE}
     wanted.update({f"thread-{name}": THREAD_RE for name in ALERT_THREADS})
     values: dict[str, str] = {}
+    seen: set[str] = set()
     for field in fields:
         label = field.get("label")
         if label not in wanted:
             continue
-        if label in values:
+        if label in seen:
             raise ConfigError(f"Ambiguous 1Password field {label}; {preserved}")
+        seen.add(label)
         value = field.get("value")
         if value is None or value == "":
             continue
@@ -315,12 +317,21 @@ def backup_hand_written(target: Path) -> None:
     if previous is None or previous.startswith(ALERT_HEADER.encode()):
         return
     backup = target.with_name(target.name + ".bak")
+    # Temp file in the same directory (0600), then os.replace: a symlink at
+    # the .bak path is replaced, never followed.
     old_umask = os.umask(0o077)
     try:
-        backup.write_bytes(previous)
+        fd, tmp_name = tempfile.mkstemp(dir=str(backup.parent), prefix=backup.name + ".")
     finally:
         os.umask(old_umask)
-    backup.chmod(0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(previous)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, str(backup))
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def generate_alert(home: Path) -> None:

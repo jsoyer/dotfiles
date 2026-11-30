@@ -467,6 +467,31 @@ class AlertConfig(unittest.TestCase):
         self.assertEqual(backup.read_text(), 'ALERT_BACKEND="none"\n')
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
 
+    def test_duplicate_label_with_empty_value_is_ambiguous(self):
+        fields = [
+            {"label": "bot-token", "value": ""},
+            {"label": "bot-token", "value": "123456789:" + "A" * 35},
+            {"label": "chat-id", "value": "-1001234567890"},
+        ]
+        with self.assertRaises(generated.ConfigError):
+            generated.alert_values(json.dumps({"fields": fields}).encode())
+
+    def test_backup_does_not_follow_symlink(self):
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        backup = self.conf.with_name("agent-alert.conf.bak")
+        self.conf.parent.mkdir(parents=True, exist_ok=True)
+        backup.symlink_to(victim)
+        self.write_conf('ALERT_BACKEND="none"\n', mode=0o644)
+        self.generate()
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertFalse(backup.is_symlink())
+        self.assertEqual(backup.read_text(), 'ALERT_BACKEND="none"\n')
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(
+            [p.name for p in self.conf.parent.iterdir() if ".bak." in p.name], []
+        )
+
     def test_generated_file_is_not_backed_up_as_bak(self):
         self.generate()
         self.generate()
