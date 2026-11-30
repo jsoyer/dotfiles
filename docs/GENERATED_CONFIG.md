@@ -31,7 +31,9 @@ Source: the `Telegram` item in the 1Password `Private` vault, read once with
 
 Target: `~/.config/agent-alert.conf` (0600), refreshed with
 `dotfiles-generated-config alert` (also run by the secrets run-on-change
-script when 1Password is connected; a failure there only prints a message).
+script when 1Password is connected; a failure there only prints a message and does not stop the step; chezmoi then
+considers the run-on-change script done and will not retry it, so run
+`dotfiles-generated-config alert` (or `agent-alert --configure`) manually).
 
 - Values are validated before anything is written (token
   `^[0-9]{6,}:[A-Za-z0-9_-]{30,}$`, chat `^-100[0-9]{5,}$`, thread
