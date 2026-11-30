@@ -490,12 +490,12 @@ class SystemdUnits(unittest.TestCase):
         self.assertIn("Unit=fleet-pull.service", timer)
 
 
-@unittest.skipUnless(ta.LINUX, "agent behaviour tests stub Linux tooling")
 # Token-shaped values are built at runtime so the repo-wide token grep stays clean.
 TG_TOKEN = "123456789:" + "Ab1_" * 9
 TG_CHAT = "-100" + "1234567890"
 
 
+@unittest.skipUnless(ta.LINUX, "agent behaviour tests stub Linux tooling")
 class TelegramPull(PullCase):
     """The Telegram branch of pull_notify: independent of ntfy, token never in argv or a log."""
 
@@ -542,7 +542,7 @@ class TelegramPull(PullCase):
         self.assertIn('data-urlencode = "message_thread_id=42"', cfg)
         self.assertIn('data-urlencode = "disable_notification=true"', cfg)
         self.assertIn('data-urlencode = "disable_web_page_preview=true"', cfg)
-        self.assertIn("fleet pull update\\npull-mode update", cfg)
+        self.assertRegex(cfg, r"text=\[[^\]]+\] fleet pull update\\n[^\n]*pull-mode update")
         self.assertNotIn("ntfy", cfg)
         self.assertEqual(self.sb.read("curl.args").strip(), "-K -")
         self.assert_token_never_leaks(proc)

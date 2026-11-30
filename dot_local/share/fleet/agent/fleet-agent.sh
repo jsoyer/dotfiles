@@ -1114,9 +1114,58 @@ epoch_file() {
   printf '%s' "$((10#$v))"
 }
 
-# pull_notify: ntfy priority 2. The token (file named in pull.conf) goes through a
-# curl config on stdin: never in argv, never in a log. Failures are only logged.
+# pull_message: the one-line update summary shared by both notification branches.
+pull_message() {
+  local msg
+  msg="$HOST: pull-mode update $V_status"
+  if [ -n "${V_packages:-}" ] && [ "$V_packages" != null ]; then msg="$msg ($V_packages packages)"; fi
+  if [ "$V_reboot_required" = true ]; then msg="$msg; restart required, NOT done (pull mode never restarts)"; fi
+  printf '%s' "$msg" | tr -d '"\\\r\n'
+}
+
+# pull_notify: ntfy and Telegram, independent of each other. Each failure is only logged.
 pull_notify() {
+  pull_notify_ntfy
+  pull_notify_telegram
+  return 0
+}
+
+# pull_notify_telegram: silent message (priority 2) to the fleet topic. Settings come from
+# pull.conf through conf_value (never sourced). The bot token is the first line of the file named
+# by TELEGRAM_TOKEN_FILE and must match the full anchored pattern; it travels only in a curl
+# config on stdin (it is part of the URL path): never in argv, never in a log.
+pull_notify_telegram() {
+  local chat thread tokfile tok text
+  chat="$(conf_value TELEGRAM_CHAT_ID)"; thread="$(conf_value TELEGRAM_THREAD_ID)"
+  tokfile="$(conf_value TELEGRAM_TOKEN_FILE)"
+  [ -n "$chat$thread$tokfile" ] || return 0   # Telegram not configured on this host
+  tok=""
+  if [ -n "$tokfile" ] && [ -f "$tokfile" ] && [ -r "$tokfile" ]; then
+    tok="$(head -n 1 "$tokfile" 2>/dev/null | head -c 256 | tr -d '\r\n')"
+  fi
+  if ! printf '%s' "$tok" | LC_ALL=C grep -Eq '^[0-9]{6,}:[A-Za-z0-9_-]{30,}$' \
+     || ! printf '%s' "$chat" | LC_ALL=C grep -Eq '^-100[0-9]{5,}$' \
+     || { [ -n "$thread" ] && ! printf '%s' "$thread" | LC_ALL=C grep -Eq '^[0-9]{1,10}$'; }; then
+    log auth.warning "pull notify: no valid telegram settings"
+    return 0
+  fi
+  # Plain text (no parse_mode); "\n" is the curl-config escape for a line break.
+  text="[$(printf '%s' "$HOST" | tr -d '"\\\r\n')] fleet pull update\\n$(pull_message)"
+  {
+    printf 'silent\nshow-error\nfail\nmax-time = 15\n'
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$tok"
+    printf 'data-urlencode = "chat_id=%s"\n' "$chat"
+    if [ -n "$thread" ]; then printf 'data-urlencode = "message_thread_id=%s"\n' "$thread"; fi
+    printf 'data-urlencode = "disable_notification=true"\n'
+    printf 'data-urlencode = "disable_web_page_preview=true"\n'
+    printf 'data-urlencode = "text=%s"\n' "$text"
+  } | curl -K - >/dev/null 2>&1 || log auth.warning "pull notify: telegram delivery failed"
+  return 0
+}
+
+# pull_notify_ntfy: ntfy priority 2. The token (file named in pull.conf) goes through a
+# curl config on stdin: never in argv, never in a log. Failures are only logged.
+pull_notify_ntfy() {
   local url topic tokfile tok msg
   url="$(conf_value NTFY_URL)"; topic="$(conf_value NTFY_TOPIC)"; tokfile="$(conf_value NTFY_TOKEN_FILE)"
   if [ -z "$url" ] || [ -z "$topic" ]; then log auth.notice "pull notify: no ntfy settings"; return 0; fi
@@ -1129,10 +1178,7 @@ pull_notify() {
     # A token only travels over https (or to loopback).
     token_url_ok "$url" || tok=
   fi
-  msg="$HOST: pull-mode update $V_status"
-  if [ -n "${V_packages:-}" ] && [ "$V_packages" != null ]; then msg="$msg ($V_packages packages)"; fi
-  if [ "$V_reboot_required" = true ]; then msg="$msg; restart required, NOT done (pull mode never restarts)"; fi
-  msg="$(printf '%s' "$msg" | tr -d '"\\\r\n')"
+  msg="$(pull_message)"
   {
     printf 'silent\nshow-error\nmax-time = 15\n'
     printf 'url = "%s/%s"\n' "${url%/}" "$topic"
