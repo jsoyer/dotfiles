@@ -3,8 +3,10 @@
   "created": "2026-11-24T17:57:00+01:00",
   "sprint_0": {
     "title": "Préparation manuelle (Jérôme) : bot, supergroupe forum, sujets, élément 1Password",
-    "status": "not_started",
-    "owner": "user"
+    "status": "complete",
+    "owner": "user",
+    "completed": "2026-11-30",
+    "notes": "5 bots valides, membres sans admin, Allow Groups off, privacy on; envoi ok dans les 6 sujets. IDs dans op://Private/Telegram (chat-id, user-id, thread-*), un élément 1Password par bot Vigil."
   },
   "sprints": [
     {
