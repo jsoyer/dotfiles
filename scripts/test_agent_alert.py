@@ -264,7 +264,24 @@ class Routing(unittest.TestCase):
             any(".local/bin/agent-alert\n" in b for b in win),
             "agent-alert must stay ignored on windows",
         )
-        self.assertNotIn('.local/bin/agent-alert"', cleanup)
+        # Work Mac (mac-pro): never deployed, wiped if already present; the
+        # wipe lives inside the mac-pro-only branch of the cleanup script.
+        mp = re.search(r'\{\{ if eq \$mp "mac-pro" \}\}(.*?)\n\{\{ end \}\}', ignore, re.S)
+        self.assertIsNotNone(mp)
+        self.assertIn(".local/bin/agent-alert", mp.group(1))
+        branch = cleanup.split('{{ if eq .machine_profile "mac-pro" -}}', 1)[1]
+        branch = branch.split("{{ end -}}", 1)[0]
+        self.assertIn('"${HOME}/.local/bin/agent-alert"', branch)
+        self.assertIn('"${HOME}/.config/agent-alert.conf"', branch)
+
+    def test_work_mac_never_generates_telegram_config(self):
+        gen = (
+            ROOT / ".chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl"
+        ).read_text()
+        guard = '{{ if ne (includeTemplate "machine-profile" .) "mac-pro" -}}'
+        self.assertIn(guard, gen)
+        after = gen.split(guard, 1)[1]
+        self.assertIn("generated-config\" alert", after.split("{{ end -}}", 1)[0])
 
     def test_setup_scripts_point_to_configure(self):
         for name in ("t3-setup", "paseo-setup", "orca-setup"):
