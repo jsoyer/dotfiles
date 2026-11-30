@@ -1097,6 +1097,144 @@ class ReviewOrchestrateTest(Env):
         self.assertNotIn(FAKE_TOKEN[3:12], "".join(p.read_text() for p in self.root.rglob("*") if p.is_file()))
 
 
+# Token-shaped values are built at runtime so no literal secret lives in the repository.
+TG_TOKEN = "123456789:" + "Ab1_" * 9
+TG_CHAT = "-100" + "1234567890"
+TG_ENV = {"FLEET_TELEGRAM_TOKEN": TG_TOKEN, "FLEET_TELEGRAM_CHAT_ID": TG_CHAT,
+          "FLEET_TELEGRAM_THREAD_ID": "42"}
+TG_BLOCK = {"token_ref": "op://V/T/bot-token", "chat_ref": "op://V/T/chat-id",
+            "thread_ref": "op://V/T/thread-fleet"}
+NTFY_LINE = 'ntfy: {url: "https://ntfy.invalid", topic: fleet, token_ref: "op://V/I/f", gateway: gw}\n'
+
+
+class TelegramWiringTest(CliTest):
+    def setUp(self):
+        super().setUp()
+        self.tg_calls = []
+        self.tg_up = True
+
+    def fake_tg(self, url, form):
+        if not self.tg_up:
+            raise OSError("down")
+        self.tg_calls.append(form)
+        return {"ok": True}
+
+    def build(self, env=None):
+        err = io.StringIO()
+        e = dict(TG_ENV)
+        e.update(env or {})
+        notifier = orchestrate._make_notifier(self.data, self.st, e, err)
+        return notifier, err.getvalue()
+
+    def with_tg(self):
+        self.data["telegram"] = dict(TG_BLOCK)
+
+    def kinds(self, notifier):
+        return [type(c).__name__ for c in notifier.channels]
+
+    def test_both_channels_built_with_separate_queues(self):
+        self.with_tg()
+        n, _ = self.build({"FLEET_NTFY_TOKEN": FAKE_TOKEN})
+        self.assertEqual(self.kinds(n), ["NtfyChannel", "TelegramChannel"])
+        self.assertEqual(n.channels[0].queue_dir, self.root / "ntfy-queue")
+        self.assertEqual(n.channels[1].queue_dir, self.root / "telegram-queue")
+
+    def test_telegram_only_when_no_ntfy_block(self):
+        self.with_tg()
+        del self.data["ntfy"]
+        n, _ = self.build()
+        self.assertEqual(self.kinds(n), ["TelegramChannel"])
+
+    def test_no_block_no_notifier(self):
+        del self.data["ntfy"]
+        n, _ = self.build()
+        self.assertIsNone(n)
+
+    def test_invalid_telegram_disables_it_without_value_and_ntfy_continues(self):
+        self.with_tg()
+        bad = "not-a-token-" + "Zz9" * 3
+        n, err = self.build({"FLEET_TELEGRAM_TOKEN": bad, "FLEET_NTFY_TOKEN": FAKE_TOKEN})
+        self.assertEqual(self.kinds(n), ["NtfyChannel"])
+        self.assertIn("fleet: telegram notifications disabled:", err)
+        self.assertNotIn(bad, err)
+        self.assertNotIn(TG_CHAT, err)
+
+    def test_telegram_outage_queues_only_telegram_and_flush_recovers(self):
+        self.with_tg()
+        n, _ = self.build({"FLEET_NTFY_TOKEN": FAKE_TOKEN})
+        n.channels[0].sender = lambda u, t, h, b: self.sent.append((h["Title"], b))
+        n.channels[1].sender = self.fake_tg
+        self.tg_up = False
+        self.assertFalse(n.send(notify.reminder_message("diabolo", 20)))
+        self.assertEqual(len(self.sent), 1)                      # ntfy delivered anyway
+        self.assertEqual(len(n.channels[1].pending()), 1)        # telegram queued
+        self.assertEqual(n.channels[0].pending(), [])
+        self.tg_up = True
+        self.assertEqual(n.flush(), 1)
+        self.assertEqual(len(self.tg_calls), 1)
+
+    def test_dry_run_never_calls_op_even_with_telegram(self):
+        tg_yml = self.tmp / "tg.yml"
+        tg_yml.write_text(self.yml.read_text() + "telegram: {token_ref: \"op://V/T/a\", "
+                          "chat_ref: \"op://V/T/b\", thread_ref: \"op://V/T/c\"}\n")
+        trip = self.tmp / "op-called"
+        stub = self.tmp / "op"
+        stub.write_text("#!/usr/bin/env bash\necho called >> %s\n" % trip)
+        stub.chmod(0o700)
+        env = self.env(FLEET_OP=str(stub), FLEET_YML=str(tg_yml))
+        for argv in (["up", "--dry-run", "-l", "l2"], ["reboot", "--pending", "--dry-run", "-l", "l2"]):
+            rc = orchestrate.main(argv, env=env, transport=self.tr, notifier=None,
+                                  out=io.StringIO(), err=io.StringIO(), sleep=self.clock.advance)
+            self.assertEqual(rc, 0)
+        self.assertFalse(trip.exists())
+
+    def run_test_event(self, argv, up=True):
+        self.with_tg()
+        n, _ = self.build({"FLEET_NTFY_TOKEN": FAKE_TOKEN})
+        titles = []
+        n.channels[0].sender = lambda u, t, h, b: titles.append(h["Title"])
+        n.channels[1].sender = self.fake_tg
+        self.tg_up = up
+        out, err = io.StringIO(), io.StringIO()
+        rc = orchestrate.main(argv, env=self.env(), transport=self.tr, notifier=n, out=out, err=err)
+        return rc, out.getvalue(), err.getvalue(), titles
+
+    def test_notify_test_refused_uses_real_builder_and_test_prefix(self):
+        rc, out, _, titles = self.run_test_event(["notify-test", "--event", "refused"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines(), ["channel=ntfy result=sent", "channel=telegram result=sent"])
+        self.assertTrue(titles[0].startswith("[TEST] fleet diabolo : command refused by"))
+        self.assertIn("[TEST]", self.tg_calls[0]["text"])
+
+    def test_notify_test_default_summary_and_every_event(self):
+        rc, _, _, titles = self.run_test_event(["notify-test"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(titles[0].startswith("[TEST] fleet diabolo :"))
+        for event in ("stale", "not-back", "pull", "reminder"):
+            rc, _, _, titles = self.run_test_event(["notify-test", "--event", event])
+            self.assertEqual(rc, 0, msg=event)
+            self.assertTrue(titles[0].startswith("[TEST] "), msg=event)
+
+    def test_notify_test_exit_1_when_a_channel_does_not_deliver(self):
+        rc, out, err, _ = self.run_test_event(["notify-test", "--event", "stale"], up=False)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.splitlines(), ["channel=ntfy result=sent", "channel=telegram result=queued"])
+        self.assertNotIn(TG_TOKEN, out + err)
+
+    def test_notify_test_rejects_unknown_event(self):
+        rc, _, _, _ = self.run_test_event(["notify-test", "--event", "bogus"])
+        self.assertEqual(rc, 2)
+
+    def test_notify_test_without_any_channel_exits_1(self):
+        none_yml = self.tmp / "none.yml"
+        none_yml.write_text(self.yml.read_text().replace(NTFY_LINE, ""))
+        err = io.StringIO()
+        rc = orchestrate.main(["notify-test"], env=self.env(FLEET_YML=str(none_yml)),
+                              transport=self.tr, out=io.StringIO(), err=err)
+        self.assertEqual(rc, 1)
+        self.assertIn("no notification channel", err.getvalue())
+
+
 class ReviewInventoryNamesTest(unittest.TestCase):
     def load(self, host_extra="", alias="alpha", name="alpha", user="j"):
         text = ("hosts:\n  %s:\n    tailnet_name: %s\n    site: dijon\n    kind: chezmoi-linux\n"

@@ -62,50 +62,50 @@ documenter le tout dans `docs/FLEET.md`.
 
 **Master (`orchestrate.py`)**
 
-- [ ] Tests d'abord dans `scripts/test_fleet_orchestrate.py` (expéditeurs simulés, faux `op`).
-- [ ] `_make_notifier` : construit `NtfyChannel` si `ntfy:` présent et `TelegramChannel` si `telegram:` présent (résolution via `notify.resolve_telegram`), files `st.root / "ntfy-queue"` et `st.root / "telegram-queue"` ; un canal invalide ⇒ message `fleet: telegram notifications disabled: <raison sans valeur>` et l'autre canal continue ; aucun canal ⇒ `None` (comportement actuel). Jamais construit pour `--dry-run` (aucun `op read`, existant).
-- [ ] `notify-test [--event summary|stale|not-back|refused|pull|reminder]` (défaut `summary`) : construit le message avec le **vrai** builder et des données factices, préfixe `[TEST] ` au titre, envoie à chaque canal, affiche une ligne par canal `channel=<c> result=sent|queued|bad` ; code 1 si un canal n'a pas livré.
-- [ ] Ne pas changer les phases : `ntfy.gateway` (`:327`) reste jusqu'au sprint 4.
-- [ ] `dot_local/bin/executable_fleet` : ajouter `notify-test` à la liste transmise (`:215`) et à l'aide ; remplacer « ntfy » par « notification » dans les lignes d'aide `:11` et `:75`.
-- [ ] `fleet-reminder.service` : description « reminder notification if no fleet up for 14 days … » ; commentaire : `FLEET_TELEGRAM_TOKEN` / `FLEET_TELEGRAM_CHAT_ID` / `FLEET_TELEGRAM_THREAD_ID` ou session 1Password dans `~/.config/fleet/env` (inchangé : `EnvironmentFile=-…`).
+- [x] Tests d'abord dans `scripts/test_fleet_orchestrate.py` (expéditeurs simulés, faux `op`).
+- [x] `_make_notifier` : construit `NtfyChannel` si `ntfy:` présent et `TelegramChannel` si `telegram:` présent (résolution via `notify.resolve_telegram`), files `st.root / "ntfy-queue"` et `st.root / "telegram-queue"` ; un canal invalide ⇒ message `fleet: telegram notifications disabled: <raison sans valeur>` et l'autre canal continue ; aucun canal ⇒ `None` (comportement actuel). Jamais construit pour `--dry-run` (aucun `op read`, existant).
+- [x] `notify-test [--event summary|stale|not-back|refused|pull|reminder]` (défaut `summary`) : construit le message avec le **vrai** builder et des données factices, préfixe `[TEST] ` au titre, envoie à chaque canal, affiche une ligne par canal `channel=<c> result=sent|queued|bad` ; code 1 si un canal n'a pas livré.
+- [x] Ne pas changer les phases : `ntfy.gateway` (`:327`) reste jusqu'au sprint 4.
+- [x] `dot_local/bin/executable_fleet` : ajouter `notify-test` à la liste transmise (`:215`) et à l'aide ; remplacer « ntfy » par « notification » dans les lignes d'aide `:11` et `:75`.
+- [x] `fleet-reminder.service` : description « reminder notification if no fleet up for 14 days … » ; commentaire : `FLEET_TELEGRAM_TOKEN` / `FLEET_TELEGRAM_CHAT_ID` / `FLEET_TELEGRAM_THREAD_ID` ou session 1Password dans `~/.config/fleet/env` (inchangé : `EnvironmentFile=-…`).
 
 **Agent Unix (`fleet-agent.sh`)** — **revue Jérôme avant fusion**
 
-- [ ] Tests d'abord dans `scripts/test_fleet_pull.py` (faux `curl` qui enregistre argv + stdin, comme l'existant).
-- [ ] `pull_notify` : garder la branche ntfy telle quelle ; ajouter une branche Telegram indépendante lue par `conf_value` (jamais sourcé) : valider `TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_ID`, lire la 1ʳᵉ ligne de `TELEGRAM_TOKEN_FILE` et exiger le motif **ancré complet** `^[0-9]{6,}:[A-Za-z0-9_-]{30,}$` (ne pas réutiliser ni élargir la regex ntfy `^[A-Za-z0-9_.-]+$`) ; fichier jeton non régulier, illisible ou invalide ⇒ journal `pull notify: no valid telegram settings`, pas d'envoi.
-- [ ] Envoi par `curl -K -` sur stdin : `url = "https://api.telegram.org/bot<token>/sendMessage"`, `data-urlencode = "chat_id=…"`, `message_thread_id`, `disable_notification=true`, `text` (même texte filtré `tr -d '"\\\r\n'` que l'existant) ; jamais en argv ; échec ⇒ `log auth.warning "pull notify: telegram delivery failed"` sans corps de réponse.
-- [ ] POSIX / bash 3.2 conservé (le script tourne aussi sur macOS) ; `shellcheck`.
-- [ ] Ne toucher à aucun verbe, à aucun chemin d'installation, à aucun appel sudo.
+- [x] Tests d'abord dans `scripts/test_fleet_pull.py` (faux `curl` qui enregistre argv + stdin, comme l'existant).
+- [x] `pull_notify` : garder la branche ntfy telle quelle ; ajouter une branche Telegram indépendante lue par `conf_value` (jamais sourcé) : valider `TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_ID`, lire la 1ʳᵉ ligne de `TELEGRAM_TOKEN_FILE` et exiger le motif **ancré complet** `^[0-9]{6,}:[A-Za-z0-9_-]{30,}$` (ne pas réutiliser ni élargir la regex ntfy `^[A-Za-z0-9_.-]+$`) ; fichier jeton non régulier, illisible ou invalide ⇒ journal `pull notify: no valid telegram settings`, pas d'envoi.
+- [x] Envoi par `curl -K -` sur stdin : `url = "https://api.telegram.org/bot<token>/sendMessage"`, `data-urlencode = "chat_id=…"`, `message_thread_id`, `disable_notification=true`, `text` (même texte filtré `tr -d '"\\\r\n'` que l'existant) ; jamais en argv ; échec ⇒ `log auth.warning "pull notify: telegram delivery failed"` sans corps de réponse.
+- [x] POSIX / bash 3.2 conservé (le script tourne aussi sur macOS) ; `shellcheck`.
+- [x] Ne toucher à aucun verbe, à aucun chemin d'installation, à aucun appel sudo.
 
 **Agent Windows (`fleet-agent.ps1`)** — **revue Jérôme avant fusion**
 
-- [ ] Tests d'abord dans `scripts/test_fleet_windows_contract.py` (contrat statique, comme l'existant `:237-238`).
-- [ ] `Send-PullNotification` : branche Telegram indépendante de ntfy : `Get-ConfValue` pour les trois clés, mêmes validations (motif ancré), `Invoke-RestMethod -Method Post -Uri ('https://api.telegram.org/bot' + $token + '/sendMessage') -Body @{ chat_id=…; message_thread_id=…; text=…; disable_notification='true' }` (TLS 1.2, `-TimeoutSec 15`, `-UseBasicParsing`) ; `catch` à message fixe `pull notify: telegram delivery failed` (ne jamais écrire `$_`, qui contient l'URI avec le jeton).
-- [ ] PowerShell 5.1 ; PSScriptAnalyzer si disponible, sinon BLOCKED (noté).
+- [x] Tests d'abord dans `scripts/test_fleet_windows_contract.py` (contrat statique, comme l'existant `:237-238`).
+- [x] `Send-PullNotification` : branche Telegram indépendante de ntfy : `Get-ConfValue` pour les trois clés, mêmes validations (motif ancré), `Invoke-RestMethod -Method Post -Uri ('https://api.telegram.org/bot' + $token + '/sendMessage') -Body @{ chat_id=…; message_thread_id=…; text=…; disable_notification='true' }` (TLS 1.2, `-TimeoutSec 15`, `-UseBasicParsing`) ; `catch` à message fixe `pull notify: telegram delivery failed` (ne jamais écrire `$_`, qui contient l'URI avec le jeton).
+- [x] PowerShell 5.1 ; PSScriptAnalyzer si disponible, sinon BLOCKED (noté).
 
 **Documentation `docs/FLEET.md`**
 
-- [ ] Section Notifications : deux canaux pendant la transition, bloc `telegram:` de `fleet.yml`, files `ntfy-queue/` et `telegram-queue/`, 429 / `retry_after`, repli « sujet introuvable », silencieux pour priorité ≤ 2.
-- [ ] Mode pull (`:322-337`) : clés `TELEGRAM_*` de `pull.conf`, fichier jeton 0600 (Unix) / ACL du dossier d'état (Windows), procédure de pose manuelle.
-- [ ] `fleet notify-test` dans la table des commandes.
-- [ ] Rotation / révocation du jeton (PRD §10) et liste des actions manuelles (élément 1Password `Telegram`, `pull.conf` par hôte pull).
+- [x] Section Notifications : deux canaux pendant la transition, bloc `telegram:` de `fleet.yml`, files `ntfy-queue/` et `telegram-queue/`, 429 / `retry_after`, repli « sujet introuvable », silencieux pour priorité ≤ 2.
+- [x] Mode pull (`:322-337`) : clés `TELEGRAM_*` de `pull.conf`, fichier jeton 0600 (Unix) / ACL du dossier d'état (Windows), procédure de pose manuelle.
+- [x] `fleet notify-test` dans la table des commandes.
+- [x] Rotation / révocation du jeton (PRD §10) et liste des actions manuelles (élément 1Password `Telegram`, `pull.conf` par hôte pull).
 
 ## Acceptance Criteria
 
-- [ ] Avec `ntfy:` et `telegram:` configurés, une synthèse part sur les deux canaux ; Telegram en échec transitoire ⇒ message en `telegram-queue/`, ntfy livré quand même (test).
-- [ ] `fleet notify-test --event refused` utilise `refused_message` et préfixe `[TEST]` ; code 1 si un canal ne livre pas.
-- [ ] `--dry-run` n'appelle jamais `op` (test existant toujours vert).
-- [ ] Pull Unix : Telegram et ntfy envoyés indépendamment ; jeton absent d'argv et des journaux ; jeton malformé ou avec caractère hors motif ⇒ pas d'envoi.
-- [ ] Pull Windows : le contrat statique vérifie la validation ancrée, l'absence de `$_` dans le `catch` et le corps `chat_id`/`text`.
-- [ ] Aucun verbe d'agent ajouté ; invariant racine « Verbes de l'agent » vert.
-- [ ] `docs/FLEET.md` documente `notify-test`, les clés `pull.conf` et la rotation.
+- [x] Avec `ntfy:` et `telegram:` configurés, une synthèse part sur les deux canaux ; Telegram en échec transitoire ⇒ message en `telegram-queue/`, ntfy livré quand même (test).
+- [x] `fleet notify-test --event refused` utilise `refused_message` et préfixe `[TEST]` ; code 1 si un canal ne livre pas.
+- [x] `--dry-run` n'appelle jamais `op` (test existant toujours vert).
+- [x] Pull Unix : Telegram et ntfy envoyés indépendamment ; jeton absent d'argv et des journaux ; jeton malformé ou avec caractère hors motif ⇒ pas d'envoi.
+- [x] Pull Windows : le contrat statique vérifie la validation ancrée, l'absence de `$_` dans le `catch` et le corps `chat_id`/`text`.
+- [x] Aucun verbe d'agent ajouté ; invariant racine « Verbes de l'agent » vert.
+- [x] `docs/FLEET.md` documente `notify-test`, les clés `pull.conf` et la rotation.
 
 ## Verification
 
-- [ ] `uvx pytest scripts/test_fleet_*.py` (ou `python3 -m pytest -q scripts/test_fleet_*.py`)
-- [ ] `bash -n dot_local/share/fleet/agent/fleet-agent.sh` + `shellcheck` (0 nouveau constat)
-- [ ] `bash -n dot_local/bin/executable_fleet`
-- [ ] Commandes `Verify` de `../INVARIANTS.md` : « Jeton jamais en argv », « Validation stricte du jeton (pull) » ; et de `INVARIANTS.md` racine : « Verbes de l'agent »
+- [x] `uvx pytest scripts/test_fleet_*.py` (ou `python3 -m pytest -q scripts/test_fleet_*.py`)
+- [x] `bash -n dot_local/share/fleet/agent/fleet-agent.sh` + `shellcheck` (0 nouveau constat)
+- [x] `bash -n dot_local/bin/executable_fleet`
+- [x] Commandes `Verify` de `../INVARIANTS.md` : « Jeton jamais en argv », « Validation stricte du jeton (pull) » ; et de `INVARIANTS.md` racine : « Verbes de l'agent »
 - [ ] Manuel (Jérôme — BLOCKED pour l'agent) : revue des diffs agents avant fusion ; `fleet notify-test` puis `--event stale|not-back|refused` ; un run pull réel Linux et Windows ; `fleet reminder` forcé
 
 > **Note:** Dev server smoke test and content verification are handled by the orchestrator
@@ -134,9 +134,16 @@ documenter le tout dans `docs/FLEET.md`.
 
 ## Agent Notes (filled during execution)
 
-- Assigned to:
-- Started:
-- Completed:
+- Assigned to: sprint-executor (sonnet)
+- Started / Completed: 2026-11-30
+- Base: the worktree was created from `main`, which lacks Sprint 1; `feat/telegram-migration` was merged into the worktree branch first (merge commit c7668e7c).
 - Decisions made:
-- Assumptions:
-- Issues found:
+  - `_make_notifier` builds `Notifier([NtfyChannel?, TelegramChannel?])`; ntfy failure keeps the historical message `fleet: notifications disabled: ...`; telegram failure prints `fleet: telegram notifications disabled: <reason>` (reason from `resolve_telegram`, no value). Order: ntfy first so legacy `notifier.token` access still hits ntfy.
+  - `notify-test` result per channel: `sent` if `send()` is True, `bad` if a new `*.bad` file appeared in the channel queue, else `queued`. Exit 1 if any channel is not `sent`; exit 1 with a message when no channel is configured; masters only (same rule as `reminder`). Event choices validated by argparse (exit 2).
+  - Unix agent: `pull_notify` now calls `pull_notify_ntfy` (unchanged body, message built by the new shared `pull_message`) then `pull_notify_telegram`. Telegram branch is silent when none of the three `TELEGRAM_*` keys is set (so ntfy-only hosts do not log noise); any partial/invalid config logs `pull notify: no valid telegram settings`. Config adds `fail` so HTTP 4xx/5xx makes curl exit non-zero (the delivery-failed log); output and stderr go to /dev/null. Newline in the text is the curl-config escape `\n`. `LC_ALL=C grep` for the anchored patterns; the token file first line is capped at 256 bytes before matching (non-regular file rejected by `-f`).
+  - Windows agent: new `Send-TelegramNotification`, called first from `Send-PullNotification` (so it is independent of ntfy's early `return`). `catch` stores only a boolean; the fixed message is written after the try/catch. Existing contract (`$token` count == 3 in `Send-PullNotification`) is untouched.
+  - New unit tests for the pull Telegram branch use runtime-built token strings (repo-wide token grep stays clean).
+- Assumptions: curl config escape `\n` inside quoted strings is honoured by curl (documented behaviour) - not verified against a live Telegram call (BLOCKED, live). PowerShell syntax verified only by static contract tests (no `pwsh` on this host; PSScriptAnalyzer BLOCKED). Confidence: yellow for the live behaviour, green for the static contracts.
+- Issues found: `shellcheck` is not installed on the host; ran it through `uvx --from shellcheck-py shellcheck` (0 findings on fleet-agent.sh and executable_fleet, base was also clean). The INVARIANTS "Portabilite bash 3.2" Verify only lists other files and matches a comment in fleet-agent.sh when pointed at it (comment text, no real construct).
+- Files outside boundary needing change: none. No sudoers / ACL change (the Windows doc says explicitly not to loosen ACLs).
+- BLOCKED (live, user-run): review of the agent diffs before merge; `fleet notify-test` then `--event stale|not-back|refused`; a real pull run on Linux and Windows; forced `fleet reminder`; `pwsh` parse check / PSScriptAnalyzer.

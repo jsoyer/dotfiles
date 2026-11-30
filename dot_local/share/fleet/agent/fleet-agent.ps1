@@ -994,7 +994,41 @@ function Get-PullDeniedReason {
     return ''
 }
 
+function Send-TelegramNotification {
+    # Independent of ntfy. The bot token is part of the request URI: never write $_ or the URI.
+    $chat = Get-ConfValue -Key 'TELEGRAM_CHAT_ID'
+    $thread = Get-ConfValue -Key 'TELEGRAM_THREAD_ID'
+    $tokenFile = Get-ConfValue -Key 'TELEGRAM_TOKEN_FILE'
+    if (-not ($chat + $thread + $tokenFile)) { return }
+    $bot = ''
+    if ($tokenFile -and (Test-Path -LiteralPath $tokenFile -PathType Leaf)) {
+        $first = Get-Content -LiteralPath $tokenFile -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($first) { $bot = ([string]$first).Trim() }
+    }
+    if ($bot -notmatch '^[0-9]{6,}:[A-Za-z0-9_-]{30,}$' -or $chat -notmatch '^-100[0-9]{5,}$' -or
+        ($thread -and $thread -notmatch '^[0-9]{1,10}$')) {
+        Write-AgentLog -Message 'pull notify: no valid telegram settings'
+        return
+    }
+    $message = '{0}: pull-mode update {1}' -f $script:HostName, $script:R['status']
+    if ($script:R['reboot_required']) { $message += '; restart required, NOT done (pull mode never restarts)' }
+    $text = '[' + (Get-SafeLine -Text $script:HostName -Max 80) + '] fleet pull update' + "`n" + (Get-SafeLine -Text $message -Max 300)
+    $body = @{ chat_id = $chat; text = $text; disable_notification = 'true'; disable_web_page_preview = 'true' }
+    if ($thread) { $body['message_thread_id'] = $thread }
+    $sent = $false
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        [void](Invoke-RestMethod -Method Post -Uri ('https://api.telegram.org/bot' + $bot + '/sendMessage') -Body $body -TimeoutSec 15 -UseBasicParsing)
+        $sent = $true
+    }
+    catch {
+        $sent = $false
+    }
+    if (-not $sent) { Write-AgentLog -Message 'pull notify: telegram delivery failed' -Level Warning }
+}
+
 function Send-PullNotification {
+    Send-TelegramNotification
     $url = Get-ConfValue -Key 'NTFY_URL'
     $topic = Get-ConfValue -Key 'NTFY_TOPIC'
     $tokenFile = Get-ConfValue -Key 'NTFY_TOKEN_FILE'
