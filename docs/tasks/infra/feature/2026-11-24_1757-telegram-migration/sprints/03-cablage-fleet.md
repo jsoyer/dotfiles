@@ -153,3 +153,10 @@ documenter le tout dans `docs/FLEET.md`.
   - LOW fixed (fleet-agent.sh): the message text (host and `pull_message`) now strips every control character (`tr -d '"\\[:cntrl:]'`); the intended `\n` curl-config escape is added after sanitising and still works.
   - Hardening (fleet-agent.ps1): token file with the ReparsePoint attribute refused before being read; `Send-TelegramNotification` wrapped in try/catch in `Send-PullNotification` so an unexpected error can never break the pull or skip ntfy.
   - Tests added in test_fleet_pull.py (symlink refused with ntfy still sent; no control characters in the text) and test_fleet_windows_contract.py (reparse-point check before read; try/catch around the Telegram call).
+- Orchestrator (2026-11-30): the executor worktree was based on `main` with
+  `feat/telegram-migration` merged in; only the 4 sprint commits were cherry-picked onto
+  `sprint/03-cablage-fleet` (from 1084edc6, no conflict) and merged at 0f1c6048, then review
+  fixes c5e3be57, d9c2efab. Post-merge `uvx pytest -q scripts/test_fleet_*.py` 642 passed;
+  shellcheck fleet-agent.sh + executable_fleet 0; invariants Jeton jamais en argv, Validation
+  stricte du jeton (pull), Références op://, Envoi seul PASS; only "Fin de ntfy" (sprint 4)
+  fails. fleet-agent.sh/.ps1 run as root on every host: user review required before main.

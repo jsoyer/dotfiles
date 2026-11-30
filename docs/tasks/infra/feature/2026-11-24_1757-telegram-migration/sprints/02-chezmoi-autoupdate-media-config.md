@@ -166,3 +166,11 @@ d'environnement.
   - `dotfiles-generated-config`: `alert_values` tracks a `seen` set (duplicate label with an empty value is now ambiguous); `backup_hand_written` writes a 0600 temp file and `os.replace`s it onto `.bak` (never follows a symlink).
   - `media_automation` Sprint 2 diff reviewed for token leakage: no change needed (logs only class name and HTTP code; existing tests cover it).
   - Verification wording corrected to the commands actually run.
+- Orchestrator (2026-11-30): the executor worktree was created from `main` (pre-sprint-1);
+  its 5 commits were cherry-picked onto `sprint/02-chezmoi-autoupdate-media-config` (from
+  1084edc6, no conflict) and merged into `feat/telegram-migration` at 7e4504b6, then review
+  fixes 73f22e99..1988cfb0. Re-verified against the real sprint-1 `agent-alert`:
+  test_chezmoi_autoupdate_alert 13 OK, test_chezmoi_autoupdate_dirs 4 OK,
+  test_generated_config 28 OK, test_agent_alert 57 OK; shellcheck chezmoi-autoupdate 2
+  (= base, 0 new); invariants Catégories, Battement de cœur, Portabilité bash 3.2 PASS.
+  Live checks BLOCKED (user-run), see progress.json.
