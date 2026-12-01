@@ -66,15 +66,15 @@ de choisir l'hôte de sauvegarde et de résoudre les conflits signalés.
   un dossier non vide **sans base locale** (copie, restauration, Syncthing), dont le
   scan initial pousse de vieux fichiers « plus récents par mtime » (avec une base
   existante, l'amont compare à l'état de la base : hypothèse vérifiée au canari,
-  grille §20 étape 2b) ;
+  grille §20 étape 2b, **porte** avant tout autre hôte démon) ;
 - **deux synchroniseurs du même dossier** sur un poste (plugin + démon CLI) :
   boucles d'écriture, doublons de conflits ;
 - `vault-git-backup` qui force-pousse ou commite la suppression de `.obsidian/` ;
 - un agent qui `resolve`/`rm` une note humaine par erreur.
 
 **Risk Tolerance :** un refus est préférable à une réponse fausse. Toute situation
-ambiguë (coffre non vide sans base, démon actif pendant une commande base, conflit
-git) ⇒ arrêt avec code non nul et message, jamais de « réparation » automatique.
+ambiguë (coffre non vide sans base, démon actif pendant une commande base, dossier
+`Varonis/` ou dossier Syncthing détecté, suppression massive) ⇒ arrêt avec code non nul et message, jamais de « réparation » automatique.
 Le code non nul appartient à l'outil appelé (`livesync-setup`, `vault-git-backup`…) ;
 seul le script chezmoi `run_onchange` fait exception : il ne casse jamais
 `chezmoi apply` (code 0 final), mais affiche pour chaque coffre refusé le message
@@ -87,7 +87,7 @@ reste visible et rien n'est « réparé ».
 
 **Décisions de Jérôme (2026-12-01, non rediscutées) :** U1 usage = agents/scripts
 lisent et écrivent des notes ; U2 garder `ob` (obsidian-headless) ; U3 cibles = Pi
-`penelope`, `looping`, `diabolo` (+ `satanas` à voir), CT d'agents, `fedora-pve`
+`penelope`, `looping`, `diabolo` (`satanas` : tranché par U8, non cible), CT d'agents, `fedora-pve`
 (précisé par U8/U10),
 postes Linux/macOS, Windows plus tard ; U4 postes avec Obsidian + plugin = CLI
 **sans** démon, hôtes sans écran = CLI + démon ; U5 **une** machine pousse la
@@ -124,6 +124,19 @@ chezmoi, saisie manuelle ou `agent-host-setup`) ; ensemble sans
 et Proxmox s'arrêter : aucune liste d'hôtes dans les scripts ni les unités, les
 cibles ne sont que des données par hôte (§20 « Évolution prévue »).
 
+**Réponses de Jérôme (4e tour, 2026-12-01, décisions) :** **U16 (ex-Q1)** :
+`Varonis/` est **retiré** de `jsoyer/obsidian-vault` et du coffre LiveSync `jsoyer`
+(le coffre `varonis` a sa propre base CouchDB) ; prérequis manuel du sprint 0
+(§17, étapes a–d), jamais exécuté par un agent ; garde automatique (étape e) :
+constante `WORK_ONLY_DIRS="Varonis"`, tout miroir et `vault-git-backup` refusent
+(code 4) tant qu'un chemin `Varonis/` existe dans le coffre ou le dépôt (§12).
+**U17 (ex-Q2)** : CT 207 = `openbot` (sans chezmoi) ; VM 302 = `fedora-pve`
+(chezmoi) ; seul `fedora-pve` porte chezmoi parmi les CT/VM. Hôtes sans écran
+sans chezmoi (`openbot`, CT 210, CT 211) : amorçage A **recommandé** = installer
+chezmoi avec une config minimale (§20 étape 3), B = `agent-host-setup --livesync`
+depuis un clone épinglé (D13). **U18 (ex-Q3)** : `settings.base.json` = valeurs
+par défaut de l'amont au tag épinglé, sans marque ni contrôle « non confirmé ».
+
 **Défauts retenus (anciennes questions, réversibles sans changer le code) :**
 - sauvegarde : une **clé de déploiement par dépôt**, détenue par l'utilisateur Unix
   courant de `penelope` (risque accepté, §10) ;
@@ -131,7 +144,9 @@ cibles ne sont que des données par hôte (§20 « Évolution prévue »).
   **utilisateur CouchDB dédié par coffre** pour les appareils CLI, créé au sprint 0 ;
 - préfixes d'écriture des agents : `Robot Workspace/` et `21 - AI-Memory/`, identiques
   pour les trois coffres, surchargeables par la clé `LIVESYNC_WRITE_PREFIXES` de `instance.env` (§11 ; aucune variable d'environnement n'est lue) ;
-- Syncthing : vérifié et coupé au sprint 0 s'il touche encore un des dossiers.
+- Syncthing : retiré au sprint 0 (`.stfolder`/`.stignore` supprimés du dépôt
+  `jsoyer`) ; `livesync-setup --mode daemon` refuse (code 4) un coffre situé dans un
+  dossier Syncthing (`.stfolder` dans le coffre ou un parent jusqu'à `$HOME`, §12).
 
 **Vocabulaire :** une *instance* = un *coffre* ; son nom `<coffre>` sert partout
 (`--instance <coffre>`, répertoires, unité, élément 1Password).
@@ -176,8 +191,9 @@ cibles ne sont que des données par hôte (§20 « Évolution prévue »).
 - Réglages (`settings.json`, même format que le plugin, cf. `docs/settings.md`
   amont) : `couchDB_URI/USER/PASSWORD/DBNAME`, `encrypt`, `passphrase` **en
   clair**, `isConfigured`, plus des clés qui doivent être **identiques** à celles des
-  autres appareils (`usePathObfuscation`, `idDerivationVersion/Key`, paramètres de
-  chunks…) et une clé **propre à l'appareil** `deviceAndVaultName`. Un
+  autres appareils (les huit clés de `settings.base.json`, sprint 1 : `encrypt`,
+  `usePathObfuscation`, `useDynamicIterationCount`, `E2EEAlgorithm`,
+  `customChunkSize`, `hashAlg`, `idDerivationVersion`, `idDerivationKey`) et une clé **propre à l'appareil** `deviceAndVaultName`. Un
   `settings.json` reconstruit à partir de 5 champs ne suffit donc pas (D4).
 
 **Dépôt dotfiles (`origin/main` @ `4bc0b148`) :**
@@ -187,9 +203,10 @@ cibles ne sont que des données par hôte (§20 « Évolution prévue »).
   tests `scripts/test_*.py` lancés par `.github/workflows/validate.yml:47-71`.
   `scripts/test_t3_paseo.py:446` et `scripts/test_happy_setup.py:85` lisent
   `agentsvc` : ne pas les casser.
-- **CT d'agents (Proxmox `multibox`) : pas de chezmoi.** Les scripts sont copiés
+- **CT d'agents (Proxmox `multibox`) : pas de chezmoi aujourd'hui.** Les scripts sont copiés
   depuis un clone (`dot_local/bin/README.md:1137-1150`) ; CT 211 `paseo`
-  (primaire, toujours allumé), 210 `t3code`, 205 `orcadev` (démarrés à la demande).
+  (primaire, toujours allumé), 210 `t3code`, 205 `orcadev` (démarrés à la demande),
+  207 `openbot` (U17).
   `agent-host-setup` (309 l.) installe mise + agents ; mise y fournit `node =
   "lts"` (`dot_local/share/agent-host/mise-agents.toml`).
 - `ob` : mise sur les CT, `npm install -g` dans `~/.npm-global` sur les Pi
@@ -205,16 +222,16 @@ cibles ne sont que des données par hôte (§20 « Évolution prévue »).
   `.chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl` seulement si
   `op` est présent et connecté ; doc `docs/GENERATED_CONFIG.md`. Les documents
   1Password sont déjà utilisés (`op document get --vault Private "SSH Config"`).
-- Désinstallation définitive : modèle PR #89 (**ouverte**, non fusionnée) —
+- Désinstallation définitive : modèle PR #89 (fusionnée, `bc327313`) —
   marqueur `~/.local/state/install-ai/opt-out/<cli>`, unités ignorées par
   `.chezmoiignore.tmpl` via `stat` du binaire (pas `lookPath`, PATH minimal
-  d'autoupdate). Ce PRD reprend la technique sans dépendre de #89.
+  d'autoupdate). Ce PRD reprend la technique (sans code partagé).
 - `agent-alert` (Linux seulement sur `main`) ; migration Telegram en cours
   (`docs/tasks/infra/feature/2026-11-24_1757-telegram-migration/`, ajoute
   `--category`) : ce PRD appelle `agent-alert` **sans** `--category` (défaut
   `agents`), compatible avant/après.
 - `linger` : modèle `executable_cursor-setup:342-345`
-  (`sudo loginctl enable-linger`).
+  (`sudo loginctl enable-linger`) ; ce PRD tente d'abord sans sudo (§8).
 - Portabilité (mémoire projet) : scripts macOS sur bash 3.2 / Python 3.9 d'origine
   (pas de `declare -A`, `${x,,}`, `mapfile`, `&>>`, tableau vide sous `set -u` sans
   `${a[@]+…}` ; Python : `from __future__ import annotations`, pas de `X | Y` à
@@ -228,11 +245,12 @@ cibles ne sont que des données par hôte (§20 « Évolution prévue »).
   `~/Documents/Github/noxys-eu/noxys-obsidian-vault` (référencé par
   `dot_claude/commands/sync-roadmap.md:19`).
 - `jsoyer/obsidian-vault` (privé, `Jsoyer/`, `Varonis/`, `.stfolder`/`.stignore`
-  ⇒ Syncthing a été utilisé). Coffres LiveSync (U12) et dépôt de sauvegarde :
+  ⇒ Syncthing a été utilisé ; `Varonis/`, `.stfolder` et `.stignore` retirés au
+  sprint 0, U16). Coffres LiveSync (U12) et dépôt de sauvegarde :
   `noxys` → `noxys-eu/noxys-obsidian-vault` ; `jsoyer` → `jsoyer/obsidian-vault` ;
   `varonis` → aucun par défaut (son contenu est aujourd'hui dans un sous-dossier
-  `Varonis/` de `jsoyer/obsidian-vault` ; pas de sauvegarde par ce PRD, U14 ; sort
-  du dossier `Varonis/` : Q1).
+  `Varonis/` de `jsoyer/obsidian-vault`, retiré au sprint 0, U16 ; pas de
+  sauvegarde par ce PRD, U14).
 - **Aucune tâche de sauvegarde git du coffre dans ce dépôt** (`grep -ri
   'obsidian|vault|git-backup'` hors docs) : la sauvegarde actuelle est manuelle ou
   hors dépôt. Ce PRD crée `vault-git-backup`.
@@ -243,10 +261,10 @@ cibles ne sont que des données par hôte (§20 « Évolution prévue »).
 | --- | --- | --- | --- |
 | `penelope` (Pi master, **hôte de sauvegarde**) | `penelope` | oui | daemon + `vault-git-backup` |
 | `looping`, `diabolo` (Pi) | `looping`, `diabolo` | oui | daemon |
-| CT 211 (Paseo) | hors `fleet.yml` | non (`agent-host-setup`) | daemon |
-| CT 210 (`t3code`, démarré à la demande : le démon rattrape au démarrage) | hors `fleet.yml` | non (`agent-host-setup`) | daemon |
-| CT 207 | **à confirmer** (absent du dépôt, Q2) | à confirmer | daemon |
-| VM 302 | **à confirmer** (hypothèse `fedora-pve`, Q2) | à confirmer | daemon |
+| CT 211 (Paseo) | hors `fleet.yml` | non ⇒ amorçage A recommandé (U17) | daemon |
+| CT 210 (`t3code`, démarré à la demande : le démon rattrape au démarrage) | hors `fleet.yml` | non ⇒ amorçage A recommandé (U17) | daemon |
+| CT 207 (`openbot`) | hors `fleet.yml` | non ⇒ amorçage A recommandé (U17) | daemon |
+| VM 302 (`fedora-pve`) | `fedora-pve` | oui (profil sans écran requis, sinon `cli`) | daemon |
 | Postes Linux/macOS avec Obsidian (`omarchy-macbookpro`, `fedora-rawhide`, `jerome-soyers-macbook-pro-14`, `-mac-mini-m6`, `-macmini-m4`, `-macmini-intel`) | idem | oui | cli (jamais de démon) |
 | `satanas` | `satanas` | oui | **non cible** (U8) ; repli manuel de sauvegarde |
 | `vps-noxys-ovh` (ovh-noxys) | `vps-noxys-ovh` | — | **exclu** (§7) |
@@ -260,7 +278,7 @@ cibles ne sont que des données par hôte (§20 « Évolution prévue »).
 
 | Métrique | Actuel | Cible | Mesure |
 | --- | --- | --- | --- |
-| Hôtes cibles (§3) avec `livesync-setup --check` vert | 0 | 100 % des hôtes confirmés allumés | `livesync-setup --check` par hôte (grille §20) |
+| Hôtes cibles (§3) avec `livesync-setup --check` vert | 0 | 100 % des hôtes cibles de la table §3 (hors exclus et non cibles) allumés le jour de la grille §20 | `livesync-setup --check` par hôte (grille §20) |
 | Délai note modifiée sur un poste → visible dans le coffre d'un hôte démon | ∞ (git manuel) | ≤ 60 s (flux `_changes`) | essai manuel horodaté (grille §20) |
 | Machines qui poussent le dépôt du coffre | toutes celles qui ont un clone | 1 | `git remote get-url --push origin` = `DISABLED` ailleurs |
 | Secrets LiveSync dans le dépôt, argv, journaux | non mesuré | 0 | tests (faux `node`, faux `op`), invariants §13 |
@@ -299,12 +317,15 @@ THEN rien n'est réinstallé tant que `livesync-setup --force --instance <coffre
 GIVEN l'hôte de sauvegarde `penelope` (U7) et 3 notes modifiées depuis le dernier passage
 WHEN `vault-git-backup@.timer` se déclenche
 THEN un commit `vault: backup <host> <date>` est poussé sur `main` sans
-`--force`, et `.obsidian/` n'est jamais supprimé du dépôt.
+`--force`, et `.obsidian/` n'est jamais supprimé du dépôt hors des fichiers de la
+politique `.obsidian` (§10, retirés de l'index seulement).
 
-GIVEN un conflit `git pull --rebase` sur l'hôte de sauvegarde
+GIVEN un commit d'un autre auteur (ex. `cursor[bot]`) poussé sur le dépôt du coffre
 WHEN la sauvegarde tourne
-THEN le rebase est annulé, rien n'est poussé, `agent-alert` signale l'hôte et le
-fichier, et le passage suivant réessaie.
+THEN `agent-alert` liste ce commit (SHA + auteur), l'index est recalé sur
+`origin` sans toucher au coffre, le contenu du coffre (LiveSync, source de vérité)
+est commité par-dessus et poussé sans `--force` ; la modification étrangère reste
+dans l'historique.
 
 ## 6. Acceptance Criteria
 
@@ -315,17 +336,17 @@ fichier, et le passage suivant réessaie.
 - [ ] Charge utile versionnée `~/.local/lib/livesync-cli/releases/<release>/`, lien `current`, ancienne version conservée, test de démarrage avant bascule, retour arrière automatique si le test échoue.
 - [ ] `livesync-settings render` écrit `~/.config/livesync-cli/<coffre>/settings.json` en 0600 (répertoire 0700) depuis l'élément 1Password `LiveSync-<Nom>` (5 champs) ou stdin, fusionné avec le modèle non secret `settings.base.json`, valide les champs obligatoires, impose `deviceAndVaultName=<hôte>-<coffre>-cli`, `isConfigured=true`, et ne journalise jamais une valeur.
 - [ ] Aucune commande ne reçoit de secret en argument ; le setup URI n'est jamais passé en argv.
-- [ ] `livesync` (enveloppe) refuse `rebuild`, `init-settings`, `setup`, `remote-*` (code 2) ; `fetch` seulement via `livesync-setup` sur coffre vide ; commandes base refusées (code 3) quand le démon de l'instance est actif, sauf `--pause-daemon`.
+- [ ] `livesync` (enveloppe) refuse `rebuild`, `fetch`, `init-settings`, `setup`, `remote-*`, `p2p-host` (code 2, §12) ; `fetch` seulement via `livesync-setup` sur coffre vide ; commandes base refusées (code 3) quand le démon de l'instance est actif, sauf `--pause-daemon`.
 - [ ] Sur un poste, deux commandes base simultanées de la même instance sont sérialisées par le verrou d'instance (attente ≤ 120 s puis code 3), jamais exécutées en parallèle.
 - [ ] Hôte interdit (donnée `livesync.deny = true` ⇒ marqueur `~/.config/livesync-cli/deny`) : `livesync-setup` code 4 même avec `--force`, script chezmoi n'installe rien ; aucun nom d'hôte dans les scripts ni les unités (test).
 - [ ] Arrêt en échec du démon ⇒ alerte `agent-alert` (≤ 1 / 6 h / instance), sans valeur de réglage.
-- [ ] Mode démon (Linux) : unité utilisateur `livesync-mirror@<instance>.service` (`UMask=0077`, `NoNewPrivileges=yes`, `Restart=on-failure`), `linger` activé, amorçage `fetch` seulement si le coffre est vide ; coffre non vide sans base ⇒ refus.
+- [ ] Mode démon (Linux) : unité utilisateur `livesync-mirror@<instance>.service` (`UMask=0077`, `NoNewPrivileges=yes`, `Restart=on-failure`, `RestartPreventExitStatus=4`), `linger` activé (sans sudo d'abord, puis `sudo -n` ; échec ⇒ code 1 avec la commande exacte et alerte), amorçage `fetch` seulement si le coffre est vide ; coffre non vide sans base, dossier `Varonis/` ou dossier Syncthing ⇒ refus (code 4).
 - [ ] `update-livesync-cli` (seul propriétaire **automatique** du bump sous Linux : le script chezmoi l'appelle avant `livesync-setup` quand une charge utile existe et que la liste n'est pas vide ; seule exception, l'action manuelle explicite `livesync-setup --from-bundle TAR`) reconstruit quand `pin.env` change, teste, bascule, redémarre les instances, revient en arrière et alerte en cas d'échec ; minuterie hebdomadaire `Persistent=true`.
 - [ ] `livesync-uninstall` arrête/désactive les unités, retire la charge utile (portée : `--instance N` ne retire que ce qui appartient à N (unité `livesync-mirror@N`, avec `--purge` sa config et sa base) ; la charge utile partagée `~/.local/lib/livesync-cli/`, le modèle d'unité et `update-livesync-cli.timer` ne sont retirés qu'avec `--all` ou quand il ne reste aucun `~/.config/livesync-cli/<m>/instance.env` avec m ≠ N (sans `--purge`, l'`instance.env` de N est conservé mais ne compte pas) ; tests : désinstaller un coffre sur deux laisse l'autre actif ; désinstaller le dernier coffre retire la charge utile) ; l'enveloppe `livesync`, fichier géré par chezmoi/le clone, reste et sort en code 1 « non installé »), conserve coffre et base sauf `--purge`, écrit `~/.local/state/livesync-cli/opt-out.d/<instance>` (`--instance N`) ou `~/.local/state/livesync-cli/opt-out` (`--all`, §11) ; `livesync-setup` et le script chezmoi respectent ces marqueurs.
 - [ ] `agentsvc status|update|restart|logs livesync` fonctionne ; les tests existants qui lisent `agentsvc` restent verts.
-- [ ] chezmoi : `[data.livesync]` = liste `vaults` (`name`, `path`, `mirror`) en opt-in (liste vide par défaut, toujours vide en profil `base`, `alpine`, `freebsd`, Windows et `mac-pro`) ; sur un profil poste `mirror` est ignoré (CLI seul) ; script `run_onchange` qui, pour chaque coffre, rend les réglages par `livesync-settings` seulement si `settings.json` est absent et `op` connecté, puis appelle `livesync-setup` ; la minuterie de sauvegarde n'est rendue que pour les coffres marqués `backup = true` dans les données de l'hôte (seulement sur `penelope`) ; aucun nom d'hôte dans les scripts ni les unités.
+- [ ] chezmoi : `[data.livesync]` = liste `vaults` (`name`, `path`, `mirror`, `backup`) et booléen `deny` (§11) en opt-in (liste vide par défaut, vide à la génération en profil de paquets `base` mais respectée si saisie à la main (amorçage A, U17), toujours vide en `alpine`, `freebsd`, Windows et `mac-pro`) ; sur un profil poste `mirror` est ignoré (CLI seul) ; script `run_onchange` qui, pour chaque coffre, rend les réglages par `livesync-settings` seulement si `settings.json` est absent et `op` connecté, puis appelle `livesync-setup` ; la minuterie de sauvegarde n'est rendue que pour les coffres marqués `backup = true` dans les données de l'hôte (`penelope` seulement, U7, sauf repli §20 étape 9) ; aucun nom d'hôte dans les scripts ni les unités.
 - [ ] `agent-host-setup --livesync NAME[,NAME…]` prépare chaque coffre en mode démon sur un CT (sans chezmoi : CLI installé, commande de réglages par stdin affichée) ; amorçage et activation au second passage `livesync-setup --mode daemon --instance N` (§20 étape 3) ; la liste de copie du README inclut les nouveaux scripts.
-- [ ] `vault-git-backup` : un seul hôte (`penelope`), une instance par coffre (`vault-git-backup@<coffre>.timer`, un dépôt GitHub par coffre), verrou par coffre, `git add` sans entrées cachées, entrées cachées suivies restaurées depuis `HEAD`, `pull --rebase` puis `push` sans `--force`, conflit ⇒ annulation + alerte ; `--readonly-clone PATH` pose `pushurl = DISABLED`.
+- [ ] `vault-git-backup` : un seul hôte (`penelope`), une instance par coffre (`vault-git-backup@<coffre>.timer`, un dépôt GitHub par coffre), verrou par coffre ; **commit seul, jamais d'écriture dans le coffre** : `fetch` puis `reset --mixed origin/<branche>`, `git add` sans entrées cachées (les entrées cachées suivies restent celles d'`origin`), politique `.gitignore` des fichiers `.obsidian` porteurs de secrets appliquée dans l'index, commits étrangers signalés, `push` sans `--force` (refus ⇒ alerte, refait au passage suivant) ; `--readonly-clone PATH` pose `pushurl = DISABLED`.
 - [ ] Tous les nouveaux tests sont lancés par `.github/workflows/validate.yml`.
 
 ## 7. Non-Goals
@@ -353,8 +374,9 @@ fichier, et le passage suivant réessaie.
   politique d'usage pour les agents seulement (§12).
 - **Intégration `fleet`** (verbes, rapports) : aucune ; `fleet` ne voit pas
   LiveSync. La liste blanche des verbes de `fleet-agent` est inchangée.
-- **Migration du contenu** entre coffres (dont l'extraction de `Varonis/` hors de
-  `jsoyer/obsidian-vault`) : hors périmètre.
+- **Migration du contenu** entre coffres : hors périmètre des agents ; le retrait
+  de `Varonis/` de `jsoyer` est un prérequis manuel du sprint 0 (U16), seule sa
+  garde (étape e) est codée.
 - **Modification du plugin Obsidian** ou de ses réglages sur les postes.
 
 ## 8. Technical Constraints
@@ -371,9 +393,10 @@ fichier, et le passage suivant réessaie.
   d'exécution de la charge utile sont installées par `npm install --omit=dev
   --no-package-lock` à partir de `src/apps/cli/package.json` (méthode de
   `deploy/install.sh` amont : ce paquet n'a pas de lockfile propre) ; risque de
-  dérive de versions mineures accepté, borné par le test `--help` avant bascule ; `--ignore-scripts` refusé seulement si le
-  module natif LevelDB en a besoin (à vérifier au sprint 1, consigné dans les
-  Agent Notes).
+  dérive de versions mineures accepté, borné par le test `--help` avant bascule ; `--ignore-scripts` **non utilisé** (décidé) : le
+  module natif LevelDB a besoin de son script d'installation (prebuild ou
+  compilation) ; risque des scripts d'installation accepté, borné par le SHA épinglé
+  et le test de démarrage.
 - **Ressources Pi** : la construction du monorepo peut demander > 1 Go de RAM.
   `livesync-setup --from-bundle <tar>` installe une charge utile construite
   ailleurs (même `LIVESYNC_COMMIT`, `dist/` est du JavaScript indépendant de
@@ -401,13 +424,20 @@ fichier, et le passage suivant réessaie.
   - `~/.local/share/livesync-cli/<instance>/db/` (0700) ;
   - `~/.local/state/livesync-cli/{opt-out,opt-out.d/<instance>,update.log,settings.lock,<instance>.lock,<instance>.alerted}` (+ `backup-<instance>.{lock,log}` sur l'hôte de sauvegarde) ;
   - coffre démon par défaut `~/vaults/<instance>` (surchargeable).
-- **systemd** : unités utilisateur seulement (pas de `--system`, pas de sudoers) ;
-  élévations, toutes en `sudo -n` (jamais d'invite, échec ⇒ avertissement ou repli) :
-  `loginctl enable-linger` (comme `cursor-setup`) et l'installation du paquet
-  `nodejs` par le gestionnaire de paquets du système quand un candidat ≥ `NODE_MIN`
-  existe (U11, aucun dépôt ajouté).
-- **CT sans chezmoi** : tout passe par les scripts copiés depuis un clone ; aucun
-  chemin de code ne suppose chezmoi.
+- **systemd** : unités utilisateur seulement (pas de `--system`, pas de sudoers),
+  y compris sur un CT où l'utilisateur est `root` (gestionnaire utilisateur de
+  root + linger de root). **Linger** : `loginctl enable-linger "$USER"` tenté
+  d'abord **sans sudo** (polkit l'autorise souvent pour soi-même ; en root il
+  réussit), puis `sudo -n loginctl enable-linger "$USER"` ; échec des deux ⇒
+  l'unité est quand même activée, mais `livesync-setup` sort en **code 1** avec la
+  commande exacte sur une ligne (`sudo loginctl enable-linger <utilisateur>`) et
+  appelle `agent-alert` ; `--check` affiche `linger=yes|no`. Autre élévation, en
+  `sudo -n` (jamais d'invite, échec ⇒ repli) : l'installation du paquet `nodejs`
+  par le gestionnaire de paquets du système quand un candidat ≥ `NODE_MIN` existe
+  (U11, aucun dépôt ajouté).
+- **Hôtes sans chezmoi** : aucun chemin de code ne suppose chezmoi (amorçage B,
+  scripts copiés depuis un clone) ; l'amorçage A (U17) installe chezmoi et
+  revient au cas général.
 - **Pas de nouvelle dépendance** hors pile existante (Node, npm, git, op, systemd,
   mise) ; le paquet `nodejs` du système est une décision de Jérôme (U11).
 
@@ -416,17 +446,19 @@ fichier, et le passage suivant réessaie.
 | # | Décision | Coût de retour | Alternatives | Raison |
 | --- | --- | --- | --- | --- |
 | D1 | Construire depuis la source au tag `*-cli` + SHA épinglés dans `pin.env` | Bas | `main` amont (instable), dernière release au fil de l'eau | Reproductible, bump = commit relu, rollback = revenir au tag précédent |
-| D2 | Installateur **à nous** (`livesync-setup`) inspiré de `deploy/install.sh`, pas l'appel direct | Moyen | Appeler `install.sh` | `install.sh` : base = coffre (réglages **dans** le coffre ⇒ risque de commit du secret dans la sauvegarde git), pas d'instance, node pris dans le PATH, supprime l'ancienne version, `npm install` non figé, `enable --now` même sur un poste, Linux seulement |
+| D2 | Installateur **à nous** (`livesync-setup`) inspiré de `deploy/install.sh`, pas l'appel direct | Moyen | Appeler `install.sh` | `install.sh` : base = coffre (réglages **dans** le coffre ⇒ risque de commit du secret dans la sauvegarde git), pas d'instance, node pris dans le PATH, supprime l'ancienne version, `npm install` dans le clone (peut réécrire le lockfile de construction), `enable --now` même sur un poste, Linux seulement |
 | D3 | Pas de Docker | Bas | Image `ghcr.io/vrtmrz/livesync-cli` | Docker est opt-in (`install_docker`), absent des Pi légers ; volumes + UID compliquent les agents |
-| D4 | Réglages = **élément 1Password par coffre** `LiveSync-<Nom>` (5 champs secrets, U9) + **modèle non secret commun** `dot_local/share/livesync-cli/settings.base.json` (clés identiques sur tous les appareils : chiffrement, `usePathObfuscation`, `idDerivation*`, découpage), recopié une fois des réglages du plugin (sprint 0, Q3) | Moyen | Document 1Password contenant tout `settings.json` ; setup URI | Décision U9 ; les 5 champs seuls ne fixent pas les clés communes ⇒ modèle versionné, relu en PR, sans secret ; le setup URI passerait en argv |
+| D4 | Réglages = **élément 1Password par coffre** `LiveSync-<Nom>` (5 champs secrets, U9) + **modèle non secret commun** `dot_local/share/livesync-cli/settings.base.json` (clés identiques sur tous les appareils : chiffrement, `usePathObfuscation`, `idDerivation*`, découpage), valeurs par défaut de l'amont au tag épinglé (U18) | Moyen | Document 1Password contenant tout `settings.json` ; setup URI | Décision U9 ; les 5 champs seuls ne fixent pas les clés communes ⇒ modèle versionné, relu en PR, sans secret ; le setup URI passerait en argv |
 | D5 | Une instance par coffre (`--instance <coffre>`, unité `livesync-mirror@.service`, `vault-git-backup@.timer`) | Bas | Une seule instance fixe | Trois coffres (U9) |
 | D6 | Hôte démon : les agents travaillent sur **les fichiers** du coffre ; commandes base refusées tant que le démon tourne | Bas | Deuxième base CLI sur le même hôte | LevelDB exclusif (« one CLI process at a time ») ; une deuxième base doublerait disque et trafic |
 | D7 | Poste : CLI avec **sa propre base** (appareil distinct `<hôte>-<coffre>-cli`), jamais de démon ; garde dans le modèle chezmoi **et** dans `livesync-setup` | Bas | Démon sur un dossier séparé | U4 ; le plugin reste seul synchroniseur du coffre Obsidian |
 | D8 | Node : gestionnaire de paquets du système d'abord, puis mise (installé s'il manque) ; chemin absolu figé par release | Moyen | Runtime privé épinglé (tarball nodejs.org) ; ajout automatique du dépôt NodeSource | Décision U11 ; aucun dépôt tiers ajouté par nos scripts ; version contrôlée (≥ 22.22) à chaque étape |
 | D9 | Sauvegarde GitHub : **`penelope`** seul (U7), une instance `vault-git-backup@<coffre>.timer` horaire par coffre, dossier coffre = arbre git ; hôte désigné par la donnée chezmoi `backup = true` de ses coffres (aucun nom d'hôte codé) ; les autres clones `pushurl = DISABLED` | Moyen | Plugin obsidian-git sur un poste ; sauvegarde depuis CouchDB ; `satanas` | Toujours allumé, déjà démon ; indépendant de Proxmox ; bascule vers `satanas` = déplacer `backup = true` (repli manuel) |
-| D10 | Désinstallation définitive par marqueur d'hôte `~/.local/state/livesync-cli/opt-out` ou par coffre `opt-out.d/<instance>` | Bas | `chezmoi forget` | Même technique que PR #89 ; survit aux bumps (`run_onchange` relancé) |
+| D10 | Désinstallation définitive par marqueur d'hôte `~/.local/state/livesync-cli/opt-out` ou par coffre `opt-out.d/<instance>` | Bas | `chezmoi forget` | Même technique que PR #89 (fusionnée, `bc327313`) ; survit aux bumps (`run_onchange` relancé) |
 | D11 | Unités écrites par `livesync-setup`/`vault-git-backup` depuis des modèles de `~/.local/share/livesync-cli/`, **pas** gérées comme cibles chezmoi | Bas | Unités dans `dot_config/systemd/user/` | Un seul propriétaire (CT sans chezmoi) ; chezmoi ne recrée jamais une unité désinstallée |
 | D12 | Alertes via `agent-alert` sans `--category` | Bas | Notification propre | Compatible avant/après migration Telegram |
+| D13 | Hôtes sans écran sans chezmoi : **A (recommandé)** installer chezmoi avec une config minimale (profil sans écran, paquets `base`, `[data.livesync]` saisi) ; B `agent-host-setup --livesync` depuis un clone épinglé | Bas | B seul | A garde les bumps (`chezmoi-autoupdate` + `update-livesync-cli`) et le script `run_onchange` ; B ne reçoit un bump que par recopie manuelle (l'opt-out reste respecté, il vit dans `livesync-setup`). Contrepartie de A : `chezmoi apply` déploie tout le dépôt (dotfiles + paquets du profil `base`) ⇒ essayé d'abord sur CT 211 (premier CT de la grille §20 étape 3), B en repli si un CT en souffre |
+| D14 | Sauvegarde = **commit seul** : `reset --mixed origin/<branche>` puis commit de l'état du coffre ; jamais de `pull`/`checkout`/écriture dans le coffre | Bas | `pull --rebase` + résolution de conflit | Le coffre (LiveSync) fait foi ; aucun fichier du bot ne revient dans LiveSync ; plus de conflit git ; les modifications étrangères restent dans l'historique et sont signalées |
 
 ## 10. Security Boundaries
 
@@ -447,14 +479,19 @@ fichier, et le passage suivant réessaie.
     fichier conservé.
   - Paquets système et binaire mise : seulement depuis les dépôts déjà configurés
     de l'hôte, ou la release GitHub officielle de mise vérifiée par SHA-256.
-  - Code amont : seulement au SHA épinglé ; `npm ci` sur le lockfile amont.
+  - Code amont : seulement au SHA épinglé ; `npm ci` sur le lockfile amont pour la
+    construction. Exception unique et acceptée (§8) : les dépendances d'exécution de
+    la charge utile (`npm install --omit=dev --no-package-lock`, pas de lockfile
+    amont pour ce paquet) peuvent dériver en version mineure ; bornée par le test
+    de démarrage avant bascule et par le retour arrière.
   - `gha-runner` exécute du code tiers : **jamais** de réglages LiveSync dessus
-    (donnée `deny = true`, grille §20).
+    (pas de chezmoi : marqueur `~/.config/livesync-cli/deny` posé à la main,
+    grille §20 étape 8).
 - **Data sensitivity & dissémination :**
 
   | Secret | Où il vit | Protection |
   | --- | --- | --- |
-  | `couchDB_PASSWORD`, `passphrase` | 1Password (élément `LiveSync-<Nom>`, champs `password`/`passphrase`) ; `~/.config/livesync-cli/<instance>/settings.json` sur chaque hôte | 0600 / répertoire 0700, publication atomique par `livesync-settings`, `umask 077` (exception : l'amorçage `fetch --write-settings` du sprint 2 réécrit le fichier par l'amont, puis `chmod 0600` vérifié) ; jamais dans le coffre (D2), jamais dans git |
+  | `couchDB_PASSWORD`, `passphrase` | 1Password (élément `LiveSync-<Nom>`, champs `password`/`passphrase`) ; `~/.config/livesync-cli/<instance>/settings.json` sur chaque hôte | 0600 / répertoire 0700, publication atomique par `livesync-settings`, `umask 077` (exception : l'amorçage `fetch --write-settings` du sprint 3 réécrit le fichier par l'amont, puis `chmod 0600` vérifié) ; jamais dans le coffre (D2), jamais dans git |
   | Base locale (contenu **déchiffré**) | `~/.local/share/livesync-cli/<instance>/db/` | 0700 ; exclue des sauvegardes git |
   | Coffre en clair | `~/vaults/<instance>` | 0700 ; seul l'hôte de sauvegarde le commite |
   | Clé de push GitHub | hôte de sauvegarde seulement | **clé de déploiement** en écriture limitée au dépôt du coffre (défaut retenu) plutôt que `GITHUB_TOKEN` |
@@ -469,12 +506,30 @@ fichier, et le passage suivant réessaie.
     `update.log` ne contient que versions et codes retour.
   - Masquage : `livesync-settings` n'affiche jamais une valeur et n'écrit que sous
     `~/.config/livesync-cli/` (plus son verrou `~/.local/state/livesync-cli/settings.lock`,
-    vide) ; jamais dans le coffre ; `vault-git-backup` refuse de
-    commiter un fichier contenant la phrase ou le mot de passe (garde « canari » :
-    recherche de la valeur exacte dans **tout l'index** à `init` — un résultat
-    bloque `init` (code 4) jusqu'à rotation du secret et purge de l'historique — puis,
-    à chaque `run`, dans les fichiers ajoutés ou modifiés par le commit ; un fichier
-    inchangé depuis `HEAD` a donc déjà été contrôlé).
+    vide) ; jamais dans le coffre.
+  - **Politique `.obsidian`** (fichier versionné
+    `dot_local/share/livesync-cli/vault-gitignore`, relu en PR) : motifs des fichiers
+    porteurs de secrets ou d'état propre à l'appareil — `.obsidian/plugins/*/data.json`
+    (dont les identifiants du plugin LiveSync et d'obsidian-git),
+    `.obsidian/workspace*.json`, `.livesync/`, `*-livesync-v2*/`. `vault-git-backup`
+    l'applique **dans l'index seulement** : copie dans `.git/info/exclude`, `git rm
+    --cached` des fichiers suivis qui correspondent, `.gitignore` du dépôt complété
+    par `git update-index` (objet écrit par `git hash-object -w`, aucun fichier écrit
+    dans le coffre). Le `.gitignore` commité protège aussi les autres clones.
+    Contrepartie documentée : les réglages de greffons ne sont plus sauvegardés ; sur
+    un autre clone servant de dossier Obsidian, copier ces fichiers **avant** le
+    premier `pull` qui suit le commit de politique (git les retire de l'arbre), puis
+    les remettre (désormais ignorés).
+  - **Canari** : `vault-git-backup` cherche la valeur exacte de la phrase et du mot
+    de passe dans **tout l'arbre d'`origin`** à `init`, puis à chaque `run` dans les
+    fichiers ajoutés ou modifiés par le commit. Un résultat **hors** des chemins de
+    la politique ⇒ code 4, rien commité, alerte et sortie qui listent les **chemins**
+    (jamais la valeur) avec la remédiation : ajouter le motif à la politique (PR),
+    changer le secret (§10 Rotation), purger l'historique s'il a été commité (à la
+    main, par Jérôme). Un résultat **dans** un chemin de la politique ne bloque pas
+    (le fichier est retiré de l'index) mais produit le même avertissement de
+    rotation et de purge, puisque le secret est dans l'historique. Aucun script ne
+    réécrit jamais l'historique.
 - **Tenant isolation :** une instance = un coffre = un fichier de réglages = une
   base ; aucune instance ne lit les réglages d'une autre. Le dossier coffre d'un
   hôte démon est accessible aux agents du même utilisateur Unix seulement.
@@ -499,6 +554,19 @@ fichier, et le passage suivant réessaie.
   gestionnaire de paquets) passe
   par une PR relue (fusion sur `main` = déploiement par `chezmoi-autoupdate`).
 
+**Risques résiduels et atténuations :**
+
+| Risque | Atténuation (dans ce PRD) | Reste |
+| --- | --- | --- |
+| `Varonis/` (données de travail) sur un hôte sans écran ou dans `jsoyer` | Retrait manuel au sprint 0 (U16 a–d) ; garde `WORK_ONLY_DIRS` : miroir (avant activation, après l'amorçage, à chaque démarrage du démon) et `vault-git-backup` (`init`/`run`) refusent en code 4 | Si la base `jsoyer` contient encore `Varonis/`, l'amorçage l'écrit avant que la garde ne refuse l'activation : suivre le message (supprimer coffre et base locale, finir le sprint 0) |
+| Linger refusé (pas de polkit ni de `sudo -n`) | Tentative sans sudo puis `sudo -n` ; échec ⇒ code 1 + commande exacte + alerte ; `--check` rouge (`linger=no`) | Une commande root manuelle par hôte concerné |
+| Identifiants dans `.obsidian` commités | Politique `vault-gitignore` appliquée par `vault-git-backup` ; canari bloquant hors politique, avertissement dans la politique | Purge d'historique et rotation manuelles |
+| Commits du bot qui reviennent dans LiveSync | Sauvegarde = commit seul (D14), jamais d'écriture dans le coffre | — |
+| Suppressions propagées par le démon (coffre vidé ou perdu, base conservée) | *Base existante* + *coffre vide* ⇒ code 4 dans `livesync-setup` et au démarrage de `--daemon-exec` ; porte 2b du canari avant tout autre hôte démon (§20) | Suppressions partielles d'un coffre non vide : propagées comme des éditions humaines (historique CouchDB et sauvegarde git) |
+| Deux synchroniseurs (Syncthing + démon) | `.stfolder` dans le coffre ou un parent ⇒ code 4 ; Syncthing retiré au sprint 0 | Syncthing configuré sans `.stfolder` (non détecté) |
+| Phrase E2EE sur chaque hôte | `settings.json` 0600 par coffre (répertoire 0700), un utilisateur CouchDB CLI par coffre, `varonis` exclu des hôtes sans écran (U14) | Compromettre un hôte = lire ses coffres (accepté, §10) |
+| LevelDB natif sur arm64 | Vérifié au sprint 2 (Q5) ; échec ⇒ code 1, message nommant la dépendance | Dépendance de compilation ajoutée à la main si aucun binaire précompilé |
+
 ## 11. Data Model
 
 **Access Patterns :**
@@ -520,6 +588,12 @@ fichier, et le passage suivant réessaie.
 - **Modèle de réglages** (`dot_local/share/livesync-cli/settings.base.json`, non
   secret, commun aux coffres) : clés partagées entre appareils ; ne contient
   jamais `couchDB_*`, `passphrase` ni `deviceAndVaultName` (test).
+- **Sauvegarde** (`~/.config/livesync-cli/<instance>/backup.env`, 0600, hôte de
+  sauvegarde seulement, écrit par `vault-git-backup init`) : `BACKUP_REMOTE=<URL
+  SSH ou HTTPS sans identifiants>`, `BACKUP_BRANCH=main`,
+  `VAULT_BACKUP_SSH_KEY=<chemin 0600 hors coffre>`.
+- **Politique `.obsidian`** (`dot_local/share/livesync-cli/vault-gitignore`, non
+  secret) : une ligne par motif gitignore (§10) ; lue par `vault-git-backup`.
 - **Instance** (`~/.config/livesync-cli/<instance>/instance.env`, 0600) :
   `LIVESYNC_MODE=cli|daemon`, `LIVESYNC_VAULT=<chemin absolu>` (obligatoire en
   `daemon` ; en `cli`, vide ou informatif, jamais passé à Node),
@@ -599,22 +673,23 @@ triviale.
   `fedora-desktop`, `fedora-atomic`, `toolbox`, `ubuntu-desktop`, `arch-desktop`,
   `omarchy`. Profils où `daemon` est permis : `rpi`, `debian`, `ubuntu-server`,
   `fedora-server`, `arch-server`, `arch-container` (Linux + systemd). `alpine`,
-  `freebsd`, `windows` : `off` forcé. Hôte **sans chezmoi** (CT 205/210/211) :
+  `freebsd`, `windows` : `off` forcé. Hôte **sans chezmoi** (CT 207/210/211, amorçage A recommandé ou B, D13) :
   profil inconnu, compté hors liste poste ; les contrôles écran et config
   Obsidian s'appliquent seuls. Tous les postes sont gérés par chezmoi (§3), donc
   la garde de profil les couvre tous.
 - **CLI `livesync-setup`** :
   `livesync-setup [--mode cli|daemon] [--instance N] [--vault P] [--interval S]
-  [--no-node-install] [--from-bundle TAR] [--make-bundle OUT] [--force] [--dry-run]` ;
+  [--no-node-install] [--from-bundle TAR] [--make-bundle OUT] [--force] [--dry-run]
+[--clear-host-opt-out]` ;
   `livesync-setup --check [--instance N]` (sans `--instance` : toutes les
   instances présentes, une section par instance) ; `--mode` omis ⇒ mode déjà
   enregistré dans `instance.env`, sinon `cli` ; codes : 0 ok, 1 échec, 2 usage,
-  4 refus de sécurité (poste + daemon, coffre non vide sans base, opt-out sans
-  `--force` ou marqueur d'hôte sans `--clear-host-opt-out`, marqueur `deny`, profil `mac-pro`, commit amont ≠ `LIVESYNC_COMMIT`, coffre réservé aux postes (`varonis`) hors poste, U14). Sortie `--check` : une ligne `clé=valeur` par contrôle
-  (`version=`, `node=`, `mode=`, `unit=active|inactive|absent` (`absent` au sprint 1), `settings=0600`,
+  3 verrou d'instance occupé au-delà de 120 s (amorçage `fetch`), 4 refus de sécurité (poste + daemon, coffre non vide sans base, opt-out sans
+  `--force` ou marqueur d'hôte sans `--clear-host-opt-out`, marqueur `deny`, profil `mac-pro`, commit amont ≠ `LIVESYNC_COMMIT`, coffre réservé aux postes (`varonis`) hors poste, U14 ; en `daemon` : chemin `Varonis/` dans le coffre (U16, avant l'activation et après l'amorçage), `.stfolder` dans le coffre ou un parent jusqu'à `$HOME`, *base existante* avec *coffre vide* (le premier scan pourrait propager des suppressions)) ; 1 aussi quand le linger reste refusé (§8). Sortie `--check` : une ligne `clé=valeur` par contrôle
+  (`version=`, `node=`, `mode=`, `unit=active|inactive|absent` (`absent` au sprint 2), `settings=0600`,
   `uri=` (sans identifiants), `dbname=`, `encrypt=true|false`,
   `passphrase=set|missing` (`settings=missing` si absent), `vault=`,
-  `opt_out=yes|no` ; sprint 2 ajoute `linger=yes|no`, `update_timer=active|absent`).
+  `opt_out=yes|no` ; sprint 3 ajoute `linger=yes|no`, `update_timer=active|absent`).
 - **`livesync-uninstall`** : `[--instance N|--all] [--purge] [--yes]` (ni `--instance` ni `--all` ⇒ code 2) ; codes 0,
   1, 2 ; ne touche jamais le dossier coffre ; écrit le marqueur `opt-out.d/<N>`
   (`--instance`) ou `opt-out` (`--all`) ; `livesync-setup --force --instance N`
@@ -628,17 +703,18 @@ triviale.
   absolu> ~/.local/lib/livesync-cli/current/dist/index.cjs <db> --settings
   <settings> [--vault <vault> : commande `daemon` (unité) et `mirror`, mode `daemon` seulement] <commande> …` lancé en **processus enfant** (pas
   `exec`, pour que le `trap` libère le verrou ; code de sortie propagé) ; seul
-  `--daemon-exec` utilise `exec` (sprint 2). Commande `daemon` appelée directement
+  `--daemon-exec` utilise `exec` (sprint 3). Commande `daemon` appelée directement
   (hors `--daemon-exec`) : code 2 dans tous les modes (seule l'unité lance le
   démon). Interdites (code 2) : `rebuild`,
-  `fetch`, `init-settings`, `setup`, `remote-add|rm|set|activate|export`,
+  `fetch`, `init-settings`, `setup`, toute sous-commande `remote-*` (au SHA épinglé :
+  `remote-add|rm|set|activate|export` ; une future `remote-…` est refusée aussi),
   `p2p-host`. Commandes base avec démon actif ⇒ code 3. Sans démon (poste), les
   commandes base sont **sérialisées** par un verrou par instance
   (`~/.local/state/livesync-cli/<instance>.lock`, `mkdir` atomique, portable macOS ;
   attente ≤ 120 s puis code 3) car LevelDB est exclusif. Le même verrou est pris
   par `--daemon-exec` pendant toute la vie du démon et par `--pause-daemon`
   (arrêt de l'unité, prise du verrou, commande, libération, redémarrage ; à partir
-  du sprint 2, sans unité `livesync-mirror@<instance>` (poste, hôte `cli`) ⇒ code 2). En mode
+  du sprint 3, sans unité `livesync-mirror@<instance>` (poste, hôte `cli`) ⇒ code 2). En mode
   `cli`, `mirror` est refusé (code 4) et `--vault` n'est jamais passé : le plugin
   reste seul à écrire dans le dossier Obsidian. `put`, `rm`, `resolve` : chemin
   obligatoirement sous un préfixe de `LIVESYNC_WRITE_PREFIXES` (`instance.env`,
@@ -659,12 +735,18 @@ triviale.
   construit la ligne `daemon` ; `--daemon-exec` réservé à l'unité),
   `Restart=on-failure`, `RestartSec=10`, `TimeoutStartSec=300`,
   `LimitNOFILE=65536`, `UMask=0077`, `NoNewPrivileges=yes`,
-  `ExecStopPost=%h/.local/bin/livesync --instance %i --alert-on-exit` (alerte via
+  `RestartPreventExitStatus=4`, `ExecStopPost=%h/.local/bin/livesync --instance %i --alert-on-exit` (alerte via
   `agent-alert` si `$SERVICE_RESULT` ≠ `success`, au plus 1 par 6 h et par
   instance), `WantedBy=default.target`.
 - **`update-livesync-cli`** : `[--check] [--dry-run]` ; codes 0 (à jour ou mis à
   jour), 1 (échec, ancienne version remise) ; minuterie `update-livesync-cli.timer`
   `OnCalendar=Sun 05:30`, `RandomizedDelaySec=30m`, `Persistent=true`.
+- **Dossiers de travail** : constante `WORK_ONLY_DIRS="Varonis"` (liste séparée par
+  des espaces, nom de dossier de premier niveau, pas un nom d'hôte) dans
+  `livesync-setup`, `livesync` (`--daemon-exec`) et `vault-git-backup` ; un tel chemin
+  dans le coffre (ou, pour la sauvegarde, dans l'arbre d'`origin`) ⇒ code 4 avec
+  renvoi au sprint 0 (U16). L'unité porte `RestartPreventExitStatus=4` : pas de
+  boucle de redémarrage, une alerte.
 - **Hôte de sauvegarde** : donnée chezmoi par coffre `backup = true`, posée sur
   `penelope` seulement (U7, sauf repli §20 étape 9) ; pour un tel coffre en miroir, le script chezmoi lance
   `vault-git-backup --install-timer --instance <coffre>` (si son `backup.env`
@@ -675,8 +757,12 @@ triviale.
 - **`vault-git-backup`** : `run [--instance N] [--dry-run]`, `init --instance N
   --remote URL [--branch main]`, `--readonly-clone PATH`, `--install-timer
   --instance N`, `--uninstall-timer` ; message de
-  commit `vault: backup <hôte> <AAAA-MM-JJTHH:MMZ>` ; codes 0, 1 (échec/conflit,
-  alerte), 2 usage, 4 refus (`run` sans `backup.env`, c.-à-d. coffre non confié à cet hôte ; canari de secret ; suppression massive = au moins une de : plus de 20 fichiers suivis non cachés supprimés, plus de 10 % d'entre eux, ou disparition d'un dossier de premier niveau présent dans `HEAD` ; `init` sur un autre `origin` ou URL à identifiants ; instance non démon) ; `run` sort en code 0 silencieux si `opt-out` ou `opt-out.d/<instance>` existe (§11).
+  commit `vault: backup <hôte> <AAAA-MM-JJTHH:MMZ>` ; `run` = verrou, `fetch`,
+  alerte listant les commits étrangers (SHA + auteur), `reset --mixed
+  origin/<branche>` (le coffre n'est jamais écrit), politique `.obsidian` dans
+  l'index, `add` sans entrées cachées, gardes, commit, `push` sans forçage (D14) ;
+  codes 0, 1 (échec ou push refusé, alerte, refait au passage suivant), 2 usage,
+  4 refus (`run` sans `backup.env`, c.-à-d. coffre non confié à cet hôte ; canari de secret hors politique ; chemin `WORK_ONLY_DIRS` ; suppression massive = au moins une de : plus de 20 fichiers suivis non cachés supprimés, plus de 10 % d'entre eux, ou disparition d'un dossier de premier niveau présent dans `HEAD` ; `init` sur un autre `origin` ou URL à identifiants ; instance non démon) ; `run` sort en code 0 silencieux si `opt-out` ou `opt-out.d/<instance>` existe (§11).
 - **agentsvc** : cible `livesync` (unités `livesync-mirror@*.service`,
   `update-livesync-cli.timer`, `vault-git-backup@.timer`, portée `--user`).
 - **Politique agents** (documentée, dot_local/bin/README.md) : sur poste,
@@ -702,38 +788,29 @@ triviale.
 
 ## 14. Open Questions
 
-Tranchées le 2026-12-01 (U7–U15 et défauts du §3) : hôte de sauvegarde
+Tranchées le 2026-12-01 (U7–U18 et défauts du §3) : hôte de sauvegarde
 (`penelope`), `satanas` (non cible), noms des coffres et format 1Password
 (`LiveSync-<Nom>`, 5 champs), hôtes sans écran, source de Node, clés de
-déploiement, utilisateur CouchDB par coffre, préfixes d'écriture, Syncthing.
-Restent :
+déploiement, utilisateur CouchDB par coffre, préfixes d'écriture, Syncthing,
+retrait de `Varonis/` (U16, ex-Q1), CT 207/VM 302 et amorçage sans chezmoi (U17,
+ex-Q2), `settings.base.json` = défauts amont (U18, ex-Q3).
+Restent (techniques, tranchées par les sprints) :
 
-- [ ] **Q1 (Jérôme)** : `jsoyer/obsidian-vault` contient aujourd'hui un dossier
-  `Varonis/` (données de travail) ; le coffre LiveSync `jsoyer` le contient-il, et
-  faut-il le sortir du dépôt ? **hypothèse par défaut** : le coffre LiveSync `jsoyer` ne
-  le contient pas (coffre `varonis` distinct). Avant `vault-git-backup init` de
-  `jsoyer`, Jérôme déplace `Varonis/` hors de ce dépôt (ou confirme qu'il est dans
-  le coffre `jsoyer`, et alors ce coffre n'est plus « sans données de travail » et
-  sort des hôtes sans écran par défaut). En attendant, la garde de suppression
-  massive de `vault-git-backup` (refus de supprimer un dossier de premier niveau
-  entier présent dans `HEAD`, quel que soit le nombre de fichiers) empêche de
-  commiter sa disparition.
-- [ ] **Q2 (Jérôme)** : nom `fleet.yml`/tailnet de **CT 207** et de **VM 302**
-  (hypothèse : VM 302 = `fedora-pve`), et s'ils sont gérés par chezmoi (sinon
-  `agent-host-setup --livesync`).
-- [ ] **Q3 (Jérôme, sprint 0)** : valeurs des clés communes de `settings.base.json`
-  (chiffrement, `usePathObfuscation`, `idDerivation*`, découpage), à recopier une
-  fois depuis les réglages du plugin. **Défaut** : valeurs par défaut de l'amont
-  au tag épinglé ; `livesync-settings check` signale `base=amont-non-confirmé`
-  tant que Jérôme n'a pas recopié les valeurs.
-- [ ] **Q4 (technique, sprint 1)** : version `nodejs` candidate par hôte
+- [ ] **Q4 (technique, sprint 2)** : version `nodejs` candidate par hôte
   (`apt-cache policy nodejs` sur les Pi et CT Debian, `dnf info nodejs` sur
   Fedora) ; là où elle est < 22.22, mise prend le relais (U11) — à consigner.
-- [ ] **Q5 (technique, sprint 1)** : le module natif LevelDB a-t-il un binaire
+- [ ] **Q5 (technique, sprint 2)** : le module natif LevelDB a-t-il un binaire
   précompilé pour linux-arm64 avec Node 22 (sinon `build-essential`/`python3`
   requis sur les Pi) ? Mesurer RAM/temps de construction sur un Pi. **Défaut** :
-  pas de binaire ⇒ `npm ci` échoue, code 1, message Q5, rien installé
-  automatiquement (sprint 1) ; Jérôme ajoute la dépendance ou utilise `--from-bundle`.
+  pas de binaire ⇒ `npm ci` échoue, code 1, message nommant la dépendance, rien
+  installé automatiquement ; Jérôme ajoute la dépendance. Pas d'artefact natif
+  partagé entre hôtes (les `node_modules` natifs dépendent de l'architecture et de
+  l'ABI Node ; `--from-bundle` ne transporte que `dist/`).
+- [ ] **Q6 (technique, sprint 5, contrôle go/no-go)** : chezmoi réexpose-t-il
+  `[data.livesync]` existant au modèle `.chezmoi.toml.tmpl` lors d'un `--init` ?
+  **Défaut** : test de rendu au sprint 5 ; s'il échoue, sprint 5 `BLOCKED` (aucun
+  modèle qui régénère `vaults = []` par-dessus des données existantes), question à
+  Jérôme ; les sprints 1–4 n'en dépendent pas.
 
 ## 15. Uncertainty Policy
 
@@ -752,12 +829,15 @@ Restent :
 ## 16. Verification
 
 - **Déterministe :**
-  - `python3 scripts/test_livesync_cli.py` (setup, enveloppe, réglages, opt-out,
+  - `python3 scripts/test_livesync_settings.py` (pin, modèle de réglages,
+    `livesync-settings`) ;
+  - `python3 scripts/test_livesync_cli.py` (setup, enveloppe, opt-out,
     portabilité bash 3.2 par recherche de bash4-ismes) ;
   - `python3 scripts/test_livesync_daemon.py` (unité, amorçage, garde démon, mise à
     jour + retour arrière, agentsvc) ;
   - `python3 scripts/test_vault_git_backup.py` (vrai `git` dans un bac à sable avec
-    dépôt nu local, conflit, canari, entrées cachées) ;
+    dépôt nu local, commits étrangers, canari, politique `.obsidian`, garde
+    `Varonis/`, entrées cachées) ;
   - `python3 scripts/test_livesync_chezmoi.py` (rendu du modèle de données pour
     chaque profil, script `run_onchange`, `.chezmoiignore.tmpl`, liste de copie CT) ;
   - tests existants : `test_t3_paseo.py`, `test_happy_setup.py`,
@@ -773,41 +853,61 @@ Restent :
 Sprint specs : `docs/tasks/infra/feature/2026-12-01_0950-livesync-cli/sprints/` ;
 suivi : `progress.json`.
 
-**Sprint 0 (manuel, Jérôme, hors exécution d'agent)** : répondre Q1–Q3 ;
-créer les éléments `LiveSync-Noxys`, `LiveSync-Jsoyer`, `LiveSync-Varonis`, les trois
-bases CouchDB et un utilisateur CouchDB CLI par coffre ; couper Syncthing s'il
-touche le coffre ; une clé de déploiement + une règle GitHub anti force-push par
-dépôt de coffre. Les sprints 1–4 n'en dépendent que pour les essais réels.
+**Sprint 0 — prérequis manuels (Jérôme, jamais exécutés par un agent ; destructifs
+ou hors de ce dépôt)** :
+- (a) vérifier que le coffre `varonis` (sa propre base CouchDB) contient toutes les
+  notes de `jsoyer/Varonis/` : diff des listes de fichiers et des contenus (ex.
+  `diff -r` entre `Varonis/` du clone `jsoyer` et le dossier du coffre `varonis`) ;
+  rien ne continue tant qu'une note manque ;
+- (b) supprimer `Varonis/` du coffre `Jsoyer` **dans Obsidian** (plugin LiveSync
+  actif) pour que la suppression se propage à la base CouchDB `jsoyer` ; vérifier
+  ensuite sur un autre poste que le dossier a disparu ;
+- (c) commiter le retrait dans `jsoyer/obsidian-vault` (`git rm -r Varonis .stfolder
+  .stignore`, push normal) ;
+- (d) facultatif, Jérôme seul : purge d'historique par `git filter-repo --path Varonis
+  --invert-paths` puis force-push, **après** une sauvegarde complète (`git clone
+  --mirror`) et avant de poser la règle anti force-push ; chaque clone doit ensuite
+  être recloné ;
+- (e) garde automatique (codée aux sprints 3 et 4, §12 « Dossiers de travail ») : le
+  miroir et `vault-git-backup` refusent tant qu'un chemin `Varonis/` existe ;
+- créer les éléments `LiveSync-Noxys`, `LiveSync-Jsoyer`, `LiveSync-Varonis`, les
+  trois bases CouchDB et un utilisateur CouchDB CLI par coffre ; une clé de
+  déploiement + une règle GitHub anti force-push par dépôt de coffre (après (d)).
+Les sprints 1–5 n'en dépendent que pour les essais réels.
 
 | Sprint | Titre | Dépend de | Batch | Modèle | Parallèle avec |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Fondations : épinglage, installateur, enveloppe, réglages, désinstallation | — | 1 | sonnet | — |
-| 2 | Mode démon Linux, mises à jour, agentsvc | 1 | 2 | sonnet | 3 |
-| 3 | Sauvegarde GitHub unique (`vault-git-backup`) | 1 (lit seulement `instance.env` ; le mode démon est simulé par un `instance.env` écrit à la main dans le bac à sable, aucun code du sprint 2 appelé) | 2 | sonnet | 2 |
-| 4 | Intégration chezmoi, CT, CI et documentation | 1, 2, 3 | 3 | sonnet | — |
+| 1 | Épinglage et réglages (`pin.env`, `settings.base.json`, `livesync-settings`) | — | 1 | sonnet | — |
+| 2 | Installateur, enveloppe et désinstallation (mode `cli`) | 1 | 2 | sonnet | — |
+| 3 | Mode démon Linux, mises à jour, agentsvc | 1, 2 | 3 | sonnet | 4 |
+| 4 | Sauvegarde GitHub unique (`vault-git-backup`) | 1, 2 (lit seulement `instance.env` ; le mode démon est simulé par un `instance.env` écrit à la main dans le bac à sable, aucun code du sprint 3 appelé) | 3 | sonnet | 3 |
+| 5 | Intégration chezmoi, CT, CI et documentation | 1, 2, 3, 4 | 4 | sonnet | — |
 
-(Le sprint 4 vient en dernier : il câble chezmoi, les CT et la CI pour les scripts
-des sprints 2 et 3.)
+(Le sprint 5 vient en dernier : il câble chezmoi, les CT et la CI pour les scripts
+des sprints 3 et 4.)
 
-### Sprint 1 → `sprints/01-fondations-installateur.md`
-**Objectif :** installer le CLI épinglé en mode `cli` sur Linux et macOS, avec
-réglages 0600 et désinstallation définitive. **Effort :** L.
-Crée `pin.env`, `settings.base.json`, `livesync-setup`, `livesync`, `livesync-settings`,
-`livesync-uninstall`, `scripts/test_livesync_cli.py` ; modifie
-`.github/workflows/validate.yml`.
+### Sprint 1 → `sprints/01-epinglage-reglages.md`
+**Objectif :** `pin.env`, `settings.base.json` (défauts amont, U18) et
+`livesync-settings` (réglages 0600 depuis 1Password ou stdin). **Effort :** S.
 
-### Sprint 2 → `sprints/02-demon-linux-mises-a-jour.md`
-**Objectif :** mode démon (unité modèle, amorçage sûr, garde LevelDB), mises à jour
-avec retour arrière, cible agentsvc. **Effort :** M.
+### Sprint 2 → `sprints/02-installateur-enveloppe-desinstallation.md`
+**Objectif :** installer le CLI épinglé en mode `cli` sur Linux et macOS, enveloppe
+`livesync`, désinstallation définitive. **Effort :** L.
+Crée `livesync-setup`, `livesync`, `livesync-uninstall`, `scripts/test_livesync_cli.py` ;
+modifie `.github/workflows/validate.yml`.
 
-### Sprint 3 → `sprints/03-sauvegarde-github.md`
-**Objectif :** `vault-git-backup` par coffre sur un seul hôte (`penelope`), clones
-en lecture seule.
+### Sprint 3 → `sprints/03-demon-linux-mises-a-jour.md`
+**Objectif :** mode démon (unité modèle, amorçage sûr, linger, gardes LevelDB,
+`Varonis/` et Syncthing), mises à jour avec retour arrière, cible agentsvc.
 **Effort :** M.
 
-### Sprint 4 → `sprints/04-integration-chezmoi-ct-docs.md`
-**Objectif :** opt-in chezmoi, garde poste, CT via `agent-host-setup`, CI, docs.
-**Effort :** M.
+### Sprint 4 → `sprints/04-sauvegarde-github.md`
+**Objectif :** `vault-git-backup` par coffre sur un seul hôte (`penelope`), commit
+seul, politique `.obsidian`, clones en lecture seule. **Effort :** M.
+
+### Sprint 5 → `sprints/05-integration-chezmoi-ct-docs.md`
+**Objectif :** opt-in chezmoi, garde poste, CT via `agent-host-setup`, amorçage
+sans chezmoi (U17), CI, docs. **Effort :** M.
 
 ## 18. Execution Log
 
@@ -819,9 +919,10 @@ Rempli après les sprints (`/compound`).
 
 ## 20. Déploiement et suivis (hors dépôt)
 
-**Grille de déploiement (manuelle, après fusion des 4 sprints)** — recopiée et
-remplie dans `sprints/04-integration-chezmoi-ct-docs.md` :
-1. Sprint 0 fait (Q1–Q3 ; éléments `LiveSync-Noxys`, `LiveSync-Jsoyer`, `LiveSync-Varonis`).
+**Grille de déploiement (manuelle, après fusion des 5 sprints)** — recopiée et
+remplie dans `sprints/05-integration-chezmoi-ct-docs.md` :
+1. Sprint 0 fait (retrait de `Varonis/` a–c, (d) facultatif, U16 ; éléments `LiveSync-Noxys`,
+   `LiveSync-Jsoyer`, `LiveSync-Varonis` ; bases, utilisateurs CLI, clés, règles).
 2. Pi canari (`looping`) : `chezmoi apply` → `livesync-setup --check --instance
    <coffre>` vert pour chaque coffre ; note créée sur le Mac visible dans
    `~/vaults/<coffre>` en ≤ 60 s ; fichier écrit sur le Pi visible dans Obsidian en
@@ -829,20 +930,40 @@ remplie dans `sprints/04-integration-chezmoi-ct-docs.md` :
    2b. Arrêter le démon du canari, modifier une note depuis le Mac, toucher (mtime
    postérieur d'au moins 60 s à l'édition du Mac, contenu ancien) la même note sur le Pi, redémarrer : la version du Mac
    doit l'emporter ou un conflit doit apparaître ; sinon désactiver le démon et
-   rouvrir la décision D6.
-3. CT 211 : `agent-host-setup --livesync noxys,jsoyer`, réglages par stdin, puis
-   second `livesync-setup --mode daemon --instance <n>` (amorçage + activation) ;
-   si `--check` affiche `linger=no` (pas de `sudo -n`), `loginctl enable-linger
-   <utilisateur>` lancé à la main en root (`pct exec`/console) avant de juger le
-   `--check` (vert exige `linger=yes`, aucune dérogation) ;
-   même essai ; puis CT 210, CT 207
-   et VM 302 (Q2), `diabolo`.
+   rouvrir la décision D6. **Porte** : aucune autre activation de démon (étapes 3
+   et suivantes, `penelope` compris) avant que 2b ait passé ; seul `looping` porte
+   `mirror = true` d'ici là.
+3. Hôtes sans écran **sans chezmoi** (CT 211, puis CT 210 et CT 207 `openbot`,
+   U17) — **amorçage A (recommandé)** : installer `chezmoi` (paquet de la
+   distribution ou binaire officiel vérifié), écrire à la main
+   `~/.config/chezmoi/chezmoi.toml` avec `machine_profile = "debian"` (profil
+   sans écran), `package_profile = "base"` et le bloc `[data.livesync]` (`noxys`,
+   `jsoyer`, `mirror = true`, `backup = false`), puis `chezmoi init --apply
+   jsoyer` : le modèle conserve ce bloc (sprint 5 « Conservation ») et le script
+   `run_onchange` installe ; réglages par stdin, puis `chezmoi apply` (ou
+   `livesync-setup --mode daemon --instance <n>`) pour l'amorçage et l'activation.
+   **Amorçage B (repli)** : `agent-host-setup --livesync noxys,jsoyer` depuis un
+   clone à un SHA de `main` noté dans la grille, réglages par stdin, second
+   `livesync-setup --mode daemon --instance <n>` ; les bumps exigent alors une
+   recopie manuelle. Dans les deux cas : si `--check` affiche `linger=no` (code 1,
+   commande affichée), lancer la commande affichée en root (`pct exec`/console)
+   avant de juger le `--check` (vert exige `linger=yes`). VM 302 (`fedora-pve`,
+   chezmoi) : vérifier `chezmoi data` (profil sans écran, sinon `mirror` ramené
+   à `cli`), ajouter les coffres, `chezmoi apply` ; puis `diabolo`. Même essai
+   que l'étape 2 sur chaque hôte.
 4. Mac : `noxys`, `jsoyer`, `varonis` en CLI ; `livesync --instance <coffre> sync` puis `livesync
    --instance <coffre> ls | head` ; aucune unité/LaunchAgent LiveSync.
 5. `livesync-uninstall --instance noxys --yes` puis `--instance jsoyer --yes` sur le canari, puis `chezmoi apply` ⇒ rien de réinstallé ;
    `livesync-setup --force --instance noxys` (puis `--instance jsoyer`) ⇒ réinstallé.
-6. `penelope` : pour `noxys` et `jsoyer` (jamais `varonis`, U14 ; pour `jsoyer`, seulement après le sort de `Varonis/`, Q1), `vault-git-backup init`, un passage `run`, commit
-   visible sur le dépôt GitHub du coffre, `.obsidian/` intact.
+6. `penelope` (après la porte 2b) : d'abord `mirror = true` pour `noxys` et `jsoyer`,
+   `chezmoi apply`, `livesync-setup --check` vert (démon actif) ; puis pour `noxys` et
+   `jsoyer` (jamais `varonis`, U14 ; `init` refuse tant
+   que `Varonis/` existe, U16), `vault-git-backup init` (lire les avertissements du
+   canari : rotation/purge si un secret `.obsidian` est dans l'historique), un passage
+   `run`, commit visible sur le dépôt GitHub du coffre (politique `.gitignore`
+   incluse), `.obsidian/` intact hors fichiers de la politique ; sur chaque clone
+   servant de dossier Obsidian, copier `.obsidian/plugins/*/data.json` et
+   `workspace*.json` avant le `pull` suivant, puis les remettre.
 7. Tous les autres clones : sous Linux `vault-git-backup --readonly-clone <chemin>`; sur macOS (`vault-git-backup` est Linux seulement, §8) : à la main `git -C <chemin> remote set-url --push origin DISABLED`.
 8. Hôtes interdits : sur un hôte géré par chezmoi, `livesync.deny = true` dans ses
    données puis `chezmoi apply` ⇒ marqueur `deny` ; sur les hôtes exclus **sans
@@ -866,7 +987,7 @@ remplie dans `sprints/04-integration-chezmoi-ct-docs.md` :
 **Évolution prévue (sans sprint) :** l'hébergement des agents (paseo, t3code,
 openbot) pourrait passer sur un VPS Contabo, l'un de Contabo/`ovh-noxys` restant
 dédié au produit, et Proxmox pourrait être arrêté (CT 207/210/211 et VM 302
-disparaîtraient). Comme les cibles ne sont que des données par hôte, rien n'est à
+disparaîtraient ; le VPS d'agents suivrait l'amorçage A). Comme les cibles ne sont que des données par hôte, rien n'est à
 modifier dans le dépôt : le futur VPS d'agents devient une cible miroir sans
 écran (`agent-host-setup --livesync …` ou données chezmoi) avec un durcissement
 d'hôte exposé à Internet — réglages 0600, aucun identifiant CouchDB/admin autre

@@ -34,16 +34,16 @@ Convention de test : toute valeur factice de secret dans un test commence par
 - **Invariants:** le plugin Obsidian reste le seul synchroniseur du coffre d'un poste.
 - **Verify:** `python3 scripts/test_livesync_cli.py && LIVESYNC_REQUIRE_CHEZMOI=1 python3 scripts/test_livesync_chezmoi.py && for p in mac-personal mac-pro fedora-desktop fedora-atomic toolbox ubuntu-desktop arch-desktop omarchy; do grep -q "$p" dot_local/bin/executable_livesync-setup || exit 1; done`
 - **Fix:** réaligner la liste dans le modèle et dans `livesync-setup` ; `systemctl --user disable --now 'livesync-mirror@*'` sur le poste concerné.
-- **Cible:** sprint 4 (garde d'exécution dès le sprint 1).
+- **Cible:** sprint 5 (garde d'exécution dès le sprint 2).
 
 ## Aucun nom d'hôte codé ; hôte interdit
 - **Owner:** données chezmoi `[data.livesync]` (`deny`, `vaults`) et marqueur `~/.config/livesync-cli/deny` (lu par `dot_local/bin/executable_livesync-setup`, posé par `.chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl`)
 - **Preconditions:** ce qui distingue un hôte (coffres, miroir, sauvegarde, interdiction) est une donnée par hôte ou un argument (`agent-host-setup --livesync`), jamais une liste dans un script ou une unité ; le profil `mac-pro` est exclu par nom de **profil**.
 - **Postconditions:** marqueur `deny` présent ⇒ `livesync-setup` sort en code 4, même avec `--force` ; `deny = true` ⇒ le rendu chezmoi pose le marqueur et n'appelle pas `livesync-setup`.
 - **Invariants:** aucun nom d'hôte du parc dans les scripts et unités LiveSync ; changer d'hébergement (VPS, arrêt de Proxmox) ne demande aucune modification de code.
-- **Verify:** `grep -q 'livesync-cli/deny' dot_local/bin/executable_livesync-setup && grep -q 'livesync-cli/deny' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && for f in livesync livesync-setup livesync-settings livesync-uninstall update-livesync-cli vault-git-backup; do test -f dot_local/bin/executable_$f || exit 1; done && ls dot_local/share/livesync-cli/*.service dot_local/share/livesync-cli/*.timer >/dev/null && ! grep -nE 'penelope|looping|diabolo|satanas|gha-runner|vps-noxys-ovh|fedora-pve|noxysdevbot|vmi3622893|bbh-network' dot_local/bin/executable_livesync dot_local/bin/executable_livesync-setup dot_local/bin/executable_livesync-settings dot_local/bin/executable_livesync-uninstall dot_local/bin/executable_update-livesync-cli dot_local/bin/executable_vault-git-backup dot_local/share/livesync-cli/*.service dot_local/share/livesync-cli/*.timer .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && python3 scripts/test_livesync_cli.py && LIVESYNC_REQUIRE_CHEZMOI=1 python3 scripts/test_livesync_chezmoi.py`
+- **Verify:** `grep -q 'livesync-cli/deny' dot_local/bin/executable_livesync-setup && grep -q 'livesync-cli/deny' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && for f in livesync livesync-setup livesync-settings livesync-uninstall update-livesync-cli vault-git-backup; do test -f dot_local/bin/executable_$f || exit 1; done && ls dot_local/share/livesync-cli/*.service dot_local/share/livesync-cli/*.timer >/dev/null && ! grep -nE 'penelope|looping|diabolo|satanas|gha-runner|vps-noxys-ovh|fedora-pve|openbot|noxysdevbot|vmi3622893|bbh-network' dot_local/bin/executable_livesync dot_local/bin/executable_livesync-setup dot_local/bin/executable_livesync-settings dot_local/bin/executable_livesync-uninstall dot_local/bin/executable_update-livesync-cli dot_local/bin/executable_vault-git-backup dot_local/share/livesync-cli/*.service dot_local/share/livesync-cli/*.timer .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && python3 scripts/test_livesync_cli.py && LIVESYNC_REQUIRE_CHEZMOI=1 python3 scripts/test_livesync_chezmoi.py`
 - **Fix:** remplacer la liste codée par une donnée chezmoi ; sur un hôte touché à tort, `livesync-uninstall --all --purge --yes` et régénérer le mot de passe CouchDB du coffre (spec §10, Rotation).
-- **Cible:** sprint 4 (marqueur lu par `livesync-setup` dès le sprint 1).
+- **Cible:** sprint 5 (marqueur lu par `livesync-setup` dès le sprint 2).
 
 ## Opt-out définitif
 - **Owner:** `dot_local/bin/executable_livesync-uninstall`
@@ -52,7 +52,7 @@ Convention de test : toute valeur factice de secret dans un test commence par
 - **Invariants:** le script chezmoi n'appelle jamais `--force` ni `--clear-host-opt-out`.
 - **Verify:** `grep -q 'livesync-cli/opt-out' dot_local/bin/executable_livesync-uninstall && grep -q 'opt-out.d' dot_local/bin/executable_livesync-uninstall && grep -q 'opt-out' dot_local/bin/executable_livesync-setup && grep -q 'opt-out.d' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && grep -q 'opt-out' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && ! grep -q -- '--force' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && ! grep -q -- '--clear-host-opt-out' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && grep -q -- '--clear-host-opt-out' dot_local/bin/executable_livesync-setup && python3 scripts/test_livesync_cli.py`
 - **Fix:** ajouter le test du marqueur avant toute action ; retirer `--force` du chemin automatique.
-- **Cible:** sprint 4 (désinstallation et setup dès le sprint 1).
+- **Cible:** sprint 5 (désinstallation et setup dès le sprint 2).
 
 ## Commandes destructrices bloquées
 - **Owner:** `dot_local/bin/executable_livesync`
@@ -61,16 +61,25 @@ Convention de test : toute valeur factice de secret dans un test commence par
 - **Invariants:** aucun de nos scripts n'appelle `rebuild` ; `fetch` n'apparaît que dans l'amorçage de `livesync-setup` (coffre vide).
 - **Verify:** `grep -qw rebuild dot_local/bin/executable_livesync && grep -q LIVESYNC_WRITE_PREFIXES dot_local/bin/executable_livesync && grep -q '\.lock' dot_local/bin/executable_livesync && python3 scripts/test_livesync_cli.py && python3 scripts/test_livesync_daemon.py`
 - **Fix:** remettre la commande dans la liste d'interdits ; retirer l'appel destructeur.
-- **Cible:** sprint 2.
+- **Cible:** sprint 3.
 
 ## Pas de push forcé
 - **Owner:** `dot_local/bin/executable_vault-git-backup`
 - **Preconditions:** un seul hôte pousse chaque coffre (donnée `backup = true` sur l'entrée du coffre, `backup.env`).
-- **Postconditions:** conflit ⇒ `rebase --abort`, alerte, aucun push.
-- **Invariants:** aucune option de forçage sur `git push`.
-- **Verify:** `test -f dot_local/bin/executable_vault-git-backup && ! grep -nE 'push[^|;]*(--force|--force-with-lease| -f( |$)|\+HEAD|\+refs)' dot_local/bin/executable_vault-git-backup && python3 scripts/test_vault_git_backup.py`
-- **Fix:** retirer l'option ; résoudre le conflit à la main sur l'hôte de sauvegarde.
-- **Cible:** sprint 3.
+- **Postconditions:** push refusé ⇒ alerte, code 1, aucun forçage, refait au passage suivant ; le coffre n'est jamais écrit (commit seul : `reset --mixed`, jamais `pull`/`rebase`/`merge`/`checkout`) ; l'historique n'est jamais réécrit.
+- **Invariants:** aucune option de forçage sur `git push` ; aucune commande git qui écrit l'arbre de travail.
+- **Verify:** `test -f dot_local/bin/executable_vault-git-backup && ! grep -nE 'push[^|;]*(--force|--force-with-lease| -f( |$)|\+HEAD|\+refs)' dot_local/bin/executable_vault-git-backup && ! (grep -vE '^[[:space:]]*#' dot_local/bin/executable_vault-git-backup | grep -nE 'git[^|;]* (pull|rebase|merge|checkout|filter-repo|filter-branch)( |$)') && python3 scripts/test_vault_git_backup.py`
+- **Fix:** retirer l'option ou la commande ; repartir de `reset --mixed origin/<branche>`.
+- **Cible:** sprint 4.
+
+## Dossier de travail jamais miroité ni sauvegardé
+- **Owner:** constante `WORK_ONLY_DIRS="Varonis"` dans `dot_local/bin/executable_livesync-setup`, `dot_local/bin/executable_livesync` (`--daemon-exec`) et `dot_local/bin/executable_vault-git-backup` (spec §12, U16)
+- **Preconditions:** sprint 0 (a)–(c) fait par Jérôme ; `varonis` reste réservé aux postes (U14).
+- **Postconditions:** un chemin `Varonis/` dans un coffre en mode `daemon` ⇒ `livesync-setup --mode daemon` et `--daemon-exec` code 4 ; dans le coffre ou l'arbre d'`origin` ⇒ `vault-git-backup init`/`run` code 4.
+- **Invariants:** même valeur de constante dans les trois scripts ; mode `cli` non concerné.
+- **Verify:** `for f in livesync-setup livesync vault-git-backup; do grep -q 'WORK_ONLY_DIRS="Varonis"' dot_local/bin/executable_$f || exit 1; done && grep -q 'RestartPreventExitStatus=4' 'dot_local/share/livesync-cli/livesync-mirror@.service' && python3 scripts/test_livesync_daemon.py && python3 scripts/test_vault_git_backup.py`
+- **Fix:** réaligner la constante ; sur l'hôte touché, retirer le dossier et la base locale, finir le sprint 0.
+- **Cible:** sprint 4 (`livesync-setup` et `livesync` dès le sprint 3).
 
 ## Modes
 - **Owner:** `dot_local/bin/executable_livesync-setup` (`cli`, `daemon`) ; `off` = coffre absent de `[data.livesync].vaults` (spec §12)
@@ -79,22 +88,22 @@ Convention de test : toute valeur factice de secret dans un test commence par
 - **Invariants:** exactement `off`, `cli`, `daemon` ; `daemon` jamais sur un poste.
 - **Verify:** `grep -qw cli dot_local/bin/executable_livesync-setup && grep -qw daemon dot_local/bin/executable_livesync-setup && grep -q 'vaults' .chezmoi.toml.tmpl && python3 scripts/test_livesync_cli.py`
 - **Fix:** réaligner les valeurs acceptées.
-- **Cible:** sprint 4 (`livesync-setup` dès le sprint 1).
+- **Cible:** sprint 5 (`livesync-setup` dès le sprint 2).
 
 ## Portabilité bash 3.2
 - **Owner:** scripts bash LiveSync (`livesync`, `livesync-setup`, `livesync-uninstall` déployés sur macOS ; `update-livesync-cli`, `vault-git-backup` alignés par cohérence)
 - **Preconditions:** bash 3.2 d'origine sur Mac.
 - **Postconditions:** les scripts tournent sans bash4-isme.
-- **Invariants:** pas de `declare -A`, `mapfile`, `readarray`, `${x,,}`, `${x^^}`, `&>>`.
-- **Verify:** `for f in livesync livesync-setup livesync-uninstall update-livesync-cli vault-git-backup; do test -f dot_local/bin/executable_$f || exit 1; done && ! grep -nE 'declare -A|mapfile|readarray|[$][{][A-Za-z_]+(,,|\^\^)[}]|&>>' dot_local/bin/executable_livesync dot_local/bin/executable_livesync-setup dot_local/bin/executable_livesync-uninstall dot_local/bin/executable_update-livesync-cli dot_local/bin/executable_vault-git-backup`
+- **Invariants:** pas de `declare -A`, `mapfile`, `readarray`, `${x,,}`, `${x^^}`, `&>>`, `|&`, `[[ -v`.
+- **Verify:** `for f in livesync livesync-setup livesync-uninstall update-livesync-cli vault-git-backup; do test -f dot_local/bin/executable_$f || exit 1; done && ! grep -nE 'declare -A|mapfile|readarray|[$][{][A-Za-z_]+(,,|\^\^)[}]|&>>|[|]&|\[\[ -v' dot_local/bin/executable_livesync dot_local/bin/executable_livesync-setup dot_local/bin/executable_livesync-uninstall dot_local/bin/executable_update-livesync-cli dot_local/bin/executable_vault-git-backup`
 - **Fix:** remplacer par `tr`, boucles `while read`, redirections explicites.
-- **Cible:** sprint 3 (scripts du sprint 1 dès le sprint 1).
+- **Cible:** sprint 4 (scripts du sprint 2 dès le sprint 2).
 
 ## Tests câblés en CI
 - **Owner:** `.github/workflows/validate.yml`
 - **Preconditions:** chaque sprint crée son fichier de tests.
-- **Postconditions:** la CI lance les 4 fichiers.
+- **Postconditions:** la CI lance les 5 fichiers.
 - **Invariants:** aucun test LiveSync hors CI.
-- **Verify:** `for t in test_livesync_cli test_livesync_daemon test_vault_git_backup test_livesync_chezmoi; do grep -q "scripts/$t" .github/workflows/validate.yml || exit 1; done`
+- **Verify:** `for t in test_livesync_settings test_livesync_cli test_livesync_daemon test_vault_git_backup test_livesync_chezmoi; do grep -q "scripts/$t" .github/workflows/validate.yml || exit 1; done`
 - **Fix:** ajouter la ligne manquante à l'étape « Host tool scripts ».
-- **Cible:** sprint 4 (`test_livesync_cli` dès le sprint 1).
+- **Cible:** sprint 5 (`test_livesync_settings` dès le sprint 1, `test_livesync_cli` dès le sprint 2).

@@ -1,11 +1,11 @@
-# Sprint 4: Intégration chezmoi, CT d'agents, CI et documentation
+# Sprint 5: Intégration chezmoi, CT d'agents, CI et documentation
 
 ## Meta
 
 - **PRD:** `../spec.md`
-- **Sprint:** 4 of 4
-- **Depends on:** Sprints 1, 2, 3
-- **Batch:** 3 (sequential)
+- **Sprint:** 5 of 5
+- **Depends on:** Sprints 1, 2, 3, 4
+- **Batch:** 4 (sequential)
 - **Model:** sonnet
 - **Estimated effort:** M
 - **Gate de clôture :** grille de déploiement manuelle (§ Deployment grid) remplie par Jérôme après fusion
@@ -32,7 +32,7 @@ distingue un hôte est une donnée.
 
 - `.chezmoi.toml.tmpl` — bloc `[data.livesync]`
 - `.chezmoiignore.tmpl` — Windows : tout LiveSync ignoré ; non-Linux : scripts/unités Linux seulement ignorés
-- `.github/workflows/validate.yml` — tests des sprints 2–4 + données `livesync` dans la config chezmoi factice (`:101-125`)
+- `.github/workflows/validate.yml` — tests des sprints 3–5 + données `livesync` dans la config chezmoi factice (`:101-125`)
 - `dot_local/bin/executable_agent-host-setup` — option `--livesync NAME[,NAME…]` (étape d'installation en mode démon)
 - `scripts/test_agent_host_setup.py` — cas `--livesync` (dry-run, check)
 - `dot_local/bin/README.md` — section « Self-hosted LiveSync CLI » + liste de copie CT (`:1137-1150`)
@@ -40,10 +40,10 @@ distingue un hôte est une donnée.
 
 ### Read-Only (reference but do NOT modify)
 
-- `dot_local/bin/executable_livesync-setup`, `dot_local/bin/executable_livesync`, `dot_local/bin/executable_livesync-settings`, `dot_local/bin/executable_livesync-uninstall` — interfaces (sprints 1–2)
-- `dot_local/bin/executable_update-livesync-cli` — sprint 2
-- `dot_local/bin/executable_vault-git-backup` — sprint 3
-- `dot_local/share/livesync-cli/pin.env`, `dot_local/share/livesync-cli/settings.base.json` — hachages à inclure dans le script `run_onchange`
+- `dot_local/bin/executable_livesync-setup`, `dot_local/bin/executable_livesync`, `dot_local/bin/executable_livesync-settings`, `dot_local/bin/executable_livesync-uninstall` — interfaces (sprints 1–3)
+- `dot_local/bin/executable_update-livesync-cli` — sprint 3
+- `dot_local/bin/executable_vault-git-backup` — sprint 4
+- `dot_local/share/livesync-cli/pin.env`, `dot_local/share/livesync-cli/settings.base.json` — hachages à inclure dans le script `run_onchange` (liste complète : contrat « commentaires de hachage » ci-dessous)
 - `.chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl` — modèle : `lookPath "op"`, compte `op` connecté, pas d'invite sous `CHEZMOI_AUTOUPDATE=1`
 - `.chezmoiscripts/02-install/run_onchange_after_15-install-docker.sh.tmpl` — modèle d'opt-in par donnée
 - `scripts/test_chezmoi_consistency.py` — garde « les scripts d'apply se basent sur `machine_profile` » (`:75`) : à respecter
@@ -65,7 +65,7 @@ après réponse « oui » à l'invite) :
     ]
 ```
 - **Conservation :** si la configuration existante contient déjà `livesync`
-  (`dig "livesync" "vaults" … .`), le modèle **réémet tel quel** `deny` et `vaults`
+  (`dig "livesync" "vaults" "" .` non vide), le modèle **réémet tel quel** `deny` et `vaults`
   (y compris `backup = true` posé à la main sur `penelope`, ou un coffre ajouté par
   Jérôme) ; aucune invite. Test de rendu obligatoire avec `--init` et des données
   existantes ; si ce test montre que chezmoi ne réexpose pas la table au modèle de config ⇒
@@ -75,7 +75,7 @@ après réponse « oui » à l'invite) :
   dessus des données existantes (cela effacerait `backup = true` sans alerte) ;
   jamais de contournement par une liste d'hôtes.
 - **Première génération (aucune donnée existante) :**
-  - profils `base`, `windows`, `alpine`, `freebsd`, `mac-pro`, ou variable `CI` ⇒
+  - profil de paquets `base`, profils `windows`, `alpine`, `freebsd`, `mac-pro`, ou variable `CI` ⇒
     (les tests de rendu qui attendent une liste remplie s'exécutent avec `CI`
     retiré de l'environnement du sous-processus chezmoi, `env -u CI` ; un test
     dédié vérifie `CI=true` ⇒ liste vide)
@@ -85,7 +85,9 @@ après réponse « oui » à l'invite) :
     - **profil poste** (`mac-personal`, `fedora-desktop`, `fedora-atomic`, `toolbox`,
       `ubuntu-desktop`, `arch-desktop`, `omarchy`) ⇒ `noxys`, `jsoyer`, `varonis`
       avec `mirror = false` (CLI seul) ;
-    - **autre profil** (sans écran : `rpi`, serveurs Linux…) ⇒ `noxys`, `jsoyer`
+    - **autre profil** (sans écran, profils `daemon` permis du spec §12 : `rpi`, `debian`,
+      `ubuntu-server`, `fedora-server`, `arch-server`, `arch-container` ; `alpine`,
+      `freebsd`, `windows` restent à `off` forcé par `livesync-setup`) ⇒ `noxys`, `jsoyer`
       avec `mirror = true` ; **`varonis` jamais** (postes seulement, spec U14) ;
   - `backup = false` partout ; `deny = false`.
 - Les modèles lisent toujours via `dig "livesync" "vaults" list .` (une config sans
@@ -97,7 +99,9 @@ après réponse « oui » à l'invite) :
   `.chezmoi.os` ∉ {linux, darwin}) : `deny = true` ⇒ le script crée `~/.config/livesync-cli/deny` (0600, contenu :
   « posé par chezmoi ») et sort en code 0 **sans aucun autre appel** ; le marqueur
   n'est jamais retiré automatiquement (retrait manuel documenté) ;
-- ensuite, rendu vide (hors marqueur) si profil `base`, `alpine`, `freebsd` ou `mac-pro` ;
+- ensuite, rendu vide (hors marqueur) si profil `alpine`, `freebsd` ou `mac-pro` ; le
+  profil de paquets `base` n'est **pas** exclu : il n'a qu'une liste vide à la
+  génération, et une liste saisie à la main est installée (amorçage A, spec U17/D13) ;
 - `vaults` vide ⇒ aucune installation (hors marqueur), mais le contrôle « retiré de
   la liste » ci-dessous s'exécute quand même (il est fait avant toute sortie
   anticipée autre que `deny`, profil exclu et opt-out d'hôte) ;
@@ -109,8 +113,8 @@ après réponse « oui » à l'invite) :
   qui suivent voient « à jour » et ne basculent rien ; macOS (pas de démon) garde
   `livesync-setup` seul ;
 - commentaires de hachage : `pin.env`, `settings.base.json`, et les scripts
-  `livesync-setup`, `livesync`, `livesync-settings`, `update-livesync-cli`,
-  `vault-git-backup`, et les modèles d'unités (`livesync-mirror@.service`,
+  `livesync-setup`, `livesync`, `livesync-settings`, `livesync-uninstall`,
+  `update-livesync-cli`, `vault-git-backup`, la politique `vault-gitignore`, et les modèles d'unités (`livesync-mirror@.service`,
   `update-livesync-cli.service/.timer`, `vault-git-backup@.service/.timer`) (un bump
   relance le script) ;
 - opt-out : si `~/.local/state/livesync-cli/opt-out` (hôte) existe ⇒ message
@@ -153,9 +157,17 @@ après réponse « oui » à l'invite) :
   `.local/share/livesync-cli/*.timer` (macOS garde `livesync`, `livesync-setup`,
   `livesync-settings`, `livesync-uninstall`, `pin.env`, `settings.base.json`).
 
-**`agent-host-setup --livesync NAME[,NAME…]`** (CT sans chezmoi) : étape finale
+**Amorçage des hôtes sans écran sans chezmoi** (spec U17, D13, §20 étape 3 ;
+documenté dans `dot_local/bin/README.md`) : **A (recommandé)** installer chezmoi,
+écrire `~/.config/chezmoi/chezmoi.toml` (`machine_profile = "debian"`,
+`package_profile = "base"`, bloc `[data.livesync]` `noxys`/`jsoyer` en
+`mirror = true`), `chezmoi init --apply jsoyer` ⇒ cas général (bumps, opt-out,
+script `run_onchange`) ; **B (repli)** `agent-host-setup --livesync` ci-dessous,
+depuis un clone à un SHA noté ; les bumps exigent une recopie.
+
+**`agent-host-setup --livesync NAME[,NAME…]`** (amorçage B, CT sans chezmoi) : étape finale
 optionnelle ; noms validés un par un (regex d'instance ; `varonis` refusé d'emblée, code 4, spec U14, et de toute façon refusé par `livesync-setup`) ; pour chacun
-`livesync-setup --mode daemon --instance NAME` (Node : chaîne du sprint 1 ; le
+`livesync-setup --mode daemon --instance NAME` (Node : chaîne du sprint 2 ; le
 `node = "lts"` de mise y suffit normalement) ; aucune option de sauvegarde (le
 pousseur est `penelope`, géré par chezmoi) ; `--check` affiche une ligne
 `livesync=<n>:<état>,…` (résumé de `livesync-setup --check`) ; réglages : comme le
@@ -190,32 +202,36 @@ autres coffres.
 ## Tasks
 
 - [ ] Test d'abord (RED) dans `scripts/test_livesync_chezmoi.py` ; les cas de rendu utilisent `chezmoi execute-template --source <racine> --override-data '<json>'` quand `chezmoi` est présent (CI l'installe), sinon `skipTest` explicite, **sauf** si `LIVESYNC_REQUIRE_CHEZMOI=1` ou `CI` est posé : chezmoi absent ⇒ échec (jamais un faux vert) ; puis implémentation.
-- [ ] `.chezmoi.toml.tmpl` : bloc `[data.livesync]` selon le contrat ; tests de rendu `--init` : `rpi` + `livesync_enable=true` ⇒ `noxys`, `jsoyer` en `mirror = true`, pas de `varonis` ; `mac-personal` + vrai ⇒ trois coffres en `mirror = false` ; `base`/`mac-pro`/`CI=true` ⇒ liste vide sans invite (les autres cas rendus sous `env -u CI`) ; données existantes (coffre supplémentaire ajouté, `backup = true`, `deny = true`) ⇒ réémises à l'identique ; l'existant (`install_docker`, profils) ne change pas (diff du rendu pour un profil sans LiveSync = seulement le bloc ajouté).
-- [ ] Script `run_onchange_after_livesync-cli.sh.tmpl` : rendu pour chaque profil poste avec des entrées `mirror = true` ⇒ uniquement `--mode cli`, **jamais** `daemon` ni `--vault` ; `rpi` + `mirror = true` ⇒ `--mode daemon` par coffre ; `darwin` ⇒ `cli` ; liste vide ⇒ aucun appel (ni `livesync-setup` ni `update-livesync-cli`) ; Windows/`base`/`mac-pro` ⇒ vide ; présence des hachages ; sous Linux avec charge utile existante, `update-livesync-cli` appelé une seule fois et avant tout `livesync-setup` (test de rendu) ; garde opt-out avant tout appel ; `bash -n` sur le rendu ; respecte `test_chezmoi_consistency.py` (profil via `includeTemplate "machine-profile"`).
-- [ ] `deny = true` sur profil `base` (et `mac-pro`) ⇒ le rendu pose quand même le marqueur, aucun autre appel.
+- [ ] `.chezmoi.toml.tmpl` : bloc `[data.livesync]` selon le contrat ; tests de rendu `--init` : `rpi` + `livesync_enable=true` ⇒ `noxys`, `jsoyer` en `mirror = true`, pas de `varonis` ; `mac-personal` + vrai ⇒ trois coffres en `mirror = false` ; `package_profile=base`/`mac-pro`/`CI=true` ⇒ liste vide sans invite (les autres cas rendus sous `env -u CI`) ; `package_profile=base` + `machine_profile=debian` avec un bloc `[data.livesync]` existant (amorçage A) ⇒ bloc réémis tel quel ; données existantes (coffre supplémentaire ajouté, `backup = true`, `deny = true`) ⇒ réémises à l'identique ; l'existant (`install_docker`, profils) ne change pas (diff du rendu pour un profil sans LiveSync = seulement le bloc ajouté).
+- [ ] Script `run_onchange_after_livesync-cli.sh.tmpl` : rendu pour chaque profil poste avec des entrées `mirror = true` ⇒ uniquement `--mode cli`, **jamais** `daemon` ni `--vault` ; `rpi` + `mirror = true` ⇒ `--mode daemon` par coffre ; `darwin` ⇒ `cli` ; liste vide ⇒ aucun appel (ni `livesync-setup` ni `update-livesync-cli`) ; Windows/`mac-pro` ⇒ vide ; `package_profile=base` + `debian` + deux coffres `mirror = true` ⇒ deux `--mode daemon` (amorçage A) ; présence des hachages ; sous Linux avec charge utile existante, `update-livesync-cli` appelé une seule fois et avant tout `livesync-setup` (test de rendu) ; garde opt-out avant tout appel ; `bash -n` sur le rendu ; respecte `test_chezmoi_consistency.py` (profil via `includeTemplate "machine-profile"`).
+- [ ] `deny = true` sur profil de paquets `base` (et `mac-pro`) ⇒ le rendu pose quand même le marqueur, aucun autre appel.
 - [ ] Profil `rpi` + `mirror = true` mais `DISPLAY` défini (ou `~/.config/obsidian` présent) à l'exécution ⇒ `--mode cli` et message, jamais `daemon`.
 - [ ] Ordre : dans le rendu, l'appel `livesync-settings render` d'un coffre précède son `livesync-setup` (test sur le journal d'argv) ; `agent-host-setup --livesync` affiche la commande de relance après la commande stdin.
 - [ ] Simulation d'exécution du rendu (bac à sable : faux `livesync-setup`, `livesync-settings`, `op`, `vault-git-backup` qui journalisent argv) : opt-out d'hôte ⇒ aucun appel ; `opt-out.d/noxys` seul ⇒ `jsoyer` traité, `noxys` sauté ; `deny = true` ⇒ marqueur créé, aucun appel ; `op` absent ⇒ pas de `render` ; `render` appelé avec `--from-op` sans valeur de secret en argv ; `backup = true` sans `backup.env` ⇒ pas d'`--install-timer` ; échec de `livesync-setup` sur `noxys` ⇒ `jsoyer` traité quand même, code 0 ; instance installée absente de la liste ⇒ message, aucun `livesync-uninstall`.
-- [ ] Aucun nom d'hôte : test textuel sur le modèle `run_onchange`, le bloc `[data.livesync]` de `.chezmoi.toml.tmpl` et `agent-host-setup` (`penelope`, `looping`, `diabolo`, `satanas`, `gha-runner`, `vps-noxys-ovh`, `fedora-pve`) ; pas de `.chezmoi.hostname` dans le modèle `run_onchange`.
+- [ ] Aucun nom d'hôte : test textuel sur le modèle `run_onchange`, le bloc `[data.livesync]` de `.chezmoi.toml.tmpl` et `agent-host-setup` (`penelope`, `looping`, `diabolo`, `satanas`, `gha-runner`, `vps-noxys-ovh`, `fedora-pve`, `openbot`, `noxysdevbot`, `vmi3622893`, `bbh-network` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) ; pas de `.chezmoi.hostname` dans le modèle `run_onchange`.
 - [ ] `.chezmoiignore.tmpl` : règles du contrat ; test de rendu pour `windows`, `darwin`, `linux`.
 - [ ] `agent-host-setup --livesync noxys,jsoyer` : option, aide, étape, ligne `--check` ; tests ajoutés à `scripts/test_agent_host_setup.py` (dry-run montre deux appels `livesync-setup --mode daemon --instance …` ; un nom invalide dans la liste ⇒ refus avant toute action ; sans l'option rien ne change). Tests existants verts.
 - [ ] `.github/workflows/validate.yml` : ajouter `python3 scripts/test_livesync_daemon.py`, `python3 scripts/test_vault_git_backup.py`, `python3 scripts/test_livesync_chezmoi.py` à l'étape « Host tool scripts » ; ajouter `[data.livesync]` (`vaults = []`, `deny = false`) à la config chezmoi factice (`:101-125`) pour que la boucle `execute-template` rende les nouveaux modèles.
-- [ ] `dot_local/bin/README.md` : section « Self-hosted LiveSync CLI » (rôle, coffres et ensembles par défaut, modes, profils, marqueur `deny`, disposition disque par coffre, commandes `livesync-setup/--check`, `livesync --instance`, `livesync-settings` via op ou stdin, `update-livesync-cli`, `livesync-uninstall` + `--force` pour réinstaller, `vault-git-backup init/run/--readonly-clone`, politique agents, coexistence avec `ob`) ; liste de copie CT mise à jour.
+- [ ] `dot_local/bin/README.md` : section « Self-hosted LiveSync CLI » (rôle, coffres et ensembles par défaut, modes, profils, marqueur `deny`, disposition disque par coffre, commandes `livesync-setup/--check`, `livesync --instance`, `livesync-settings` via op ou stdin, `update-livesync-cli`, `livesync-uninstall` + `--force` pour réinstaller, `vault-git-backup init/run/--readonly-clone` (commit seul, politique `.obsidian` et copie des `data.json` avant le premier `pull` sur un clone Obsidian), garde `Varonis/`, refus Syncthing, linger, amorçage A/B des hôtes sans chezmoi, politique agents, coexistence avec `ob`) ; liste de copie CT mise à jour (dont `dot_local/share/livesync-cli/vault-gitignore`).
 - [ ] `docs/GENERATED_CONFIG.md` : section « LiveSync settings » (source = élément 1Password `LiveSync-<Nom>` + `settings.base.json`, cible `~/.config/livesync-cli/<coffre>/settings.json` 0600, `.bak`, surcharges par appareil, chemin stdin pour les hôtes sans `op`, rotation).
 - [ ] Recopier la grille de déploiement ci-dessous dans les Agent Notes avec les cases vides pour Jérôme.
 
 ## Deployment grid (manuel, Jérôme, après fusion)
 
-- [ ] Sprint 0 : Q1–Q3 répondues ; éléments `LiveSync-Noxys`, `LiveSync-Jsoyer`, `LiveSync-Varonis`, bases et utilisateurs CouchDB CLI créés ; Syncthing coupé s'il touche un coffre.
-- [ ] Q1 réglée (le coffre `jsoyer` ne contient pas `Varonis/`) **avant** tout miroir de `jsoyer` sur un hôte sans écran ; sinon `jsoyer` en `mirror = false`/retiré des hôtes sans écran (U14).
+- [ ] Sprint 0 (a) : diff `jsoyer/Varonis/` ↔ coffre `varonis` sans note manquante.
+- [ ] Sprint 0 (b)–(c) : `Varonis/` supprimé du coffre `Jsoyer` dans Obsidian (propagé à la base `jsoyer`), retrait de `Varonis/`, `.stfolder`, `.stignore` commité dans `jsoyer/obsidian-vault`.
+- [ ] Sprint 0 (d), facultatif : sauvegarde `git clone --mirror` puis `git filter-repo --path Varonis --invert-paths` + force-push par Jérôme, avant la règle anti force-push ; clones refaits.
+- [ ] Sprint 0 : éléments `LiveSync-Noxys`, `LiveSync-Jsoyer`, `LiveSync-Varonis`, bases et utilisateurs CouchDB CLI créés.
 - [ ] Pi canari `looping` : `chezmoi apply` → `livesync-setup --check --instance noxys` et `--instance jsoyer` verts ; note Mac → `~/vaults/noxys` ≤ 60 s ; fichier Pi → Obsidian ≤ 60 s.
-- [ ] CT 211 : `agent-host-setup --livesync noxys,jsoyer` + réglages par stdin + second `livesync-setup --mode daemon` ; `linger=no` ⇒ `loginctl enable-linger <utilisateur>` manuel en root (spec §20 étape 3) ; même essai ; puis CT 210 (`agent-host-setup --livesync noxys,jsoyer`), CT 207, VM 302 (Q2), `diabolo`.
+- [ ] Canari 2b (**porte** : aucun autre hôte démon avant qu'elle passe) : arrêter le démon de `looping`, modifier une note depuis le Mac, toucher (mtime postérieur d'au moins 60 s à l'édition du Mac, contenu ancien) la même note sur le Pi, redémarrer : la version du Mac l'emporte ou un conflit apparaît ; sinon désactiver le démon et rouvrir D6 (spec §20).
+- [ ] CT 211, puis CT 210 et CT 207 (`openbot`) : amorçage A (chezmoi minimal, spec §20 étape 3) ou, en repli, B (`agent-host-setup --livesync noxys,jsoyer` depuis un clone à SHA noté : ____) ; réglages par stdin ; `livesync-setup --check` vert ; code 1 `linger` ⇒ commande affichée lancée en root ; même essai que le canari.
+- [ ] VM 302 (`fedora-pve`) : `chezmoi data` montre un profil sans écran (sinon `cli`) ; coffres ajoutés ; `chezmoi apply` ; `--check` vert ; puis `diabolo`.
 - [ ] Mac : trois coffres en CLI ; `livesync --instance varonis sync && livesync --instance varonis ls | head` ; aucune unité/LaunchAgent LiveSync.
 - [ ] `livesync-uninstall --instance noxys --yes` puis `--instance jsoyer --yes` sur le canari, puis `chezmoi apply` ⇒ rien réinstallé ; `livesync-setup --force --instance noxys` (puis `--instance jsoyer`) ⇒ réinstallé.
-- [ ] Canari 2b : arrêter le démon de `looping`, modifier une note depuis le Mac, toucher (mtime postérieur d'au moins 60 s à l'édition du Mac, contenu ancien) la même note sur le Pi, redémarrer : la version du Mac l'emporte ou un conflit apparaît ; sinon désactiver le démon et rouvrir D6 (spec §20).
-- [ ] Avant tout `init` de `jsoyer` : sort de `Varonis/` dans `jsoyer/obsidian-vault` réglé (Q1).
-- [ ] `penelope` : `backup = true` sur `noxys` et `jsoyer` dans ses données chezmoi ; par coffre, clé `~/.ssh/vault-backup-<coffre>_ed25519` (0600) ajoutée au seul dépôt du coffre, règle GitHub interdisant force-push/suppression sur `main`, `vault-git-backup init`, `chezmoi apply` (minuterie), un `run`, commit visible sur GitHub, `.obsidian/` intact.
+- [ ] Garde `Varonis/` : `mkdir ~/vaults/jsoyer/Varonis` sur le canari ⇒ redémarrage du démon refusé (code 4, une alerte) ; dossier retiré ⇒ redémarrage OK.
+- [ ] `penelope` (après la porte 2b) : `mirror = true` sur `noxys` et `jsoyer`, `chezmoi apply`, `livesync-setup --check` vert (démon actif) ; puis `backup = true` sur `noxys` et `jsoyer` dans ses données chezmoi ; par coffre, clé `~/.ssh/vault-backup-<coffre>_ed25519` (0600) ajoutée au seul dépôt du coffre, règle GitHub interdisant force-push/suppression sur `main`, `vault-git-backup init` (avertissements du canari lus ; rotation si un secret `.obsidian` est dans l'historique), `chezmoi apply` (minuterie), un `run`, commit visible sur GitHub (politique `.gitignore` incluse), `.obsidian/` intact hors fichiers de la politique ; sur les clones Obsidian, `data.json`/`workspace*.json` copiés avant le `pull` suivant puis remis.
 - [ ] Autres clones : sous Linux `vault-git-backup --readonly-clone <chemin>`; sur macOS (`vault-git-backup` est Linux seulement, §8) : à la main `git -C <chemin> remote set-url --push origin DISABLED` (spec §20 étape 7).
+- [ ] Repli `satanas` (spec §20 étape 9) : non exécuté par défaut ; seulement si `penelope` est hors service depuis plus de 72 h, en suivant la spec.
 - [ ] Hôtes interdits : hôtes chezmoi ⇒ `deny = true` dans leurs données, `chezmoi apply` ⇒ marqueur `~/.config/livesync-cli/deny` ; hôtes exclus sans chezmoi (`gha-runner`, `vps-noxys-ovh`, serveurs du spec §3) ⇒ marqueur posé à la main (commande spec §20 étape 8, documentée dans le README).
 - [ ] `varonis` : présent sur les postes seulement ; `chezmoi data` d'aucun hôte sans écran ne le liste.
 
@@ -228,16 +244,16 @@ autres coffres.
 - [ ] Rendu pour le profil `mac-pro` ou avec `deny = true` : aucun appel à `livesync-setup`.
 - [ ] Aucun nom d'hôte du parc dans les modèles et scripts de ce sprint (test textuel).
 - [ ] `python3 scripts/test_agent_host_setup.py` et `python3 scripts/test_chezmoi_consistency.py` verts.
-- [ ] Les 4 fichiers de tests LiveSync sont lancés par `.github/workflows/validate.yml`.
+- [ ] Les 5 fichiers de tests LiveSync sont lancés par `.github/workflows/validate.yml`.
 - [ ] La boucle `execute-template` de la CI rend tous les modèles sans erreur.
 
 ## Verification
 
 - [ ] `python3 scripts/test_livesync_chezmoi.py`
-- [ ] `python3 scripts/test_agent_host_setup.py && python3 scripts/test_chezmoi_consistency.py && python3 scripts/test_livesync_cli.py && python3 scripts/test_livesync_daemon.py && python3 scripts/test_vault_git_backup.py`
-- [ ] `for t in test_livesync_cli test_livesync_daemon test_vault_git_backup test_livesync_chezmoi; do grep -q "scripts/$t.py" .github/workflows/validate.yml || exit 1; done`
+- [ ] `python3 scripts/test_agent_host_setup.py && python3 scripts/test_chezmoi_consistency.py && python3 scripts/test_livesync_settings.py && python3 scripts/test_livesync_cli.py && python3 scripts/test_livesync_daemon.py && python3 scripts/test_vault_git_backup.py`
+- [ ] `for t in test_livesync_settings test_livesync_cli test_livesync_daemon test_vault_git_backup test_livesync_chezmoi; do grep -q "scripts/$t.py" .github/workflows/validate.yml || exit 1; done`
 - [ ] `chezmoi execute-template --source . < .chezmoiignore.tmpl >/dev/null` (avec la config factice de la CI)
-- [ ] `! grep -nE 'penelope|looping|diabolo|satanas|gha-runner|vps-noxys-ovh|\.chezmoi\.hostname' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl`
+- [ ] `! grep -nE 'penelope|looping|diabolo|satanas|gha-runner|vps-noxys-ovh|fedora-pve|openbot|noxysdevbot|vmi3622893|bbh-network|\.chezmoi\.hostname' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl`
 
 ## Agent Notes
 
