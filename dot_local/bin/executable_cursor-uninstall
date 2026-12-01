@@ -10,6 +10,9 @@
 #   cursor-agent (Grok CLI also uses ~/.local/bin/agent).
 # - Config/auth (~/.config/cursor, ~/.cursor) survive unless --purge.
 # - User linger and the Cursor desktop IDE are left untouched.
+# - It stays removed: chezmoi stops managing the cursor-* user units once
+#   ~/.local/bin/cursor-agent is gone, and install-ai skips cursor until
+#   `install-ai --only cursor`.
 
 set -euo pipefail
 
@@ -76,9 +79,10 @@ if [[ "$OS" == "Linux" ]]; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi
 
+    # The units stay gone: .chezmoiignore only manages cursor-* units while
+    # ~/.local/bin/cursor-agent exists (removed below).
     if [[ "$removed_units" -eq 1 ]]; then
-        echo "⚠️  The unit files are chezmoi-managed: the next \`chezmoi apply\` puts"
-        echo "    them back (disabled). Run \`chezmoi forget\` on them to make this stick."
+        echo "🧹 Unit files removed (chezmoi skips them while cursor-agent is absent)."
     fi
 fi
 
@@ -96,6 +100,10 @@ if [[ -L "$agent_link" ]]; then
 fi
 
 rm -rf "${DATA_DIR}"
+
+# Keep a plain `install-ai` from reinstalling it (`install-ai --only cursor` undoes this).
+opt_out="${XDG_STATE_HOME:-${HOME}/.local/state}/install-ai/opt-out"
+mkdir -p "$opt_out" && touch "${opt_out}/cursor"
 
 if [[ "$PURGE" -eq 1 ]]; then
     rm -rf "${CONFIG_DIR}" "${DOT_CURSOR}"

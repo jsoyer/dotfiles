@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "dot_local/bin/executable_cursor-uninstall"
+INSTALL_AI = ROOT / "dot_local/bin/executable_install-ai"
 IGNORE = ROOT / ".chezmoiignore.tmpl"
 RUN12 = (
     ROOT / ".chezmoiscripts/02-install/run_once_12-disable-macos-agent-stacks.sh.tmpl"
@@ -70,6 +71,7 @@ class CursorUninstallTests(unittest.TestCase):
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
             "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "XDG_STATE_HOME": str(self.home / ".local/state"),
             "PATH": f"{self.stubs}:{os.environ['PATH']}",
             "STUB_LOG": str(self.log),
         }
@@ -129,6 +131,52 @@ class CursorUninstallTests(unittest.TestCase):
     def test_unknown_flag_exits_2(self):
         r = self.run_uninstall("--bogus")
         self.assertEqual(r.returncode, 2)
+
+    def opt_out(self):
+        return self.home / ".local/state/install-ai/opt-out/cursor"
+
+    def run_install_ai(self, *args):
+        # No cursor-agent on PATH: an empty bin dir in front of a minimal PATH.
+        env = {
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "PATH": f"{self.stubs}:/usr/bin:/bin",
+        }
+        return subprocess.run(
+            ["bash", str(INSTALL_AI), "--dry-run", "--no-cursor-desktop", *args],
+            env=env, text=True, capture_output=True,
+        )
+
+    def test_uninstall_leaves_install_ai_opt_out_marker(self):
+        r = self.run_uninstall("-y")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.opt_out().exists())
+        self.assertNotIn("chezmoi forget", r.stdout)
+
+    def test_install_ai_skips_opted_out_cursor(self):
+        (self.bin_dir / "cursor-agent").unlink()
+        self.opt_out().parent.mkdir(parents=True)
+        self.opt_out().touch()
+        r = self.run_install_ai()
+        out = r.stdout + r.stderr
+        self.assertIn("cursor: uninstalled on purpose", out)
+        self.assertNotIn("cursor.com/install", out)
+        self.assertTrue(self.opt_out().exists())
+
+    def test_install_ai_only_cursor_brings_it_back(self):
+        (self.bin_dir / "cursor-agent").unlink()
+        self.opt_out().parent.mkdir(parents=True)
+        self.opt_out().touch()
+        r = self.run_install_ai("--only", "cursor")
+        out = r.stdout + r.stderr
+        self.assertIn("cursor.com/install", out)
+        # --dry-run never touches state; a real run clears the marker.
+        self.assertTrue(self.opt_out().exists())
+
+    def test_ignore_gates_units_on_binary_presence(self):
+        text = IGNORE.read_text()
+        self.assertIn('stat (joinPath .chezmoi.homeDir ".local/bin/cursor-agent")', text)
+        self.assertIn('stat (joinPath .chezmoi.homeDir ".local/bin/moshi-hook")', text)
 
     def test_linux_only_scope_in_ignore_and_run_once_12(self):
         self.assertIn(".local/bin/cursor-uninstall", IGNORE.read_text())
