@@ -86,8 +86,7 @@ else
     done
     if [[ "$removed_units" -eq 1 ]]; then
         systemctl --user daemon-reload 2>/dev/null || true
-        echo "⚠️  The unit files are chezmoi-managed: the next \`chezmoi apply\` puts"
-        echo "    them back. Run \`chezmoi forget\` on them to make this stick."
+        echo "🧹 Unit files removed (chezmoi skips them while moshi-hook is absent)."
     fi
 fi
 
