@@ -6,7 +6,7 @@
 # Paseo (https://paseo.sh) is a daemon that drives coding agents (Claude Code,
 # Codex, OpenCode...) for desktop, mobile and web clients. Install it per user
 # with mise first, e.g. in ~/.config/mise/config.toml:
-#   "npm:@getpaseo/cli" = { version = "0.17.4", npm_args = "--ignore-scripts=false" }
+#   "npm:@getpaseo/cli" = { version = "latest", npm_args = "--ignore-scripts=false" }
 # (node-pty ships prebuilds; the flag keeps its install script when one is needed.)
 #
 # What it sets up (root, systemd):

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 #
-# t3-setup — Install T3 Code (the `t3` CLI) and run it as a headless user service.
+# t3-setup — Configure T3 Code as a headless user service.
 #
 # Thin wrapper: the service itself is upstream's (`t3 service install` creates the
 # systemd USER unit t3code.service). This script only adds what upstream lacks:
-#   - the CLI install when missing (https://t3.codes/install.sh -> ~/.local/bin/t3)
 #   - ~/.t3/service.env (KEY=VALUE, 0600) for --lan / --port / --host
 #   - linger, so the user manager survives logout (the only sudo needed)
 #   - monitoring: t3-health.timer (10 min) + OnFailure=t3-alert@ on t3code.service
@@ -25,7 +24,7 @@
 # `agent-alert --test`; journal only until configured. See t3-health.
 #
 # Usage:
-#   t3-setup                         install CLI + service + monitoring
+#   t3-setup                         configure service + monitoring (install CLI first)
 #   t3-setup --lan                   T3CODE_LAN=true (also listens on Tailscale; never public)
 #   t3-setup --port 3773             T3CODE_PORT
 #   t3-setup --host 100.x.y.z        T3CODE_HOST
@@ -39,7 +38,6 @@
 set -euo pipefail
 
 # --- Configuration ------------------------------------------------------------
-INSTALL_URL="https://t3.codes/install.sh"
 SERVICE="t3code.service"
 ENV_FILE="${T3_SERVICE_ENV:-$HOME/.t3/service.env}"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -122,7 +120,7 @@ do_status() {
   if [[ -n "$p" ]]; then
     printf '  Binary   : %s (%s)\n' "$p" "$("$p" --version 2>/dev/null | head -1 || echo unknown)"
   else
-    printf '  Binary   : %smissing%s (run t3-setup)\n' "$c_r" "$c_0"
+  printf '  Binary   : %smissing%s (run: agentctl install t3)\n' "$c_r" "$c_0"
   fi
   if have_systemd_user; then
     printf '  Service  : %s / %s\n' "$(sstate systemctl --user is-active "$SERVICE")" \
@@ -162,23 +160,10 @@ if [[ "$ACTION" == "uninstall" ]]; then
   exit 0
 fi
 
-# --- Step 1: CLI --------------------------------------------------------------
+# --- Require installed CLI ----------------------------------------------------
 P="$(t3_path)"
-if [[ -n "$P" ]]; then
-  ok "t3 already installed: ${P}"
-else
-  log "Installing the t3 CLI..."
-  command -v curl >/dev/null 2>&1 || die "curl is required."
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '  %s+%s curl -fsSL %s | sh\n' "$c_y" "$c_0" "$INSTALL_URL"
-  else
-    # The upstream installer refuses to overwrite a foreign `t3` binary.
-    curl -fsSL "$INSTALL_URL" | sh || die "The t3 installer failed."
-    hash -r
-    P="$(t3_path)"
-    [[ -n "$P" ]] || die "t3 installed but not found (is ~/.local/bin in PATH?)"
-  fi
-fi
+[[ -n "$P" ]] || die "T3 Code CLI is not installed. Run: agentctl install t3"
+ok "Using installed t3 CLI: ${P}"
 T3="${P:-t3}"
 
 # --- Step 2: service.env (only when options were given) -----------------------

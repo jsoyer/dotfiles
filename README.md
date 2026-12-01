@@ -384,6 +384,10 @@ breww install ripgrep
 
 [mise](https://mise.jdx.dev) is the declarative manager for language toolchains and per-project versions; it replaces pyenv, rbenv, jenv and nvm. Where the global languages come from depends on the machine:
 
+See [docs/MISE.md](docs/MISE.md) for the full inventory of mise-managed tools,
+how to install/update/remove them, project usage, agent-host behavior, and
+Paseo's rolling `latest` channel.
+
 | Machine | Global `node`/`python`/`go`/`rust`/`ruby`/`java` from | mise config |
 |---------|------|------|
 | Work Mac (`mac-pro`) | mise | languages (java: Temurin LTS plus the newest feature release with macOS builds) |

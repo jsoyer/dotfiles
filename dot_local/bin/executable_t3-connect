@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Enable or inspect the upstream T3 Connect link for this T3 Code host.
+set -euo pipefail
+
+command -v t3 >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/t3" ]] \
+  || { echo "t3-connect: install T3 Code first: agentctl install t3" >&2; exit 1; }
+T3="$(command -v t3 2>/dev/null || printf '%s' "$HOME/.local/bin/t3")"
+case "${1:-}" in
+  --status|status) exec "$T3" connect status ;;
+  --unlink|unlink) exec "$T3" connect unlink ;;
+  -h|--help)
+    cat <<'EOF'
+Usage: t3-connect [--status | --unlink]
+
+With no option, run `t3 up --connect` to link this host to T3 Connect. This is
+distinct from `t3-pair`, which creates a direct client pairing link.
+EOF
+    exit 0 ;;
+esac
+exec "$T3" up --connect

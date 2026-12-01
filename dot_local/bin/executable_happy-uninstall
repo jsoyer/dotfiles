@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Remove the Happy Agent service and executable; keep user data unless --purge.
+set -euo pipefail
+
+USER_NAME=""
+PURGE=0
+YES=0
+while (($#)); do
+  case "$1" in
+    --user) USER_NAME="${2:?--user needs a name}"; shift ;;
+    --purge) PURGE=1 ;;
+    -y|--yes) YES=1 ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: happy-uninstall --user <name> [--purge] [-y]
+
+Remove the Happy Agent service and binary. User configuration, provider logins,
+and agent data are kept unless --purge is given.
+EOF
+      exit 0 ;;
+    *) echo "happy-uninstall: unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$USER_NAME" != root ]] || {
+  echo "happy-uninstall: provide a regular service account with --user <name>." >&2; exit 2;
+}
+[[ "$(id -u)" -eq 0 ]] || { echo "happy-uninstall: run with sudo." >&2; exit 1; }
+HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+[[ -n "$HOME_DIR" && -d "$HOME_DIR" ]] || { echo "happy-uninstall: no home directory for $USER_NAME." >&2; exit 1; }
+if (( ! YES )); then
+  printf 'Remove Happy Agent from this machine%s? [y/N] ' "$([[ "$PURGE" -eq 1 ]] && printf ', including user data')"
+  read -r answer
+  [[ "$answer" =~ ^[Yy]$ ]] || { echo "Cancelled."; exit 0; }
+fi
+SETUP="$(dirname "$(readlink -f -- "$0")")/happy-setup"
+[[ -x "$SETUP" ]] || SETUP="$(command -v happy-setup || true)"
+[[ -n "$SETUP" ]] || { echo "happy-uninstall: happy-setup not found (run chezmoi apply)." >&2; exit 1; }
+"$SETUP" --user "$USER_NAME" --uninstall
+rm -f /usr/local/bin/happy-agent /usr/local/bin/happy-agent.prev /usr/local/bin/happy-setup
+if (( PURGE )); then
+  rm -rf -- "$HOME_DIR/.happy" "$HOME_DIR/happy" "$HOME_DIR/.config/happy-agent" \
+    "$HOME_DIR/.local/state/happy-agent" /var/lib/happy-health
+fi
+echo "Happy Agent removed.$([[ "$PURGE" -eq 1 ]] || printf ' User data kept; pass --purge to erase it.')"

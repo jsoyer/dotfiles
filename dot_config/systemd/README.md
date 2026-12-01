@@ -300,9 +300,10 @@ CPUQuota=50%
 These units are deployed by chezmoi but **never enabled automatically**. The
 `run_onchange_reload-agent-units.sh.tmpl` script only runs `daemon-reload` when a
 unit file changes — it never calls `enable` or `start`. Activation is always an
-explicit command (`moshi-install`, `cursor-install`, `orca-setup`).
+explicit command (`agentctl configure <tool>`). `agentctl install <tool>` only
+installs the executable and does not enable its service.
 herdr's binary is Homebrew on macOS and the official installer on Linux;
-only the Linux update timer is enabled by `herdr-setup`.
+`agentctl configure herdr` enables its Linux update timer.
 
 | Unit | Purpose | Enabled by |
 |------|---------|------------|
