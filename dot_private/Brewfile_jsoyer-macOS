@@ -12,3 +12,4 @@ cask "claude-code"
 cask "fluidvoice"
 cask "microsoft-copilot", pin: true
 cask "paseo"
+cask "t3-code"
