@@ -6,8 +6,10 @@
 # deploy/install.sh, but WITHOUT creating a sync service (vaults, CouchDB URI and
 # passphrase are configured per vault by the user).
 #
-#   ~/.local/lib/livesync-cli   bundle + production dependencies (.version stamp)
-#   ~/.local/bin/livesync-cli   wrapper (node from PATH, mise shims first)
+#   ~/.local/lib/livesync-cli-<tag>  bundle + production dependencies (.version stamp)
+#   ~/.local/lib/livesync-cli        symlink to the active bundle, switched atomically
+#                                    (rename) only after the new one answers --help
+#   ~/.local/bin/livesync-cli        wrapper (node from PATH, mise shims first)
 #
 # Rebuilds only when the upstream tag changed; the new bundle must answer --help
 # before it replaces the old one (kept on failure). Needs git, node >= 22.22, npm.
@@ -26,6 +28,8 @@
 # Usage: livesync-update [--check] [--force] [--tag <X.Y.Z-cli>]
 #   --check   print installed and latest versions, change nothing
 #   --force   rebuild even when up to date
+#   --activate-pushed <tag>   (receiver, called by the builder over SSH) smoke
+#             test and activate the bundle pushed to livesync-cli-<tag>.push
 #
 set -uo pipefail
 REPO=https://github.com/vrtmrz/obsidian-livesync.git
@@ -36,12 +40,13 @@ export PATH="${HOME}/.local/share/mise/shims:${HOME}/.npm-global/bin:${PATH}"
 log() { printf '[livesync-update] %s\n' "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
 
-CHECK=0 FORCE=0 TAG=""
+CHECK=0 FORCE=0 TAG="" PUSHED=""
 while (($#)); do
   case "$1" in
     --check) CHECK=1 ;;
     --force) FORCE=1 ;;
     --tag) TAG="${2:?--tag needs a value}"; shift ;;
+    --activate-pushed) PUSHED="${2:?--activate-pushed needs a tag}"; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac; shift
@@ -53,25 +58,53 @@ if [[ "$arch" != x86_64 && "$arch" != aarch64 ]] || (( ${mem_kb:-0} < 1900000 ))
   log "skipped: ${arch}, $(( ${mem_kb:-0} / 1024 )) MiB RAM (needs x86_64/aarch64 and >= 2 GiB)"; exit 0
 fi
 
-push_to() {  # rsync the installed bundle + wrapper to peers (receivers)
-  local h rc=0
+WRAPPER='#!/usr/bin/env bash
+# Self-hosted LiveSync CLI wrapper (installed by livesync-update)
+PATH="${HOME}/.local/share/mise/shims:${PATH}"
+exec node "${HOME}/.local/lib/livesync-cli/dist/index.cjs" "$@"'
+
+# activate <tag>: install the wrapper, then point ~/.local/lib/livesync-cli at
+# livesync-cli-<tag> with a rename (atomic: the wrapper always sees a complete
+# bundle); a pre-symlink install is migrated; other versions are dropped.
+activate() {
+  local t="$1" d L o x; d="$(dirname "$LIB")"; L="$LIB"
+  mkdir -p "$(dirname "$BIN")" && printf '%s\n' "$WRAPPER" >"$BIN.new" && chmod 0755 "$BIN.new" && mv "$BIN.new" "$BIN" || return 1
+  if [[ -d "$L" && ! -L "$L" ]]; then
+    o="$(cat "$L/.version" 2>/dev/null || echo old)"; [[ "$o" == "$t" || -e "$L-$o" ]] && o="$o.$$"
+    mv "$L" "$L-$o" || return 1
+  fi
+  ln -sfn "livesync-cli-$t" "$L.lnk" && mv -T "$L.lnk" "$L" || return 1
+  for x in "$d"/livesync-cli-*; do [[ "$x" == "$L-$t" ]] || rm -rf -- "$x"; done
+}
+
+# Receiver side of a push: the bundle was copied to livesync-cli-<tag>.push.
+activate_pushed() {
+  local t="$1" p="$LIB-$1.push"
+  [[ "$t" =~ ^[0-9][0-9A-Za-z.-]*-cli$ ]] || die "bad tag: $t"
+  [[ -f "$p/dist/index.cjs" ]] || die "nothing pushed at $p"
+  node "$p/dist/index.cjs" --help >/dev/null 2>&1 || { rm -rf -- "$p"; die "pushed bundle does not start (active one kept)"; }
+  rm -rf -- "$LIB-$t"; mv "$p" "$LIB-$t" && activate "$t" || die "activation failed"
+  log "activated pushed $t"
+}
+
+push_to() {  # copy the active bundle to peers (receivers), low priority
+  local h rc=0 tag theirs ssh_o=(-o BatchMode=yes -o ConnectTimeout=15)
+  tag="$(cat "$LIB/.version")"
   for h in ${LIVESYNC_PUSH_TO:-}; do
-    log "push $(cat "$LIB/.version") -> $h"
-    if ssh -o BatchMode=yes -o ConnectTimeout=15 "$h" 'mkdir -p "$HOME/.local/lib" "$HOME/.local/bin"' \
+    theirs="$(ssh "${ssh_o[@]}" "$h" 'test -x "$HOME/.local/bin/livesync-cli" && cat "$HOME/.local/lib/livesync-cli/.version"' 2>/dev/null)"
+    if [[ "$theirs" == "$tag" ]]; then log "$h already has $tag: no transfer"; continue; fi
+    log "push $tag -> $h (has ${theirs:-none})"
+    if ssh "${ssh_o[@]}" "$h" 'mkdir -p "$HOME/.local/lib"' \
        && rsync -a --delete --bwlimit=4000 --rsync-path='ionice -c3 nice -n19 rsync' \
-         -e 'ssh -o BatchMode=yes -o ConnectTimeout=15' \
-         "$LIB/" "$h:.local/lib/livesync-cli.push/" \
-       && ssh -o BatchMode=yes -o ConnectTimeout=15 "$h" 'set -e
-         PATH="$HOME/.local/share/mise/shims:$PATH"; L="$HOME/.local/lib/livesync-cli"
-         node "$L.push/dist/index.cjs" --help >/dev/null 2>&1
-         rm -rf "$L.old"; if [ -e "$L" ]; then mv "$L" "$L.old"; fi; mv "$L.push" "$L"; rm -rf "$L.old"' \
-       && rsync -a -e 'ssh -o BatchMode=yes' "$BIN" "$h:.local/bin/livesync-cli"; then
+            -e "ssh ${ssh_o[*]}" "$LIB/" "$h:.local/lib/livesync-cli-${tag}.push/" \
+       && ssh "${ssh_o[@]}" "$h" "\$(command -v livesync-update || echo /usr/local/bin/livesync-update) --activate-pushed '${tag}'"; then
       log "push to $h ok"
-    else log "push to $h FAILED (its bundle is unchanged)"; rc=1; fi
+    else log "push to $h FAILED (its active bundle is unchanged)"; rc=1; fi
   done
   return "$rc"
 }
 
+[[ -n "$PUSHED" ]] && { activate_pushed "$PUSHED"; exit 0; }
 cur="$(cat "$LIB/.version" 2>/dev/null || true)"
 if [[ -z "$TAG" ]]; then
   # Stable CLI tags only: 1.0.53-cli, 1.0.36-patch1-cli; never rc/beta.
@@ -105,15 +138,7 @@ cp -R "$CACHE/src/src/apps/cli/dist" "$STAGE/dist"
 node "$STAGE/dist/index.cjs" --help >/dev/null 2>&1 || die "new build does not start (old one kept)"
 echo "$TAG" >"$STAGE/.version"
 
-old=""; [[ -e "$LIB" ]] && { old="$LIB.old.$$"; mv "$LIB" "$old"; }
-mv "$STAGE" "$LIB" || { [[ -n "$old" ]] && mv "$old" "$LIB"; die "install failed"; }
-STAGE=""; [[ -n "$old" ]] && rm -rf "$old"
-cat >"$BIN" <<'W'
-#!/usr/bin/env bash
-# Self-hosted LiveSync CLI wrapper (installed by livesync-update)
-PATH="${HOME}/.local/share/mise/shims:${PATH}"
-exec node "${HOME}/.local/lib/livesync-cli/dist/index.cjs" "$@"
-W
-chmod 0755 "$BIN"
+rm -rf -- "${LIB}-${TAG}"; mv "$STAGE" "${LIB}-${TAG}" || die "install failed"; STAGE=""
+activate "$TAG" || die "activation failed (previous bundle still active)"
 log "installed $TAG -> $BIN"
 push_to

@@ -149,8 +149,11 @@ install_timer() {
     fi
     [[ -x "/usr/local/bin/${hook}" ]] && post+="ExecStopPost=-/usr/local/bin/${hook}"$'\n'
   done
-  # The unit now carries the hooks: drop the hand-made drop-in (2026-11-27).
-  rm -f "/etc/systemd/system/${SERVICE_NAME}.service.d/obsidian.conf"
+  # The unit now carries the obsidian hook: drop the hand-made drop-in
+  # (2026-11-27), but only when its replacement is really written.
+  if [[ "$post" == *"/usr/local/bin/obsidian-update"* ]]; then
+    rm -f "/etc/systemd/system/${SERVICE_NAME}.service.d/obsidian.conf"
+  fi
   cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
 Description=Update the agent CLIs (mise + vendor updaters), smoke test, rollback
@@ -166,6 +169,9 @@ Environment="AGENTS_UPDATE_RESTART_ON=${restart_on[*]}"
 ExecStart=/usr/local/bin/agents-update
 ${post}
 TimeoutStartSec=45min
+# ExecStopPost hooks run under the STOP timeout (90 s by default): a LiveSync
+# build on a Pi (~3 min) plus a push would be killed.
+TimeoutStopSec=30min
 Nice=10
 PrivateTmp=yes
 EOF

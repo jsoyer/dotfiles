@@ -923,7 +923,9 @@ its LiveSync plug-in) get `livesync-cli`, the official command-line client of
 (sync a vault with CouchDB without Obsidian). It is not on npm:
 `livesync-update` builds the latest stable `X.Y.Z-cli` tag the way upstream
 `deploy/install.sh` does — bundle and production dependencies in
-`~/.local/lib/livesync-cli`, wrapper `~/.local/bin/livesync-cli` — but creates
+`~/.local/lib/livesync-cli-<tag>`, made active by atomically switching the
+`~/.local/lib/livesync-cli` symlink once the new bundle answers `--help`,
+wrapper `~/.local/bin/livesync-cli` — but creates
 **no sync service**: vault paths, CouchDB URI and E2EE passphrase are set per
 vault by hand (`livesync-cli <db> init-settings`, `remote-add`, `mirror`).
 
@@ -938,7 +940,10 @@ runs it after every update, next to obsidian-update. Nothing happens under
 JS + leveldown N-API prebuilds), so a host too fragile to build (looping:
 heavy npm I/O triggers its watchdog) gets it from a peer instead:
 `LIVESYNC_BUILD=0` on the receiver, `LIVESYNC_PUSH_TO="looping"` on the builder
-(rsync `--bwlimit`, `ionice -c3` on the far side, smoke test before the swap).
+(rsync `--bwlimit`, `ionice -c3` on the far side, skipped when the receiver
+already has the tag; the receiver smoke-tests and activates it itself with
+`livesync-update --activate-pushed <tag>`). The hooks run as `ExecStopPost`,
+under the unit's `TimeoutStopSec` (30 min), not the 90 s default.
 
 #### Monitoring: orca-health
 
