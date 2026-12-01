@@ -139,17 +139,18 @@ install_timer() {
   for d in "${home}/.npm-global/bin" /home/linuxbrew/.linuxbrew/bin; do
     [[ -d "$d" ]] && agent_path+=":${d}"
   done
-  # obsidian-update (Obsidian CLI + skills) runs after every update when it is
-  # shipped next to this script. ExecStopPost: also after a failed run.
-  local src_dir; src_dir="$(dirname "$(readlink -f -- "$0")")"
-  if [[ -f "${src_dir}/obsidian-update" && ! "${src_dir}/obsidian-update" -ef /usr/local/bin/obsidian-update ]]; then
-    install -m 0755 "${src_dir}/obsidian-update" /usr/local/bin/obsidian-update
-  fi
-  if [[ -x /usr/local/bin/obsidian-update ]]; then
-    post="ExecStopPost=-/usr/local/bin/obsidian-update"
-    # The unit now carries the hook: drop the hand-made drop-in (2026-11-27).
-    rm -f "/etc/systemd/system/${SERVICE_NAME}.service.d/obsidian.conf"
-  fi
+  # obsidian-update (Obsidian CLI + skills) and livesync-update (Self-hosted
+  # LiveSync CLI) run after every update when they are shipped next to this
+  # script. ExecStopPost: also after a failed run.
+  local src_dir hook; src_dir="$(dirname "$(readlink -f -- "$0")")"
+  for hook in obsidian-update livesync-update; do
+    if [[ -f "${src_dir}/${hook}" && ! "${src_dir}/${hook}" -ef "/usr/local/bin/${hook}" ]]; then
+      install -m 0755 "${src_dir}/${hook}" "/usr/local/bin/${hook}"
+    fi
+    [[ -x "/usr/local/bin/${hook}" ]] && post+="ExecStopPost=-/usr/local/bin/${hook}"$'\n'
+  done
+  # The unit now carries the hooks: drop the hand-made drop-in (2026-11-27).
+  rm -f "/etc/systemd/system/${SERVICE_NAME}.service.d/obsidian.conf"
   cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
 Description=Update the agent CLIs (mise + vendor updaters), smoke test, rollback

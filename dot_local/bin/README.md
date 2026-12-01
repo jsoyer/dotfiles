@@ -891,7 +891,7 @@ agents-update --dry-run                                   # what mise would upgr
 journalctl -u agents-update -e
 ```
 
-`--install-timer` also wires **obsidian-update** (next section) as
+`--install-timer` also wires **obsidian-update** and **livesync-update** (next sections) as
 `ExecStopPost` when it sits next to `agents-update`, and puts `~/.npm-global/bin`
 and Linuxbrew on the unit PATH when they exist (agents installed with `npm -g`
 or brew, as on the Raspberry Pis).
@@ -914,6 +914,31 @@ version with `npm install -g obsidian-headless@<latest>` — never `npm update
 (ERESOLVE). The channel is detected from where `ob` lives (`OB_CHANNEL=mise|npm|none`
 overrides it; `OB_MISE_BUMP=1` lets it bump a mise pin on a host without
 agents-update).
+
+#### Self-hosted LiveSync CLI: livesync-update
+
+The agent hosts and the headless Pis (the desktops have the Obsidian app and
+its LiveSync plug-in) get `livesync-cli`, the official command-line client of
+[Self-hosted LiveSync](https://github.com/vrtmrz/obsidian-livesync/tree/main/src/apps/cli)
+(sync a vault with CouchDB without Obsidian). It is not on npm:
+`livesync-update` builds the latest stable `X.Y.Z-cli` tag the way upstream
+`deploy/install.sh` does — bundle and production dependencies in
+`~/.local/lib/livesync-cli`, wrapper `~/.local/bin/livesync-cli` — but creates
+**no sync service**: vault paths, CouchDB URI and E2EE passphrase are set per
+vault by hand (`livesync-cli <db> init-settings`, `remote-add`, `mirror`).
+
+```bash
+livesync-update --check     # installed vs latest tag
+livesync-update             # build when the tag changed (old bundle kept on failure)
+```
+
+`agent-host-setup` installs it (step 9) and `agents-update --install-timer`
+runs it after every update, next to obsidian-update. Nothing happens under
+2 GiB of RAM or outside x86_64/aarch64 (Pi Zero). The bundle is portable (pure
+JS + leveldown N-API prebuilds), so a host too fragile to build (looping:
+heavy npm I/O triggers its watchdog) gets it from a peer instead:
+`LIVESYNC_BUILD=0` on the receiver, `LIVESYNC_PUSH_TO="looping"` on the builder
+(rsync `--bwlimit`, `ionice -c3` on the far side, smoke test before the swap).
 
 #### Monitoring: orca-health
 

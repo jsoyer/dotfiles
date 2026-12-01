@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+#
+# livesync-update — Install or update the Self-hosted LiveSync CLI (`livesync-cli`,
+# vrtmrz/obsidian-livesync, src/apps/cli) for the current user. Not on npm: built
+# from the latest stable `X.Y.Z-cli` tag, the same way as the upstream
+# deploy/install.sh, but WITHOUT creating a sync service (vaults, CouchDB URI and
+# passphrase are configured per vault by the user).
+#
+#   ~/.local/lib/livesync-cli   bundle + production dependencies (.version stamp)
+#   ~/.local/bin/livesync-cli   wrapper (node from PATH, mise shims first)
+#
+# Rebuilds only when the upstream tag changed; the new bundle must answer --help
+# before it replaces the old one (kept on failure). Needs git, node >= 22.22, npm.
+# The bundle is portable (pure JS + leveldown N-API prebuilds for x64/arm64), so a
+# fragile host can receive it from a peer instead of building it.
+#
+# Hardware guard: nothing is done under 2 GiB of RAM or outside x86_64/aarch64
+# (Pi Zero & co.): the build needs ~1 GiB and LiveSync is for real hosts.
+#
+# Environment (agents-update.service drop-in or shell):
+#   LIVESYNC_BUILD=0         receiver: never build here (a peer pushes the bundle)
+#   LIVESYNC_PUSH_TO="h1 h2" after an install/up-to-date run, rsync the bundle to
+#                            these SSH hosts (same user/HOME layout), low priority
+#                            (--bwlimit, ionice/nice remote), then smoke test there
+#
+# Usage: livesync-update [--check] [--force] [--tag <X.Y.Z-cli>]
+#   --check   print installed and latest versions, change nothing
+#   --force   rebuild even when up to date
+#
+set -uo pipefail
+REPO=https://github.com/vrtmrz/obsidian-livesync.git
+LIB="${HOME}/.local/lib/livesync-cli"
+BIN="${HOME}/.local/bin/livesync-cli"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/livesync-cli"
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.npm-global/bin:${PATH}"
+log() { printf '[livesync-update] %s\n' "$*"; }
+die() { log "ERROR: $*" >&2; exit 1; }
+
+CHECK=0 FORCE=0 TAG=""
+while (($#)); do
+  case "$1" in
+    --check) CHECK=1 ;;
+    --force) FORCE=1 ;;
+    --tag) TAG="${2:?--tag needs a value}"; shift ;;
+    -h|--help) sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac; shift
+done
+
+arch="$(uname -m)"
+mem_kb="$(awk '/^MemTotal:/{print $2}' "${LIVESYNC_MEMINFO:-/proc/meminfo}" 2>/dev/null)"
+if [[ "$arch" != x86_64 && "$arch" != aarch64 ]] || (( ${mem_kb:-0} < 1900000 )); then
+  log "skipped: ${arch}, $(( ${mem_kb:-0} / 1024 )) MiB RAM (needs x86_64/aarch64 and >= 2 GiB)"; exit 0
+fi
+
+push_to() {  # rsync the installed bundle + wrapper to peers (receivers)
+  local h rc=0
+  for h in ${LIVESYNC_PUSH_TO:-}; do
+    log "push $(cat "$LIB/.version") -> $h"
+    if ssh -o BatchMode=yes -o ConnectTimeout=15 "$h" 'mkdir -p "$HOME/.local/lib" "$HOME/.local/bin"' \
+       && rsync -a --delete --bwlimit=4000 --rsync-path='ionice -c3 nice -n19 rsync' \
+         -e 'ssh -o BatchMode=yes -o ConnectTimeout=15' \
+         "$LIB/" "$h:.local/lib/livesync-cli.push/" \
+       && ssh -o BatchMode=yes -o ConnectTimeout=15 "$h" 'set -e
+         PATH="$HOME/.local/share/mise/shims:$PATH"; L="$HOME/.local/lib/livesync-cli"
+         node "$L.push/dist/index.cjs" --help >/dev/null 2>&1
+         rm -rf "$L.old"; if [ -e "$L" ]; then mv "$L" "$L.old"; fi; mv "$L.push" "$L"; rm -rf "$L.old"' \
+       && rsync -a -e 'ssh -o BatchMode=yes' "$BIN" "$h:.local/bin/livesync-cli"; then
+      log "push to $h ok"
+    else log "push to $h FAILED (its bundle is unchanged)"; rc=1; fi
+  done
+  return "$rc"
+}
+
+cur="$(cat "$LIB/.version" 2>/dev/null || true)"
+if [[ -z "$TAG" ]]; then
+  # Stable CLI tags only: 1.0.53-cli, 1.0.36-patch1-cli; never rc/beta.
+  TAG="$(git ls-remote --tags --refs "$REPO" 2>/dev/null | sed -n 's|.*refs/tags/||p' \
+        | grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-patch[0-9]+)?-cli$' | sort -V | tail -n1)"
+  [[ -n "$TAG" ]] || die "cannot read the upstream tags"
+fi
+log "installed: ${cur:-none}, latest: $TAG"
+((CHECK)) && exit 0
+if [[ "${LIVESYNC_BUILD:-1}" == 0 ]]; then
+  log "receiver host (LIVESYNC_BUILD=0): no build here, a peer pushes the bundle"; exit 0
+fi
+if [[ "$cur" == "$TAG" && $FORCE -eq 0 && -x "$BIN" ]]; then log "up to date"; push_to; exit; fi
+
+command -v git >/dev/null || die "git missing"
+command -v npm >/dev/null || die "npm missing"
+nv="$(node -p 'process.versions.node' 2>/dev/null)" || die "node missing"
+[[ "$(printf '%s\n%s\n' 22.22.0 "$nv" | sort -V | head -n1)" == 22.22.0 ]] || die "node $nv < 22.22"
+
+rm -rf "$CACHE"; mkdir -p "$CACHE" "$(dirname "$LIB")" "$(dirname "$BIN")"
+trap 'rm -rf "$CACHE" "${STAGE:-}"' EXIT
+log "building $TAG (node $nv)…"
+git -c advice.detachedHead=false clone -q --depth 1 --branch "$TAG" "$REPO" "$CACHE/src" || die "clone failed"
+( cd "$CACHE/src" && npm ci --no-audit --no-fund --loglevel=error ) || die "npm ci failed"
+( cd "$CACHE/src/src/apps/cli" && npm run --silent build ) >"$CACHE/build.log" 2>&1 || { tail -20 "$CACHE/build.log"; die "build failed"; }
+
+STAGE="$(mktemp -d "$(dirname "$LIB")/.livesync-cli.new.XXXXXX")"
+cp "$CACHE/src/src/apps/cli/package.json" "$STAGE/"
+npm install --omit=dev --no-audit --no-fund --loglevel=error --prefix "$STAGE" >/dev/null || die "runtime dependencies failed"
+cp -R "$CACHE/src/src/apps/cli/dist" "$STAGE/dist"
+node "$STAGE/dist/index.cjs" --help >/dev/null 2>&1 || die "new build does not start (old one kept)"
+echo "$TAG" >"$STAGE/.version"
+
+old=""; [[ -e "$LIB" ]] && { old="$LIB.old.$$"; mv "$LIB" "$old"; }
+mv "$STAGE" "$LIB" || { [[ -n "$old" ]] && mv "$old" "$LIB"; die "install failed"; }
+STAGE=""; [[ -n "$old" ]] && rm -rf "$old"
+cat >"$BIN" <<'W'
+#!/usr/bin/env bash
+# Self-hosted LiveSync CLI wrapper (installed by livesync-update)
+PATH="${HOME}/.local/share/mise/shims:${PATH}"
+exec node "${HOME}/.local/lib/livesync-cli/dist/index.cjs" "$@"
+W
+chmod 0755 "$BIN"
+log "installed $TAG -> $BIN"
+push_to

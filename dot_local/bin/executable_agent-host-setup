@@ -25,6 +25,9 @@
 #   8. Obsidian skills `npx skills add obsidianmd/obsidian-skills -g -y` when
 #                      missing (`ob` itself comes from the mise template);
 #                      kept up to date by obsidian-update after agents-update
+#   9. LiveSync CLI    `livesync-update` when `livesync-cli` is missing (built
+#                      from vrtmrz/obsidian-livesync, no sync service; skipped
+#                      under 2 GiB RAM); kept up to date after agents-update
 #
 # Usage (as the agents' user, never root):
 #   agent-host-setup [--paseo] [--vendor] [--no-rtk] [--dry-run]
@@ -294,6 +297,17 @@ elif have npx; then
     log "Obsidian skills (obsidianmd/obsidian-skills)..."
     (cd "$HOME" && npx --yes skills add obsidianmd/obsidian-skills -g -y </dev/null >/dev/null 2>&1) \
       && ok "Obsidian skills installed." || warn "npx skills add obsidianmd/obsidian-skills failed."
+  fi
+fi
+
+# --- 9. Self-hosted LiveSync CLI -------------------------------------------------
+if [[ -x "$HOME/.local/bin/livesync-cli" ]]; then
+  ok "LiveSync CLI present ($(cat "$HOME/.local/lib/livesync-cli/.version" 2>/dev/null || echo '?'))."
+elif [[ -x "$HOME/.local/bin/livesync-update" ]]; then
+  if (( DRY_RUN )); then printf '  %s+%s livesync-update (Self-hosted LiveSync CLI)\n' "$c_y" "$c_0"
+  else
+    log "Self-hosted LiveSync CLI (build from vrtmrz/obsidian-livesync)..."
+    "$HOME/.local/bin/livesync-update" </dev/null | tail -n 2 || warn "livesync-update failed."
   fi
 fi
 
