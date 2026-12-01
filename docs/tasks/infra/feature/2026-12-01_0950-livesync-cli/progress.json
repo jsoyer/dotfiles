@@ -1,0 +1,64 @@
+{
+  "prd": "docs/tasks/infra/feature/2026-12-01_0950-livesync-cli/spec.md",
+  "created": "2026-12-01T09:50:00+01:00",
+  "sprint_0": {
+    "title": "Préparation manuelle (Jérôme) : Q1–Q3, éléments 1Password LiveSync-Noxys/-Jsoyer/-Varonis, bases et utilisateurs CouchDB CLI par coffre, clés de déploiement + règle anti force-push, Syncthing coupé si actif",
+    "status": "not_started",
+    "owner": "user"
+  },
+  "sprints": [
+    {
+      "id": 1,
+      "file": "sprints/01-fondations-installateur.md",
+      "title": "Fondations : épinglage, installateur, enveloppe, réglages, désinstallation",
+      "status": "not_started",
+      "depends_on": [],
+      "batch": 1,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 2,
+      "file": "sprints/02-demon-linux-mises-a-jour.md",
+      "title": "Mode démon Linux, mises à jour, agentsvc",
+      "status": "not_started",
+      "depends_on": [
+        1
+      ],
+      "batch": 2,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 3,
+      "file": "sprints/03-sauvegarde-github.md",
+      "title": "Sauvegarde GitHub par coffre depuis un hôte unique (vault-git-backup)",
+      "status": "not_started",
+      "depends_on": [
+        1
+      ],
+      "batch": 2,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 4,
+      "file": "sprints/04-integration-chezmoi-ct-docs.md",
+      "title": "Intégration chezmoi, CT d'agents, CI et documentation",
+      "status": "not_started",
+      "depends_on": [
+        1,
+        2,
+        3
+      ],
+      "batch": 3,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false,
+      "gate": "grille de déploiement manuelle (spec.md §20, sprint 4 Deployment grid)"
+    }
+  ]
+}
