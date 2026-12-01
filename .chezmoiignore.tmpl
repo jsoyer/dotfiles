@@ -317,6 +317,19 @@ Library/LaunchAgents/com.jsoyer.fleet-pull.plist
 .agents
 .skills
 
+{{/* Uninstalled agent stacks stay gone: their user units are only managed
+     while the binary exists. cursor-uninstall / moshi-uninstall remove the
+     binary, so the next `chezmoi apply` no longer puts the units back.
+     stat (not lookPath): chezmoi-autoupdate runs with a minimal PATH. */}}
+{{ if eq .chezmoi.os "linux" }}
+{{ if not (stat (joinPath .chezmoi.homeDir ".local/bin/cursor-agent")) }}
+.config/systemd/user/cursor-*
+{{ end }}
+{{ if not (stat (joinPath .chezmoi.homeDir ".local/bin/moshi-hook")) }}
+.config/systemd/user/moshi-*
+{{ end }}
+{{ end }}
+
 {{/* Base installs do not activate application/agent stacks on next login. */}}
 {{ if eq (index . "package_profile" | default "legacy") "base" }}
 Library/LaunchAgents/com.jsoyer.moshi-hook.plist

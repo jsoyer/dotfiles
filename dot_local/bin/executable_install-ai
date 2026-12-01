@@ -20,6 +20,11 @@
 #   install-ai --cursor-desktop | --no-cursor-desktop
 #                            answer the Cursor desktop question up front
 #
+# Opt-out: a CLI removed with its *-uninstall script (cursor-uninstall) leaves
+# ~/.local/state/install-ai/opt-out/<cli>; a plain `install-ai` then skips it
+# so it does not come back. `install-ai --only <cli>` reinstalls it and clears
+# the marker.
+#
 # Cursor desktop (Linux + apt): after the cursor step, asks whether to install
 # the headless desktop Cursor agents drive over VNC (Xfce + TigerVNC + X11
 # tools). Only asked on a TTY when something is missing; skipped otherwise.
@@ -250,7 +255,21 @@ do_status() {
 
 [[ "$ACTION" == "status" ]] && { do_status; exit 0; }
 
-want() { [[ -z "$ONLY" || "$ONLY" == "$1" ]]; }
+OPT_OUT_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/install-ai/opt-out"
+want() {
+  if [[ -n "$ONLY" ]]; then
+    [[ "$ONLY" == "$1" ]] || return 1
+    [[ "$DRY_RUN" -eq 1 ]] || rm -f "${OPT_OUT_DIR}/$1"
+    return 0
+  fi
+  if [[ -e "${OPT_OUT_DIR}/$1" ]]; then
+    [[ " ${OPTED_OUT_LOGGED:-} " == *" $1 "* ]] \
+      || log "$1: uninstalled on purpose — skipping (install-ai --only $1 to bring it back)"
+    OPTED_OUT_LOGGED="${OPTED_OUT_LOGGED:-} $1"
+    return 1
+  fi
+  return 0
+}
 
 missing=0; installed=0
 
