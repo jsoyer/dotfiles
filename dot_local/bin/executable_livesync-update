@@ -23,7 +23,9 @@
 #   LIVESYNC_BUILD=0         receiver: never build here (a peer pushes the bundle)
 #   LIVESYNC_PUSH_TO="h1 h2" after an install/up-to-date run, rsync the bundle to
 #                            these SSH hosts (same user/HOME layout), low priority
-#                            (--bwlimit, ionice/nice remote), then smoke test there
+#                            (--bwlimit, ionice/nice remote; --copy-dest: only the
+#                            files that differ from the receiver's active bundle
+#                            cross the line), then smoke test there
 #
 # Usage: livesync-update [--check] [--force] [--tag <X.Y.Z-cli>]
 #   --check   print installed and latest versions, change nothing
@@ -96,6 +98,7 @@ push_to() {  # copy the active bundle to peers (receivers), low priority
     log "push $tag -> $h (has ${theirs:-none})"
     if ssh "${ssh_o[@]}" "$h" 'mkdir -p "$HOME/.local/lib"' \
        && rsync -a --delete --bwlimit=4000 --rsync-path='ionice -c3 nice -n19 rsync' \
+            --copy-dest=../livesync-cli/ \
             -e "ssh ${ssh_o[*]}" "$LIB/" "$h:.local/lib/livesync-cli-${tag}.push/" \
        && ssh "${ssh_o[@]}" "$h" "\$(command -v livesync-update || echo /usr/local/bin/livesync-update) --activate-pushed '${tag}'"; then
       log "push to $h ok"

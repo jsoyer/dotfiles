@@ -67,6 +67,7 @@ class LivesyncUpdate(unittest.TestCase):
     def test_push_is_low_priority_and_activated_by_the_receiver(self):
         self.assertIn("--bwlimit=4000", TEXT)
         self.assertIn("ionice -c3 nice -n19 rsync", TEXT)
+        self.assertIn("--copy-dest=../livesync-cli/", TEXT)  # slow lines: delta only
         self.assertIn("--activate-pushed '${tag}'", TEXT)
 
 
