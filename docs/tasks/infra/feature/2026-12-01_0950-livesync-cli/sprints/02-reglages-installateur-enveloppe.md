@@ -1,0 +1,202 @@
+# Sprint 2: Réglages, installateur d'instances, enveloppe et désinstallation (mode cli)
+
+## Meta
+
+- **PRD:** `../spec.md`
+- **Sprint:** 2 of 5
+- **Depends on:** Sprint 1 (sprint 0 manuel requis seulement pour les essais réels)
+- **Batch:** 2 (sequential)
+- **Model:** sonnet
+- **Estimated effort:** L
+
+## Objective
+
+Rendre le CLI utilisable **par coffre** en mode `cli` (sans démon), sur Linux et
+macOS : modèle de réglages non secret commun (`settings.base.json`, défauts amont,
+U18), générateur `livesync-settings` (réglages 0600 depuis l'élément 1Password
+`LiveSync-<Nom>` ou stdin, jamais un secret exposé), installateur d'instances
+`livesync-setup` (qui **délègue toute la charge utile à `livesync-update`**,
+sprint 1, et ne construit jamais), enveloppe `livesync` qui bloque les commandes
+destructrices et sérialise l'accès LevelDB, et désinstallation définitive. Le mode
+démon arrive au sprint 3.
+
+## File Boundaries
+
+### Creates (new files)
+
+- `dot_local/share/livesync-cli/settings.base.json` — modèle de réglages non secret commun aux coffres
+- `dot_local/bin/executable_livesync-settings` — génération/validation des réglages (Python 3.9 stdlib)
+- `scripts/test_livesync_settings.py` — tests unitaires (bac à sable, faux `op`)
+- `dot_local/bin/executable_livesync-setup` — installateur d'instances idempotent (bash 3.2)
+- `dot_local/bin/executable_livesync` — enveloppe instance-aware (bash 3.2)
+- `dot_local/bin/executable_livesync-uninstall` — désinstallation + marqueur d'opt-out
+- `scripts/test_livesync_cli.py` — tests unitaires (bac à sable, faux outils)
+
+### Modifies (can touch)
+
+- `.github/workflows/validate.yml` — ajouter `python3 scripts/test_livesync_settings.py` et `python3 scripts/test_livesync_cli.py` à l'étape des tests de scripts (près de `test_livesync_update.py`)
+
+### Read-Only (reference but do NOT modify)
+
+- `dot_local/share/livesync-cli/pin.env`, `dot_local/bin/executable_livesync-update` — sprint 1 (version épinglée, charge utile, interface `--install`/`--check`)
+- `dot_local/bin/executable_dotfiles-generated-config` — modèle `stage()`/`publish()` atomiques 0600, `op_output()` sans fuite
+- `dot_local/bin/executable_obsidian-update` — style `--help` par `sed`
+- `dot_local/bin/executable_install-ai` — style des marqueurs d'état
+- `scripts/test_generated_config.py`, `scripts/test_livesync_update.py` — modèles de tests à faux binaires dans un `PATH` de bac à sable
+
+### Shared Contracts (consume from prior sprints or PRD)
+
+**Charge utile (sprint 1, lecture seule) :** `livesync-update --install` construit
+ou met à jour `~/.local/lib/livesync-cli/current` → `releases/<release>/` (avec
+`dist/index.cjs`, `COMMIT`, `node-path`) ; codes 0/1/2/3/4 ; sur un récepteur
+(`LIVESYNC_BUILD=0`) sans charge utile, code 0 « en attente de la poussée ».
+`livesync-setup` **n'exécute jamais** `git clone`, `npm` ni ne touche `current` :
+il appelle `livesync-update --install` (idempotent ; « à jour » sans réseau) et lit
+`current/COMMIT`, `current/node-path`.
+
+**`settings.base.json`** (non secret, relu en PR ; **décidé, U18** : valeurs par
+défaut amont) : objet JSON des clés communes à tous les appareils (`encrypt`,
+`usePathObfuscation`, `useDynamicIterationCount`, `E2EEAlgorithm`,
+`customChunkSize`, `hashAlg`, `idDerivationVersion`, `idDerivationKey` : exactement
+ces huit clés), valeurs lues dans `docs/settings.md` amont au SHA épinglé et citées
+dans les Agent Notes (toute autre clé « identique entre appareils » repérée est
+signalée dans les Agent Notes pour décision de Jérôme, pas ajoutée), valeurs par
+défaut amont et `encrypt: true`. Aucune clé de méta-donnée (`_comment`, `_q3_*`),
+aucune clé `couchDB_*`, `passphrase`, `deviceAndVaultName`.
+
+**`livesync-settings`** : `render --instance <coffre> (--from-op [REF] | --from-stdin)` ;
+`check --instance <coffre>`. Nom d'instance `^[a-z0-9][a-z0-9-]{0,31}$`. `REF` = nom
+d'élément (jamais une URI `op://`, code 2), défaut `LiveSync-<Nom>` (initiale en
+majuscule : `LiveSync-Noxys`, `LiveSync-Jsoyer`, `LiveSync-Varonis`), lue par
+`op item get "LiveSync-<Nom>" --vault Private --fields
+label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format
+json` (sous-processus, sortie lue sur un tube ; aucun secret en argv). Entrée stdin :
+cette même sortie (liste `{"label","value"}`) ou un objet
+`{"uri","user","password","dbname","passphrase"}`. Validation : `uri`
+(`http`/`https`), `user`, `password`, `dbname` non vides ; `passphrase` non vide si
+`encrypt` vrai. Composition : `settings.base.json` (lu depuis
+`~/.local/share/livesync-cli/settings.base.json`) + `couchDB_URI`, `couchDB_USER`,
+`couchDB_PASSWORD`, `couchDB_DBNAME`, `passphrase` + surcharges
+`deviceAndVaultName = <hostname -s>-<coffre>-cli`, `isConfigured = true`,
+`usePluginSync = false`. Publication dans `~/.config/livesync-cli/<instance>/settings.json` :
+verrou `fcntl.flock` Python sur `~/.local/state/livesync-cli/settings.lock`, fichier
+temporaire 0600 dans le même répertoire, `os.replace`, répertoire 0700, ancien
+fichier en `settings.json.bak` (0600) ; échec ⇒ ancien fichier intact, code 1.
+Jamais d'affichage d'une valeur ; les erreurs citent seulement le **nom** du champ.
+Codes 0 / 1 / 2. **`check`** : `settings=0600|bad|missing`,
+`uri=<schéma>://<hôte>[:port]` (sans identifiants ni chemin), `dbname=`,
+`encrypt=true|false`, `passphrase=set|missing`.
+
+**Disposition des instances :**
+- `~/.config/livesync-cli/<instance>/{settings.json,instance.env}` (0700/0600) ;
+- `~/.local/share/livesync-cli/<instance>/db/` (0700) ;
+- `~/.local/state/livesync-cli/{opt-out,opt-out.d/<instance>,settings.lock,<instance>.lock,<instance>.alerted}`.
+
+**Modes (par coffre) :** exactement `off`, `cli`, `daemon`. Ce sprint implémente `cli` ;
+`--mode daemon` sort en code 2 « mode daemon : sprint 3 » **jusqu'au sprint 3**.
+**Profils poste** (jamais de démon) : `mac-personal`, `mac-pro`, `fedora-desktop`,
+`fedora-atomic`, `toolbox`, `ubuntu-desktop`, `arch-desktop`, `omarchy`. macOS = toujours `cli`.
+
+**`livesync-setup`** :
+`livesync-setup [--mode cli|daemon] [--instance N] [--vault P] [--interval S]
+[--no-node-install] [--force] [--dry-run] [--clear-host-opt-out]` (`--mode` omis ⇒
+mode de `instance.env`, sinon `cli`) ; `livesync-setup --check [--instance N]` (sans
+`--instance` : toutes les instances). Codes : 0 ok, 1 échec (dont échec de
+`livesync-update`, code propagé dans le message), 2 usage, 3 verrou d'instance occupé
+au-delà de 120 s (amorçage du sprint 3), 4 refus de sécurité. `--no-node-install`
+est transmis à `livesync-update`. Sortie `--check` (une ligne `clé=valeur` par
+contrôle, jamais une valeur secrète) : `version=` (release de `current/COMMIT`, ou
+`missing`), `pinned=`, `node=<chemin> <version>`, `updater=current|stale|absent`
+(compare `~/.local/bin/livesync-update` et `/usr/local/bin/livesync-update` s'il
+existe, copie du crochet `agents-update`), `mode=`, `unit=absent` (sprint 2), lignes de
+`livesync-settings check`, `vault=`, `opt_out=yes|no`.
+
+**Enveloppe `livesync`** :
+`livesync [--instance N] [--pause-daemon] <commande> [args…]` →
+`"$node" "$LIB/current/dist/index.cjs" "$LIVESYNC_DB" --settings
+"$CFG/settings.json" [--vault "$LIVESYNC_VAULT" pour `daemon`/`mirror`, mode `daemon` seulement] <commande> "$@"`,
+`$node` lu dans `current/node-path` (jamais `node` du PATH ; rejet du choix de la
+PR #90 `:63-66`). En mode `cli` : `mirror` refusé (code 4), `--vault` jamais passé.
+`put`, `rm`, `resolve` : chemin sous un préfixe de `LIVESYNC_WRITE_PREFIXES`
+(`instance.env`, séparateur `:`, défaut `Robot Workspace/:21 - AI-Memory/`), sinon code 2.
+Interdites (code 2) : `daemon` hors `--daemon-exec`, `rebuild`, `fetch`,
+`init-settings`, `setup`, toute sous-commande `remote-*` (motif : test sur
+`remote-add|rm|set|activate|export` et un `remote-zzz` inventé), `p2p-host`. Chemin
+contenant `..` ou commençant par `/` refusé (code 2) pour
+`cat|cat-rev|put|rm|resolve|info|pull|pull-rev|push`. Instance par défaut : la seule
+présente, sinon `$LIVESYNC_INSTANCE`, sinon code 2. `--pause-daemon` : accepté, sans
+effet au sprint 2. Charge utile absente ⇒ code 1 « non installé : lancer livesync-setup ».
+**Verrou d'instance** : `~/.local/state/livesync-cli/<instance>.lock` par `mkdir`
+atomique, attente ≤ 120 s (`LIVESYNC_LOCK_WAIT`) puis code 3 ; verrou orphelin repris ;
+Node en processus enfant (pas `exec`), code de sortie propagé.
+
+**Hôte interdit** : `~/.config/livesync-cli/deny` ⇒ code 4 même avec `--force`.
+**Profil exclu** : `mac-pro` (via `chezmoi data`) ⇒ code 4. **Aucun nom d'hôte** dans les scripts.
+
+**Opt-out :** `~/.local/state/livesync-cli/opt-out` (hôte, `livesync-uninstall --all`)
+ou `opt-out.d/<instance>` (`--instance N`) ; présent sans `--force` ⇒ code 4 ;
+`--force --instance N` retire **seulement** `opt-out.d/<N>` ; marqueur d'hôte ⇒ code 4
+« lancer d'abord `livesync-setup --clear-host-opt-out` » ; `--clear-host-opt-out`
+(manuel) retire le seul marqueur d'hôte, code 0.
+
+**Fixtures de test :** toute valeur factice de secret commence par `TEST-`.
+
+### Consumed Invariants (from INVARIANTS.md)
+
+- Version épinglée — `pin.env`
+- Charge utile : un seul propriétaire, un seul chemin
+- Aucun secret LiveSync dans le dépôt
+- Opt-out définitif
+- Commandes destructrices bloquées
+- Modes
+- Portabilité bash 3.2
+
+## Tasks
+
+- [ ] Test d'abord (RED) dans `scripts/test_livesync_settings.py` et `scripts/test_livesync_cli.py` (bac à sable : `HOME` temporaire, `PATH` = faux `op`, `hostname`, `node`, `uname`, `chezmoi`, `systemctl`, **faux `livesync-update`** qui journalise argv et crée une charge utile factice `current/{dist/index.cjs,COMMIT,node-path}`) ; puis implémentation.
+- [ ] `settings.base.json` (contrat) ; test : JSON valide, exactement les huit clés, `encrypt` vrai, aucune clé secrète ni méta-donnée.
+- [ ] `livesync-settings render --from-stdin` (deux formats) et `--from-op` (faux `op` ; référence par défaut de `--instance noxys` = `LiveSync-Noxys`, surchargeable ; `REF` en `op://` ⇒ code 2) ; fusion ; `deviceAndVaultName = <hôte>-noxys-cli` ; instance invalide ⇒ code 2.
+- [ ] Validation : champ manquant ⇒ code 1, message citant le seul nom du champ ; `passphrase` vide avec `encrypt` vrai ⇒ code 1.
+- [ ] Publication : 0600/0700 ; `.bak` ; échec d'écriture simulé ⇒ ancien fichier intact ; deux `render` concurrents sérialisés.
+- [ ] `livesync-settings check` (contrat ; `https://user:pw@h:5984/x` → `uri=https://h:5984`) ; absent ⇒ `settings=missing`, code 0 ; mode ≠ 0600 ⇒ `settings=bad`. Python 3.9 : `from __future__ import annotations`, pas de `match`, pas de `X | Y` à l'exécution.
+- [ ] Secrets : aucun secret dans stdout/stderr ni dans argv du faux `op` ni du faux `node`.
+- [ ] `livesync-setup` délègue la charge utile : appelle `livesync-update --install` (avec `--no-node-install` si reçu) avant de créer l'instance ; échec ⇒ code 1, aucune instance écrite ; test : aucun appel à `git`/`npm` par `livesync-setup` (journal vide), un seul appel à `livesync-update` pour deux instances successives à jour (le second voit « à jour »).
+- [ ] Instance : `~/.config/livesync-cli/<instance>/` (0700), `instance.env` (0600) avec `LIVESYNC_MODE`, `LIVESYNC_VAULT` (absolu ; en `cli`, information seulement), `LIVESYNC_DB` développé (chemin littéral, ni `~` ni `$HOME`, car `EnvironmentFile` ne développe pas), `LIVESYNC_INTERVAL` vide, `LIVESYNC_WRITE_PREFIXES` vide ; refus code 2 si une valeur contient `"`, `$`, `` ` ``, `\` ou un saut de ligne.
+- [ ] Garde poste : `--mode daemon` ⇒ code 4 sur macOS, profil poste (`chezmoi data --format json` quand chezmoi est présent), environnement graphique (`XDG_CURRENT_DESKTOP`/`WAYLAND_DISPLAY`/`DISPLAY`) ou config Obsidian (`~/.config/obsidian`, `~/Library/Application Support/obsidian`, `~/.var/app/md.obsidian.Obsidian`). Coffre réservé aux postes (U14) : `POSTE_ONLY_VAULTS="varonis"` refusé (code 4) en `daemon` et, en `cli`, quand aucun critère poste n'est vrai (CT simulé ⇒ code 4).
+- [ ] Réglages absents ⇒ instance créée, message « lancer `livesync-settings render --instance N --from-op` ou `--from-stdin` », code 0, `--check` `settings=missing`.
+- [ ] Opt-out, `deny`, `mac-pro` : contrats ci-dessus ; tests (marqueur d'un coffre ne bloque pas un autre ; après `--all` puis `--clear-host-opt-out`, les `opt-out.d/*` restent).
+- [ ] `--dry-run` : aucune écriture sous `HOME`, `livesync-update` appelé avec `--dry-run`.
+- [ ] `--check` : format du contrat ; aucune valeur de `couchDB_PASSWORD`/`passphrase`/`couchDB_USER` dans stdout/stderr ; `updater=stale` quand les deux copies diffèrent (test).
+- [ ] `livesync` : résolution d'instance, interdits, refus `..`/absolu, Node de `current/node-path` en processus enfant (test : le faux `node` reçoit `index.cjs`, la base, `--settings`, la commande, dans cet ordre ; argv sans valeur de réglage) ; charge utile absente ⇒ code 1.
+- [ ] Verrou d'instance : faux `node` qui dort ⇒ second appel attend puis code 3 (`LIVESYNC_LOCK_WAIT=1`) ; libéré après succès et après échec ; orphelin repris.
+- [ ] Plusieurs coffres : `--instance noxys` puis `--instance jsoyer` ⇒ deux répertoires/bases/verrous distincts ; `livesync` sans `--instance` avec deux instances et sans `LIVESYNC_INSTANCE` ⇒ code 2.
+- [ ] Mode `cli` : `livesync mirror` ⇒ code 4 ; jamais `--vault` ; `put`/`rm`/`resolve` hors préfixes ⇒ code 2.
+- [ ] `livesync-uninstall [--instance N|--all] [--purge] [--yes]` (aucun sélecteur ⇒ code 2) : laisse `~/.local/bin/livesync` ; retire `~/.local/lib/livesync-cli/` seulement avec `--all` ou quand il ne reste aucun `instance.env` d'une instance m ≠ N (sans `--purge`, celui de N est conservé mais ne compte pas) ; `--purge` (confirmation ou `--yes`) retire aussi `~/.config/livesync-cli/<instance>` et `~/.local/share/livesync-cli/<instance>` ; ne touche **jamais** le dossier coffre ; écrit `opt-out.d/<instance>` ou `opt-out` (date ISO + `reason=uninstall`) ; arrête `livesync-mirror@*.service` si `systemctl --user` existe (sans erreur si absentes) ; tests : un coffre sur deux laisse l'autre actif ; le dernier retire la charge utile.
+- [ ] Aucun nom d'hôte du parc (liste de l'invariant) dans les scripts de ce sprint (test textuel).
+- [ ] Portabilité bash 3.2 (`livesync-setup`, `livesync`, `livesync-uninstall`) : motifs interdits de l'invariant + `bash -n` ; `stat` portable (GNU `-c %a`, BSD `-f %Lp`).
+- [ ] `--help` en en-tête de chaque script ; aucun secret d'exemple réaliste.
+- [ ] `.github/workflows/validate.yml` : les deux nouveaux fichiers de tests.
+
+## Acceptance Criteria
+
+- [ ] `python3 scripts/test_livesync_settings.py` (≥ 12 tests) et `python3 scripts/test_livesync_cli.py` (≥ 20 tests) passent.
+- [ ] `python3 -m py_compile dot_local/bin/executable_livesync-settings` ; `bash -n` sur les trois scripts bash.
+- [ ] `livesync-setup` ne construit jamais : aucune commande `git`/`npm` (test) ; toute la charge utile passe par `livesync-update`.
+- [ ] Aucun secret ni valeur de réglage dans argv des faux binaires ni dans stdout/stderr.
+- [ ] `--mode daemon` ⇒ code 4 sur un environnement poste simulé, code 2 ailleurs (temporaire jusqu'au sprint 3).
+- [ ] Marqueurs d'opt-out écrits par `livesync-uninstall` et respectés par `livesync-setup`.
+- [ ] Commandes interdites refusées (code 2) ; `livesync daemon` direct ⇒ code 2.
+- [ ] Deux commandes base simultanées sérialisées (verrou).
+- [ ] Trois instances (`noxys`, `jsoyer`, `varonis`) coexistent sans partager réglages, base ni verrou.
+
+## Verification
+
+- [ ] `python3 scripts/test_livesync_settings.py && python3 scripts/test_livesync_cli.py`
+- [ ] `python3 -m py_compile dot_local/bin/executable_livesync-settings`
+- [ ] `bash -n dot_local/bin/executable_livesync-setup dot_local/bin/executable_livesync dot_local/bin/executable_livesync-uninstall`
+- [ ] `! grep -nE '(^|[^-])(npm (ci|install)|git clone)' dot_local/bin/executable_livesync-setup dot_local/bin/executable_livesync`
+- [ ] Tests existants inchangés : `python3 scripts/test_livesync_update.py && python3 scripts/test_obsidian_update.py && python3 scripts/test_generated_config.py`
+
+## Agent Notes
+
+_(rempli par le sprint-executor)_

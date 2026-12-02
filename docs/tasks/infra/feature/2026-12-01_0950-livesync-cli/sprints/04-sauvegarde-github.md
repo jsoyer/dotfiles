@@ -179,7 +179,7 @@ https sans identifiants>`, `BACKUP_BRANCH=main`. État :
 - [ ] `--readonly-clone` : URL de push = `DISABLED`, `git push` échoue ensuite ; idempotent.
 - [ ] `--install-timer` / `--uninstall-timer` avec faux `systemctl` : modèles copiés, `enable --now vault-git-backup@noxys.timer` puis `@jsoyer.timer` ; retrait de `noxys` laisse `jsoyer` actif ; aucun drop-in.
 - [ ] Deux coffres : `init` de `noxys` et de `jsoyer` vers deux dépôts nus distincts, chacun avec sa clé ; `run --instance noxys` ne touche ni le dépôt ni le verrou de `jsoyer`.
-- [ ] Aucun nom d'hôte du parc (`penelope`, `looping`, `diabolo`, `satanas`, `gha-runner`, `vps-noxys-ovh`, `fedora-pve`, `openbot`, `noxysdevbot`, `vmi3622893`, `bbh-network` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) dans le script ni dans les unités (test textuel).
+- [ ] Aucun nom d'hôte du parc (`penelope`, `looping`, `diabolo`, `satanas`, `gha-runner`, `vps-noxys-ovh`, `fedora-pve`, `openbot`, `orcadev`, `noxysdevbot`, `vmi3622893`, `bbh-network` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) dans le script ni dans les unités (test textuel).
 - [ ] Opt-out : marqueur présent ⇒ `run` code 0 sans action.
 - [ ] `--help` (en-tête de commentaires), `bash -n`, pas de bash4-isme (même règle que le sprint 2 par cohérence).
 

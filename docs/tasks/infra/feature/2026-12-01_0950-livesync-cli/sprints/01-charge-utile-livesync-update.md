@@ -1,0 +1,178 @@
+# Sprint 1: Charge utile épinglée — `livesync-update` (base PR #90)
+
+## Meta
+
+- **PRD:** `../spec.md`
+- **Sprint:** 1 of 5
+- **Depends on:** None (sprint 0 manuel requis seulement pour les essais réels)
+- **Batch:** 1 (sequential)
+- **Model:** sonnet
+- **Estimated effort:** L
+- **Base de code :** PR #90 (`feat/livesync-cli`, commit `e69e776a2620de85aff91a47da94572d55863ecf`), **reprise puis adaptée** (spec §21, D15–D18)
+
+## Objective
+
+Livrer le **seul** propriétaire de la charge utile du CLI Self-hosted LiveSync :
+`livesync-update`, repris de la PR #90 (construction, test de démarrage avant
+bascule, lien symbolique échangé atomiquement, poussée vers un hôte récepteur
+fragile, garde matérielle, accroche `agents-update`), mais ramené aux décisions du
+PRD : tag + commit **épinglés** (`pin.env`, jamais « la dernière version »),
+dépendances d'exécution figées par **notre** lockfile (`npm ci --omit=dev`), Node
+résolu par le gestionnaire de paquets puis mise (U11) et figé par release,
+disposition unique `~/.local/lib/livesync-cli/{releases/<release>,current,previous}`,
+retour arrière, alerte, verrou, portabilité macOS (bash 3.2). Les instances, les
+réglages et l'enveloppe arrivent au sprint 2.
+
+## File Boundaries
+
+### Creates (new files)
+
+- `dot_local/share/livesync-cli/pin.env` — version épinglée amont + `NODE_MIN` + `LIVESYNC_RUNTIME_PKG_SHA256`
+- `dot_local/share/livesync-cli/runtime/package.json` — copie du `src/apps/cli/package.json` amont au SHA épinglé
+- `dot_local/share/livesync-cli/runtime/package-lock.json` — lockfile à nous des dépendances d'exécution (`npm install --package-lock-only --omit=dev` dans `runtime/`, relu)
+- `dot_local/bin/executable_livesync-update` — **repris de la PR #90** puis adapté (tâches ci-dessous)
+- `scripts/test_livesync_update.py` — **repris de la PR #90** puis adapté et complété
+
+### Modifies (can touch)
+
+- `dot_local/bin/executable_agents-update` — hunk de la PR #90 appliqué tel quel (boucle `obsidian-update livesync-update` en `ExecStopPost`, `TimeoutStopSec=30min`, retrait de `obsidian.conf` seulement si le remplaçant est écrit)
+- `scripts/test_obsidian_update.py` — hunk de la PR #90 (assertions de la boucle de crochets)
+- `.github/workflows/validate.yml` — hunk de la PR #90 (`python3 scripts/test_livesync_update.py`)
+
+### Read-Only (reference but do NOT modify)
+
+- `dot_local/bin/executable_obsidian-update` — modèle d'un crochet `ExecStopPost` d'`agents-update`
+- `.chezmoiscripts/03-configure/run_onchange_after_install-mise-tools.sh.tmpl` — installation autonome de mise vérifiée SHA-256 (`install_standalone_mise`, à reproduire)
+- `dot_local/bin/executable_agent-alert` — interface d'alerte (`agent-alert [--title T] [--priority high] "message"`)
+- `dot_local/bin/executable_agent-host-setup` — **ne pas** appliquer ici le hunk « étape 9 » de la PR #90 (repris au sprint 5, derrière `--livesync`)
+- `.chezmoiignore.tmpl` — **ne pas** appliquer ici le hunk de la PR #90 (il rendrait `livesync-update` Linux seulement ; règle définitive au sprint 5)
+- `scripts/test_generated_config.py` — modèle de tests à faux binaires dans un `PATH` de bac à sable
+
+### Shared Contracts (consume from prior sprints or PRD)
+
+**Reprise de la PR #90 (première tâche, avant toute modification) :**
+```
+git fetch origin feat/livesync-cli
+git checkout e69e776a2620de85aff91a47da94572d55863ecf -- \
+  dot_local/bin/executable_livesync-update scripts/test_livesync_update.py
+git diff 4bc0b1486de094dcd2439e12a9065a34008ed411 e69e776a2620de85aff91a47da94572d55863ecf -- \
+  dot_local/bin/executable_agents-update scripts/test_obsidian_update.py \
+  .github/workflows/validate.yml | git apply
+```
+(`git apply --check` vérifié propre sur `main` @ `6a12f6a2` le 2026-12-02.) Committer
+cette reprise **seule** (« chore: reprise de livesync-update depuis la PR #90 »)
+avant les adaptations, pour que la revue voie le diff des changements.
+
+**Amont (vérifié 2026-12-01) :** tag `1.0.53-cli` = commit
+`43cc575f90106cc301e2a3264356bef7b531311c` ; `engines.node >= 22.22` ;
+construction `npm ci` à la racine puis `npm run build -w self-hosted-livesync-cli`
+→ `src/apps/cli/dist/index.cjs` (+ morceaux hachés voisins).
+
+**`pin.env`** (format `CLE=valeur`, sourçable en bash 3.2, aucune autre syntaxe) :
+```
+LIVESYNC_REPO=https://github.com/vrtmrz/obsidian-livesync
+LIVESYNC_TAG=1.0.53-cli
+LIVESYNC_COMMIT=43cc575f90106cc301e2a3264356bef7b531311c
+LIVESYNC_RUNTIME_PKG_SHA256=<sortie de : gh api 'repos/vrtmrz/obsidian-livesync/contents/src/apps/cli/package.json?ref=43cc575f90106cc301e2a3264356bef7b531311c' -H 'Accept: application/vnd.github.raw' | sha256sum | cut -d' ' -f1>
+NODE_MIN=22.22.0
+```
+Format de tag accepté (repris de la PR #90) : `^[0-9]+\.[0-9]+\.[0-9]+(-patch[0-9]+)?-cli$`.
+*Clé de release* `LIVESYNC_RELEASE` = `<tag>-<12 premiers caractères du commit>` (spec §12).
+
+**Disposition (unique, spec D15)** :
+- `~/.local/lib/livesync-cli/src/<tag>/` (clone amont) ;
+- `~/.local/lib/livesync-cli/releases/<release>/{dist/,node_modules/,package.json,package-lock.json,COMMIT,node-path}` ;
+- `~/.local/lib/livesync-cli/current` et `previous` : liens symboliques relatifs vers `releases/<release>` ;
+- `~/.config/livesync-cli/update.env` (0600, facultatif) : `LIVESYNC_BUILD=0|1`, `LIVESYNC_PUSH_TO="<hôte> …"` (écrit par le sprint 5 depuis les données chezmoi, ou à la main) ; une variable d'environnement du même nom prime ;
+- `~/.local/state/livesync-cli/{update.lock,update.log,update.alerted}`.
+Aucun `~/.local/lib/livesync-cli-<tag>` ni `~/.local/bin/livesync-cli` (disposition de la PR #90, migrée ci-dessous).
+
+**Interface `livesync-update`** (bash 3.2, Linux et macOS) :
+```
+livesync-update [--install] [--force] [--dry-run]   # --force : reconstruit/rebascule même à jour ; ne lève aucun refus code 4, ni deny/opt-out
+livesync-update --check
+livesync-update --activate-pushed <release>   # récepteur, appelé par SSH par le constructeur
+livesync-update --refresh-lock                # manuel, au bump d'épinglage
+```
+Codes : 0 (à jour, mis à jour, ou rien à faire), 1 (échec : version active inchangée
+ou remise, alerte), 2 (usage), 3 (verrou `update.lock` occupé au-delà de 120 s),
+4 (refus de sécurité : commit ≠ `LIVESYNC_COMMIT`, SHA du `package.json` amont ≠
+`LIVESYNC_RUNTIME_PKG_SHA256`, release poussée ≠ release épinglée du récepteur,
+architecture du récepteur ≠ celle du constructeur, marqueur `deny` ou opt-out d'hôte
+avec `--install`/`--activate-pushed`).
+
+**Opt-in (spec §12) :** sans `--install`, aucune charge utile (`current` absent) ⇒
+« rien d'installé », code 0, aucune action ni réseau (c'est le cas de tout hôte qui
+reçoit le crochet `agents-update` sans avoir de coffre). `--install` est passé par
+`livesync-setup` (sprint 2) et à la main.
+
+**Garde matérielle (reprise de la PR #90, réduite à la construction, D18) :**
+architecture ∉ {`x86_64`, `aarch64`, `arm64`} ⇒ rien (code 0 sans `--install`,
+code 1 avec message actionnable sinon) ; mémoire < 1 900 000 kio (Linux
+`MemTotal` de `${LIVESYNC_MEMINFO:-/proc/meminfo}`, macOS `sysctl -n hw.memsize`) ⇒
+**pas de construction locale** ; l'hôte peut être récepteur (`LIVESYNC_BUILD=0`).
+Message : « hôte < 2 Gio : poser LIVESYNC_BUILD=0 et le pousser depuis un
+constructeur (LIVESYNC_PUSH_TO) ».
+
+**Alerte :** `agent-alert --title "livesync-update <hostname -s>" --priority high
+"<message sans secret>"` (sans `--category`) si présent, au plus 1 / 6 h
+(`update.alerted`) ; sinon stderr seulement. Nécessaire car le crochet
+`ExecStopPost=-` d'`agents-update` ignore le code de sortie.
+
+**Fixtures de test :** toute valeur factice de secret commence par `TEST-`.
+
+### Consumed Invariants (from INVARIANTS.md)
+
+- Version épinglée — `pin.env`
+- Charge utile : un seul propriétaire, un seul chemin
+- Aucun secret LiveSync dans le dépôt
+- Portabilité bash 3.2
+
+## Tasks
+
+- [ ] Reprise de la PR #90 (contrat ci-dessus), commit séparé ; `python3 scripts/test_livesync_update.py` et `python3 scripts/test_obsidian_update.py` verts **avant** adaptation (état de départ connu).
+- [ ] Test d'abord (RED) dans `scripts/test_livesync_update.py` pour chaque point ci-dessous (bac à sable de la PR #90 étendu : `HOME` temporaire, `PATH` = faux `git`, `npm`, `node`, `uname`, `hostname`, `ssh`, `rsync`, `systemctl`, `sudo`, `mise`, `brew`, `dnf`, `apt-get`, `apt-cache`, `pacman`, `curl`, `agent-alert`, `sysctl` qui journalisent argv + stdin ; `LIVESYNC_MEMINFO`, `LIVESYNC_SHARE` pour pointer `pin.env`/`runtime/` du dépôt) ; puis implémentation. Conserver les tests de la PR #90 qui restent vrais (activation atomique, poussée cassée qui garde l'actif, récepteur à jour sans transfert, receveur qui ne construit jamais, option inconnue, câblage `agents-update`), adaptés à la nouvelle disposition.
+- [ ] `pin.env` (contrat) ; test : chaque ligne correspond à `^[A-Z0-9_]+=[^ $\`]*$`, `LIVESYNC_COMMIT` = 40 hex, `LIVESYNC_TAG` au format accepté.
+- [ ] `runtime/` : `package.json` identique à l'amont au SHA épinglé ; `package-lock.json` par `npm install --package-lock-only --omit=dev` ; test : SHA-256 de `runtime/package.json` = `LIVESYNC_RUNTIME_PKG_SHA256`, lockfile JSON valide, `lockfileVersion` ≥ 3, chaque entrée `packages` a `resolved` en `https://registry.npmjs.org/` et `integrity` en `sha512-`.
+- [ ] **Épinglage au lieu de « dernière version »** (rejet PR #90, `:112-117`) : la version construite vient **uniquement** de `pin.env` ; `--tag` de la PR #90 supprimé ; `git ls-remote` seulement dans `--check` (ligne informative `upstream_latest=`, filtre de tags de la PR #90, `LIVESYNC_OFFLINE=1` ⇒ `upstream_latest=unknown`). Test : faux `ls-remote` annonçant `1.0.99-cli` ⇒ le faux `git clone` reçoit `--branch 1.0.53-cli`.
+- [ ] Construction : clone `--depth 1 --branch "$LIVESYNC_TAG"` dans `src/<tag>` (réutilisé si `HEAD` = commit) ; `git rev-parse HEAD` ≠ `LIVESYNC_COMMIT` ⇒ code 4, rien installé ; `npm ci` à la racine (sans `--ignore-scripts`, spec §8) puis `npm run build -w self-hosted-livesync-cli`, Node retenu en tête de `PATH` ; SHA-256 de `src/apps/cli/package.json` ≠ `LIVESYNC_RUNTIME_PKG_SHA256` ⇒ code 4 ; préparation dans `releases/.staging.XXXX` : `runtime/package.json` + `package-lock.json` copiés, `npm ci --omit=dev --no-audit --no-fund --prefix <staging>` (remplace le `npm install --omit=dev` sans lockfile de la PR #90, `:139`), `dist/` copié, `COMMIT`, `node-path` écrits ; test : argv du faux `npm` contient `ci --omit=dev`, jamais `install` hors `--refresh-lock`.
+- [ ] Test de démarrage (renforcé, bogue PR #90 `:87`/`:141`) : `<node> dist/index.cjs --help` **puis** `<tmpdb> ls` sur une base temporaire vide (charge le module natif LevelDB) ; échec ⇒ pas de bascule, staging supprimé, alerte, code 1.
+- [ ] Node (spec §8, U11 ; déplacé ici depuis l'ancien sprint 2) : (1) `$LIVESYNC_NODE` ; (2) gestionnaire de paquets du système **tenté même si mise est présent**, version candidate lue avant toute installation, installé seulement si ≥ `NODE_MIN` (macOS `brew info --json=v2 node` puis `brew install|upgrade node` ; Fedora `dnf info nodejs` puis `sudo -n dnf install -y nodejs` ; Debian/Ubuntu `apt-cache policy nodejs` puis `sudo -n apt-get install -y nodejs`, aucun dépôt ajouté ; Arch `pacman -Si nodejs` puis `sudo -n pacman -S --needed --noconfirm nodejs`) ; `sudo -n` refusé ⇒ étape sautée ; (3) mise (installé s'il manque : dernière release GitHub dans `~/.local/bin/mise`, SHA-256 vérifié contre `SHASUMS256.txt`, refus si l'empreinte diffère), `mise install node@22`, `mise where node@22`. Comparaison de versions numérique portable (pas `sort -V`). Chemin absolu réel (pas un shim) écrit dans `releases/<release>/node-path`. `--no-node-install` : détection seule. Tests : paquet ≥ min retenu sans mise ; candidat < min ⇒ aucune installation par le gestionnaire, repli mise ; mise absent ⇒ installation vérifiée ; empreinte fausse ⇒ code 1 ; `sudo -n` en échec ⇒ repli mise.
+- [ ] Bascule atomique **portable** (bogue PR #90 `:78`, `mv -T` GNU seulement ; et `ln -sfn` + `mv -f` de l'ancien plan qui, sous BSD, déplace le lien **dans** le répertoire) : lien temporaire puis `python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])'` ; ancien `current` → `previous` ; **nettoyage** : ne garder que les releases visées par `current` et `previous` et `src/<tag courant>` (bogue PR #90 `:79`, qui supprimait toutes les autres versions donc tout retour arrière, et pouvait effacer un `.push` en cours). Tests : après deux bumps, `previous` pointe la version précédente et existe ; un `releases/<r>.push` en cours n'est pas supprimé.
+- [ ] Verrou `update.lock` (absent de la PR #90) : `mkdir` atomique + PID, attente ≤ 120 s (`LIVESYNC_LOCK_WAIT`) puis code 3, verrou d'un PID mort repris ; pris par toutes les formes (crochet, chezmoi, manuel, `--activate-pushed`). Test : deux exécutions simultanées ⇒ une seule construction.
+- [ ] Redémarrage et retour arrière (repris de l'ancien `update-livesync-cli`) : sous Linux, après une bascule, chaque unité `livesync-mirror@*.service` active (`systemctl --user list-units --state=active --plain --no-legend 'livesync-mirror@*'` ; `XDG_RUNTIME_DIR=/run/user/$(id -u)` posé s'il manque, car le crochet tourne dans une unité système `User=`) est redémarrée, sauf instance sous `opt-out.d/<n>` ; si l'une n'est pas active 10 s après (`LIVESYNC_RESTART_WAIT` pour les tests) ⇒ `current` remis sur `previous`, redémarrage, alerte, code 1. Aucune unité ⇒ rien. Tests avec faux `systemctl`.
+- [ ] Opt-in et opt-out : sans `--install` et sans `current` ⇒ code 0, aucun appel réseau ni `npm` (test : journal du faux `git` vide) ; `~/.local/state/livesync-cli/opt-out` ou `~/.config/livesync-cli/deny` ⇒ code 0 silencieux sans `--install`, code 4 avec `--install` ou `--activate-pushed` ; tests.
+- [ ] Garde matérielle (contrat) : tests de la PR #90 adaptés (500 000 kio ⇒ pas de construction, mais `--activate-pushed` accepté ; `armv7l` ⇒ rien) ; macOS : faux `uname -s` = `Darwin` + faux `sysctl` (aucune lecture de `/proc`).
+- [ ] Poussée vers récepteur (reprise PR #90 `:92-108`, corrigée) : `LIVESYNC_PUSH_TO` (entrées validées `^[A-Za-z0-9._@-]+$`, sinon code 2) lu après une construction réussie **ou** « à jour » ; par hôte : contrôle préalable par une seule commande SSH (`-o BatchMode=yes -o ConnectTimeout=15`) qui renvoie `uname -m`, la release de `current` et la présence exécutable de `$HOME/.local/bin/livesync-update` **avant** tout transfert (bogue PR #90 `:103` : appel par `command -v` dans un PATH SSH non interactif) ; même release ⇒ « déjà à jour », aucun `rsync` (test PR #90 conservé) ; architecture différente ⇒ refus pour cet hôte (log, alerte, code 1 final), politique restrictive §15 ; sinon `rsync -a --delete --bwlimit=4000 --rsync-path='ionice -c3 nice -n19 rsync' --copy-dest=../../current/ -e "ssh …" <release>/ <hôte>:.local/lib/livesync-cli/releases/<release>.push/` (chemin `--copy-dest` relatif au répertoire de destination ; test sur argv) puis `ssh <hôte> '"$HOME/.local/bin/livesync-update" --activate-pushed <release>'` ; échec d'un hôte ⇒ son actif inchangé, les autres traités.
+- [ ] `--activate-pushed <release>` (récepteur) : release au format `<tag>-<12 hex>` sinon code 2 ; ≠ `LIVESYNC_RELEASE` de **son** `pin.env` ⇒ code 4 et `.push` supprimé (le pin du récepteur fait foi) ; `COMMIT` ≠ `LIVESYNC_COMMIT` ⇒ code 4 ; Node résolu **localement** (chaîne U11) et `node-path` **réécrit** (celui du constructeur ne vaut pas ici) ; test de démarrage complet ; renommage `.push` → `releases/<release>` ; bascule ; redémarrage des instances comme ci-dessus. Tests : poussée cassée ⇒ actif conservé (PR #90) ; release d'un autre pin ⇒ code 4 ; `node-path` réécrit.
+- [ ] `LIVESYNC_BUILD=0` (récepteur, PR #90) : jamais de construction ; sans `current` et avec `--install` ⇒ message « en attente de la poussée d'un constructeur », code 0.
+- [ ] Migration des dispositions antérieures : `~/.local/lib/livesync-cli` lien symbolique (PR #90) ou répertoire sans `releases/` (amont `deploy/install.sh`, ou PR #90 d'avant le lien) ⇒ mis de côté (`~/.local/lib/livesync-cli.legacy-<horodatage>`, ou lien retiré) avant la construction ; après une bascule réussie : suppression de `~/.local/lib/livesync-cli-*` (versions PR #90), du `.legacy-*` et de `~/.local/bin/livesync-cli` **seulement** s'il contient `installed by livesync-update` ; une unité amont `livesync-cli.service` éventuelle est signalée, jamais touchée. Tests.
+- [ ] `--check` : lignes `pinned=<release>`, `installed=<release|none>`, `previous=<release|none>`, `node=<chemin> <version>`, `build=yes|no-receiver|no-hardware`, `push_to=<liste>`, `upstream_latest=<tag|unknown>` ; aucune écriture.
+- [ ] `--refresh-lock` (manuel, jamais par le crochet) : régénère `runtime/package.json` depuis l'amont au SHA de `pin.env` et `runtime/package-lock.json` par `npm install --package-lock-only --omit=dev`, recalcule `LIVESYNC_RUNTIME_PKG_SHA256` ; écrit dans l'arbre source indiqué par `LIVESYNC_SHARE` (clone du dépôt), n'installe rien ; test : faux `npm` reçoit `--package-lock-only`, aucun `npm ci`.
+- [ ] `--dry-run` : imprime les actions, aucune écriture sous `HOME` (test).
+- [ ] Journal `update.log` : horodatage, release ancienne/nouvelle, résultat ; jamais de secret ni d'URL à identifiants.
+- [ ] `agents-update` : hunk PR #90 conservé tel quel ; test ajouté : unité générée contient `ExecStopPost=-/usr/local/bin/livesync-update` **et** `TimeoutStopSec=30min` ; `obsidian.conf` conservé si `obsidian-update` absent (test PR #90 conservé). Aucun autre changement d'`agents-update`.
+- [ ] Portabilité : aucun `declare -A`, `mapfile`, `readarray`, `${x,,}`, `${x^^}`, `&>>`, `|&`, `[[ -v`, `mv -T`, `sort -V`, `flock`, `readlink -f`, `/proc` hors garde Linux, ni tableau vide sous `set -u` sans `${a[@]+"${a[@]}"}` ; test par expressions régulières + `bash -n`.
+- [ ] En-tête `--help` réécrit (pin, disposition, codes, variables) ; aucun nom d'hôte du parc dans le script (test, liste de l'invariant « Aucun nom d'hôte codé »).
+
+## Acceptance Criteria
+
+- [ ] `python3 scripts/test_livesync_update.py` passe (≥ 30 tests, dont les 14 de la PR #90 adaptés) ; `python3 scripts/test_obsidian_update.py` vert.
+- [ ] Aucune construction d'une autre version que `pin.env` ; commit ≠ pin ⇒ code 4 (test).
+- [ ] Dépendances d'exécution installées par `npm ci --omit=dev` sur notre lockfile (test).
+- [ ] Échec de construction, de test de démarrage ou de redémarrage ⇒ version active inchangée ou remise sur `previous`, alerte (tests).
+- [ ] Un récepteur n'active que la release de son propre pin, avec son propre Node (tests).
+- [ ] Hôte sans charge utile et sans `--install` : aucune action (test).
+- [ ] `bash -n dot_local/bin/executable_livesync-update` ; motifs non portables absents.
+
+## Verification
+
+- [ ] `python3 scripts/test_livesync_update.py && python3 scripts/test_obsidian_update.py && python3 scripts/test_agent_host_setup.py`
+- [ ] `bash -n dot_local/bin/executable_livesync-update dot_local/bin/executable_agents-update`
+- [ ] `grep -qE '^LIVESYNC_COMMIT=[0-9a-f]{40}$' dot_local/share/livesync-cli/pin.env`
+- [ ] `! grep -nE 'mv -T|sort -V|readlink -f' dot_local/bin/executable_livesync-update`
+- [ ] `grep -q 'scripts/test_livesync_update.py' .github/workflows/validate.yml`
+
+## Agent Notes
+
+_(rempli par le sprint-executor)_
