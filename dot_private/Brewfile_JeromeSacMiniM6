@@ -6,7 +6,6 @@ tap "gurgeous/tap", trusted: true
 tap "penso/tap", trusted: { casks: ["herdr-gpui"] }
 tap "rjyo/moshi", trusted: true
 tap "siderolabs/tap", trusted: true
-tap "stablyai/orca", trusted: true
 tap "termix-ssh/termix", "https://github.com/Termix-SSH/Termix.git", trusted: true
 tap "theboredteam/boring-notch", trusted: true
 brew "ack"
@@ -345,7 +344,6 @@ cask "codex"
 cask "copilot-cli"
 cask "crystalfetch"
 cask "cursor"
-cask "cursor-cli"
 cask "dbeaver-community"
 cask "discord"
 cask "espanso"
@@ -396,7 +394,6 @@ cask "obs"
 cask "obsidian"
 cask "openlogi"
 cask "orbstack"
-cask "stablyai/orca/orca", trusted: true
 cask "parallels"
 cask "paseo"
 cask "pocket-casts"
