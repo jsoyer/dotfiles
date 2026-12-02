@@ -9,14 +9,10 @@
 #   cursor  cursor-uninstall -y (stops/disables cursor-worker + cursor-update,
 #           removes the units, ~/.local/bin/cursor-agent, the version store);
 #           macOS: also `brew uninstall --cask cursor-cli`.
-#   orca    Linux: orca-uninstall -y as root (stops orca-serve/-update/-health/
-#           -firewall, removes units, /opt/orca, /etc/orca, update-orca,
-#           orca-health). Keeps agent-alert and /etc/agent-alert.conf (Paseo).
-#           macOS: orca-uninstall -y (cask + tap, no --zap), except on the work
+#   orca    macOS: orca-uninstall -y (cask + tap, no --zap), except on the work
 #           MacBook Air (profile mac-pro), which keeps the Orca GUI and its
 #           skills: chezmoi passes RETIRE_KEEP_ORCA_GUI=1 there.
-#   happy   Linux: happy-uninstall -y as root (happy-agent + happy-health units,
-#           /usr/local/bin/happy-agent, happy-setup).
+#   orca / happy on Linux: detects system files and reports pending work.
 #   leftovers  the wrappers chezmoi no longer ships (~/.local/bin/orca-setup,
 #           update-orca, cursor-setup, happy-setup, ...) are deleted; Orca's own
 #           agent skills (orca-cli, orca-per-workspace-env, computer-use) are
@@ -24,24 +20,23 @@
 #   markers ~/.local/state/install-ai/opt-out/{cursor,orca,happy}: nothing
 #           reinstalls them unless asked explicitly.
 #
-# Root steps use `sudo -n` (or run directly as root). Without passwordless sudo
-# nothing fails: the exact command to run by hand is printed and sent through
-# agent-alert. User data is never deleted (~/.cursor, ~/.config/cursor, ~/.happy,
-# ~/happy, ~/.config/orca, ...): it is listed as manual cleanup instead.
+# This helper runs only as an unprivileged user. Linux system cleanup is
+# reported through agent-alert but never elevated or performed by this helper.
+# User data is never deleted; it is listed as manual cleanup instead.
 #
 # Usage:
 #   retire-agent-stacks              remove what is present
 #   retire-agent-stacks --dry-run    print what would run, change nothing
 #   retire-agent-stacks --check      exit 0 when nothing is left, 1 otherwise
 #
-# Exit: 0 done (or nothing to do), 1 a removal step failed, 3 root steps pending
-# (no passwordless sudo). bash 3.2 compatible (stock macOS).
+# Exit: 0 done (or nothing to do), 1 a removal step failed or root invocation
+# was refused, 3 system cleanup pending. Bash 3.2 compatible (stock macOS).
 #
 # RETIRE_KEEP_ORCA_GUI=1 keeps the macOS Orca GUI (cask, tap, Orca's agent
 # skills). Unset: read from chezmoi's machine_profile (mac-pro keeps it).
 #
 # Test-only overrides: RETIRE_OS (uname -s), RETIRE_SYSROOT (prefix for system
-# paths), RETIRE_EUID (id -u).
+# paths).
 #
 set -u
 
@@ -56,11 +51,15 @@ for arg in "$@"; do
   esac
 done
 
+# Refuse even a direct root invocation before inspecting or writing user paths.
+if [ "$EUID" -eq 0 ]; then
+  printf '%s\n' 'retire-agent-stacks: refusing to run as root.' >&2
+  exit 1
+fi
+
 OS="${RETIRE_OS:-$(uname -s)}"
 KEEP_ORCA_GUI="${RETIRE_KEEP_ORCA_GUI:-}"
 SYS="${RETIRE_SYSROOT:-}"
-MY_EUID="${RETIRE_EUID:-$(id -u)}"
-ME="$(id -un 2>/dev/null || echo "${USER:-}")"
 BIN="${HOME}/.local/bin"
 DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
 CONF="${XDG_CONFIG_HOME:-${HOME}/.config}"
@@ -84,7 +83,7 @@ fi
 [ "$OS" = Darwin ] || KEEP_ORCA_GUI=0
 
 failures=""   # one line per failed step
-pending=""    # one line per root command to run by hand
+pending=""    # one line per service stack requiring admin cleanup
 
 log()  { printf '[retire-agent-stacks] %s\n' "$*"; }
 warn() { printf '[retire-agent-stacks] %s\n' "$*" >&2; }
@@ -100,18 +99,13 @@ step() {
 "; return 1; }
 }
 
-# Run a root step: directly as root, else sudo -n, else leave the exact command.
-root_step() {
-  local label="$1"; shift
-  if [ "$MY_EUID" -eq 0 ]; then step "$label" "$@"; return; fi
-  if [ "$DRY_RUN" -eq 1 ]; then log "+ sudo -n $*"; return 0; fi
-  if sudo -n true </dev/null >/dev/null 2>&1; then
-    step "$label" sudo -n "$@"
-  else
-    warn "${label}: no passwordless sudo — run by hand: sudo $*"
-    pending="${pending}sudo $*
+# Report only. In particular, do not probe sudo or print a command that
+# would elevate a script from a user-writable directory.
+system_cleanup_pending() {
+  local label="$1"
+  if [ "$DRY_RUN" -eq 1 ]; then log "${label}: system cleanup pending (administrator required)"; return; fi
+  pending="${pending}  ${label}: administrator cleanup required
 "
-  fi
 }
 
 # --- Detection ----------------------------------------------------------------
@@ -133,15 +127,19 @@ U="${SYS}/etc/systemd/system"
 orca_system_present() {
   [ "$OS" = Linux ] || return 1
   any_exists "${SYS}/opt/orca" "${SYS}/etc/orca" "${SYS}/etc/orca-alert.conf" \
-    "${U}/orca-serve.service" "${U}/orca-update.service" "${U}/orca-update.timer" \
+    "${U}/orca-serve.service" "${U}/orca-serve.service.bak" "${U}/orca-serve.service.d" \
+    "${U}/orca-update.service" "${U}/orca-update.service.d" "${U}/orca-update.timer" \
+    "${U}/orca-update.timer.d" "${U}/orca-alert@.service" \
     "${U}/orca-health.service" "${U}/orca-health.timer" "${U}/orca-firewall.service" \
-    "${SYS}/usr/local/bin/update-orca" "${SYS}/usr/local/bin/orca-health"
+    "${SYS}/usr/local/bin/update-orca" "${SYS}/usr/local/bin/orca-health" \
+    "${SYS}/var/lib/orca-health"
 }
 happy_system_present() {
   [ "$OS" = Linux ] || return 1
-  any_exists "${SYS}/usr/local/bin/happy-agent" "${SYS}/usr/local/bin/happy-setup" \
+  any_exists "${SYS}/usr/local/bin/happy-agent" "${SYS}/usr/local/bin/happy-agent.prev" \
+    "${SYS}/usr/local/bin/happy-setup" "${SYS}/usr/local/sbin/happy-health" \
     "${U}/happy-agent.service" "${U}/happy-health.service" "${U}/happy-health.timer" \
-    "${SYS}/usr/local/sbin/happy-health"
+    "${SYS}/var/lib/happy-health"
 }
 # Wrappers chezmoi deployed before and no longer ships (chezmoi never deletes them).
 LEFTOVER_WRAPPERS="cursor-setup update-cursor-agent orca-setup orca-gui orca-health orca-pair orca-version update-orca happy-setup"
@@ -199,24 +197,18 @@ if cursor_cask_present; then
   step cursor brew uninstall --cask cursor-cli
 fi
 
-# --- orca ------------------------------------------------------------------------
-if orca_system_present || orca_cask_present; then
-  if [ ! -x "${BIN}/orca-uninstall" ]; then
-    failures="${failures}orca: ${BIN}/orca-uninstall missing (run chezmoi apply)
-"
-  elif [ "$OS" = Darwin ]; then
+# --- Orca and Happy system cleanup is report-only ------------------------------
+if orca_system_present; then
+  system_cleanup_pending Orca
+fi
+if happy_system_present; then
+  system_cleanup_pending Happy
+fi
+if orca_cask_present; then
+  if [ -x "${BIN}/orca-uninstall" ]; then
     step orca "${BIN}/orca-uninstall" -y
   else
-    root_step orca "${BIN}/orca-uninstall" -y
-  fi
-fi
-
-# --- happy -----------------------------------------------------------------------
-if happy_system_present; then
-  if [ -x "${BIN}/happy-uninstall" ]; then
-    root_step happy "${BIN}/happy-uninstall" -y
-  else
-    failures="${failures}happy: ${BIN}/happy-uninstall missing (run chezmoi apply)
+    failures="${failures}orca: ${BIN}/orca-uninstall missing (run chezmoi apply)
 "
   fi
 fi
@@ -261,7 +253,7 @@ if [ -n "$failures" ] || [ -n "$pending" ]; then
 failed:
 ${failures}"
   [ -n "$pending" ] && msg="${msg}
-needs root, run by hand:
+system cleanup pending (not attempted):
 ${pending}"
   warn "$msg"
   alert="${BIN}/agent-alert"

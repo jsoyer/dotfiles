@@ -685,34 +685,31 @@ moshi pair                     # pair the phone app (after install)
 Retired on every host on 2026-12-02 (only Paseo and T3 Code stay, plus moshi).
 Their installers, updaters, units and aliases are gone; `install-ai`, `agentsvc`
 and `agentctl` refuse them (except `agentctl uninstall|purge`). What is already
-installed is removed by `retire-agent-stacks`, which chezmoi runs from
-`run_onchange_after_20-retire-agent-stacks` (Linux and macOS, not toolbox) and
-which never fails `chezmoi apply`:
+installed in user scope is cleaned up by `retire-agent-stacks`, which chezmoi
+runs as the target user from `run_onchange_after_20-retire-agent-stacks` (Linux
+and macOS, not toolbox). The hook never fails `chezmoi apply`:
 
 - **cursor**: `cursor-uninstall -y` (stops `cursor-worker`/`cursor-update`
   first, removes the binaries and user units); macOS also `brew uninstall
   --cask cursor-cli`. The Cursor IDE cask stays.
 - **Orca**: macOS `orca-uninstall -y` (cask without `--zap`, untap
-  `stablyai/orca`); Linux `sudo -n orca-uninstall -y` (services, units and
-  drop-ins, `/opt/orca`, `/etc/orca`, nft table, update/health helpers, legacy
-  `/etc/orca-alert.conf`). **`agent-alert` and `/etc/agent-alert.conf` stay**:
-  they are shared with Paseo.
-- **Happy**: Linux `sudo -n happy-uninstall -y` (service, health timer,
-  binaries).
+  `stablyai/orca`). On Linux, system cleanup for **Orca and Happy** is
+  detected and reported, not performed. Keep the shared `agent-alert` and
+  `/etc/agent-alert.conf` when cleaning up Orca.
 - Stale wrappers (`orca-setup`, `update-orca`, `happy-setup`, ...) that chezmoi
   never deletes, and Orca's agent skills (moved to
   `~/.local/state/retire-agent-stacks/backup/`).
 - Writes the `install-ai` opt-out markers (`~/.local/state/install-ai/opt-out/`).
 
-Without passwordless sudo, the root steps are skipped, the exact command is
-printed and sent through `agent-alert` (category `chezmoi`). User data is never
-deleted; it is listed as manual cleanup (`~/.cursor`, `~/.config/cursor`,
-`~/.happy`, `~/happy`, `~/.config/happy-agent`, `~/.config/orca`, ...).
+If Linux system files remain, the helper exits 3 and reports this through
+`agent-alert` (category `chezmoi`). An administrator must handle those files
+separately using trusted system tooling. Do not run uninstallers from a
+user-writable path as root. User data is never deleted by this helper.
 
 ```bash
 retire-agent-stacks --check     # exit 0 when nothing is left
-retire-agent-stacks --dry-run   # print every step
-retire-agent-stacks             # run by hand (e.g. after `sudo -v`)
+retire-agent-stacks --dry-run   # show user cleanup and pending system work
+retire-agent-stacks             # run user cleanup; report pending system work
 ```
 
 ### Alerting (agent-alert)

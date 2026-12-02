@@ -33,14 +33,11 @@ LOGGER = (
     "#!/usr/bin/env bash\n"
     '{ printf "%s " "$(basename "$0")" "$@" | tr "\\n" " "; echo; } >> "$STUB_LOG"\n'
 )
-# sudo: `sudo -n true` answers from STUB_SUDO_OK; anything else runs "as root"
-# (RETIRE_EUID=0) so the uninstallers really act on the fake system root.
+# Simulate both available and unavailable passwordless sudo without running
+# anything. Any invocation of this stub is a regression.
 SUDO = """#!/usr/bin/env bash
 echo "sudo $*" >> "$STUB_LOG"
-[ "${STUB_SUDO_OK:-0}" = 1 ] || exit 1
-[ "$1" = -n ] && shift
-[ "$1" = true ] && exit 0
-RETIRE_EUID=0 exec "$@"
+[ "${STUB_SUDO_OK:-0}" = 1 ]
 """
 # brew: installed casks/taps live in files so uninstall is observable.
 BREW = """#!/usr/bin/env bash
@@ -197,7 +194,6 @@ class Sandbox:
             "STUB_SUDO_OK": "1" if self.sudo_ok else "0",
             "RETIRE_OS": self.os_name,
             "RETIRE_SYSROOT": str(self.sys),
-            "RETIRE_EUID": "1000",
             "RETIRE_KEEP_ORCA_GUI": "0",
         }
         env.update(extra)
@@ -223,107 +219,82 @@ class Sandbox:
 
 
 class RemovalLinux(unittest.TestCase):
-    def test_removes_everything_with_passwordless_sudo(self):
-        sb = Sandbox(self)
-        sb.with_cursor()
-        skill = sb.with_orca()
-        sb.with_happy()
-        r = sb.run()
-        out = r.stdout + r.stderr
-        self.assertEqual(r.returncode, 0, out)
+    def test_linux_reports_system_cleanup_with_or_without_passwordless_sudo(self):
+        for sudo_ok in (True, False):
+            with self.subTest(sudo_ok=sudo_ok):
+                sb = Sandbox(self, sudo_ok=sudo_ok)
+                sb.with_cursor()
+                skill = sb.with_orca()
+                sb.with_happy()
+                r = sb.run()
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 3, out)
+                self.assertIn("Orca: administrator cleanup required", out)
+                self.assertIn("Happy: administrator cleanup required", out)
+                self.assertNotIn("sudo ", out)
 
-        # cursor (user scope), services stopped before files go.
-        self.assertFalse((sb.bin / "cursor-agent").is_symlink())
-        self.assertFalse((sb.home / ".local/share/cursor-agent").exists())
-        self.assertEqual(list((sb.home / ".config/systemd/user").glob("cursor-*")), [])
-        calls = sb.calls()
-        stop = calls.index(
-            "systemctl --user disable --now cursor-worker.service cursor-update.timer"
-        )
-        self.assertLess(stop, calls.index("systemctl --user daemon-reload"))
+                calls = sb.calls()
+                self.assertFalse(any(c.startswith("sudo ") for c in calls), calls)
+                self.assertFalse(
+                    any(c.startswith(("systemctl disable", "nft ")) for c in calls),
+                    calls,
+                )
+                for rel in (
+                    "opt/orca/orca-linux.AppImage",
+                    "etc/systemd/system/orca-serve.service",
+                    "etc/systemd/system/happy-agent.service",
+                    "usr/local/bin/happy-agent",
+                    "usr/local/bin/happy-agent.prev",
+                    "usr/local/bin/agent-alert",
+                    "etc/agent-alert.conf",
+                ):
+                    self.assertTrue((sb.sys / rel).exists(), rel)
 
-        # orca (system scope via sudo -n), shared alerting kept.
-        self.assertIn(f"sudo -n {sb.bin}/orca-uninstall -y", calls)
-        for rel in (
-            "opt/orca",
-            "etc/orca",
-            "etc/orca-alert.conf",
-            "usr/local/bin/update-orca",
-            "usr/local/bin/orca-health",
-            "var/lib/orca-health",
-            "etc/systemd/system/orca-serve.service",
-            "etc/systemd/system/orca-serve.service.d",
-            "etc/systemd/system/orca-firewall.service",
+                # User-scope cleanup, backups and no-reinstall markers still work.
+                self.assertFalse((sb.bin / "cursor-agent").is_symlink())
+                self.assertFalse((sb.home / ".local/share/cursor-agent").exists())
+                self.assertEqual(list((sb.home / ".config/systemd/user").glob("cursor-*")), [])
+                stop = calls.index(
+                    "systemctl --user disable --now cursor-worker.service cursor-update.timer"
+                )
+                self.assertLess(stop, calls.index("systemctl --user daemon-reload"))
+                for w in (
+                    "cursor-setup",
+                    "update-cursor-agent",
+                    "orca-setup",
+                    "orca-gui",
+                    "update-orca",
+                    "happy-setup",
+                ):
+                    self.assertFalse((sb.bin / w).exists(), w)
+                self.assertFalse(skill.exists())
+                backups = (sb.home / ".local/state/retire-agent-stacks/backup").rglob("SKILL.md")
+                self.assertEqual(len(list(backups)), 2)
+                self.assertTrue((sb.home / ".codex/skills/computer-use/SKILL.md").exists())
+                for d in (".cursor", ".config/cursor", ".happy", ".config/orca"):
+                    self.assertTrue((sb.home / d).exists(), d)
+                for name in ("cursor", "orca", "happy"):
+                    self.assertTrue(sb.marker(name).exists(), name)
+                alerts = [c for c in calls if c.startswith("agent-alert")]
+                self.assertEqual(len(alerts), 1, calls)
+                self.assertIn("--category chezmoi", alerts[0])
+                self.assertIn("system cleanup pending", alerts[0])
+
+    def test_reports_partial_system_removals(self):
+        for name, rel in (
+            ("Orca", "etc/systemd/system/orca-alert@.service"),
+            ("Orca", "etc/systemd/system/orca-update.timer.d/override.conf"),
+            ("Happy", "usr/local/bin/happy-agent.prev"),
         ):
-            self.assertFalse((sb.sys / rel).exists(), rel)
-        self.assertTrue((sb.sys / "usr/local/bin/agent-alert").exists())
-        self.assertIn("secret", (sb.sys / "etc/agent-alert.conf").read_text())
-        self.assertIn("systemctl disable --now orca-serve.service", calls)
-
-        # happy (system scope via sudo -n).
-        self.assertIn(f"sudo -n {sb.bin}/happy-uninstall -y", calls)
-        for rel in (
-            "usr/local/bin/happy-agent",
-            "usr/local/bin/happy-agent.prev",
-            "usr/local/bin/happy-setup",
-            "usr/local/sbin/happy-health",
-            "etc/systemd/system/happy-agent.service",
-            "etc/systemd/system/happy-health.timer",
-        ):
-            self.assertFalse((sb.sys / rel).exists(), rel)
-        self.assertIn("systemctl disable --now happy-agent.service", calls)
-
-        # Leftover wrappers gone; uninstallers stay available.
-        for w in (
-            "cursor-setup",
-            "update-cursor-agent",
-            "orca-setup",
-            "orca-gui",
-            "update-orca",
-            "happy-setup",
-        ):
-            self.assertFalse((sb.bin / w).exists(), w)
-        for w in ("cursor-uninstall", "orca-uninstall", "happy-uninstall"):
-            self.assertTrue((sb.bin / w).exists(), w)
-
-        # Orca's skills moved to a backup, not deleted; foreign skill untouched.
-        self.assertFalse(skill.exists())
-        backups = list(
-            (sb.home / ".local/state/retire-agent-stacks/backup").rglob("SKILL.md")
-        )
-        self.assertEqual(len(backups), 2, backups)
-        self.assertTrue((sb.home / ".codex/skills/computer-use/SKILL.md").exists())
-
-        # User data kept and listed.
-        for d in (".cursor", ".config/cursor", ".happy", ".config/orca"):
-            self.assertTrue((sb.home / d).exists(), d)
-            self.assertIn(str(sb.home / d), out)
-
-        for name in ("cursor", "orca", "happy"):
-            self.assertTrue(sb.marker(name).exists(), name)
-        self.assertFalse(any(c.startswith("agent-alert") for c in calls), calls)
-
-    def test_without_sudo_reports_exact_commands_and_alerts(self):
-        sb = Sandbox(self, sudo_ok=False)
-        sb.with_cursor()
-        sb.with_orca()
-        sb.with_happy()
-        r = sb.run()
-        out = r.stdout + r.stderr
-        self.assertEqual(r.returncode, 3, out)
-        self.assertIn(f"sudo {sb.bin}/orca-uninstall -y", out)
-        self.assertIn(f"sudo {sb.bin}/happy-uninstall -y", out)
-        # Nothing ran as root: system files are still there.
-        self.assertTrue((sb.sys / "opt/orca").exists())
-        self.assertTrue((sb.sys / "usr/local/bin/happy-agent").exists())
-        # User scope still done.
-        self.assertFalse((sb.bin / "cursor-agent").is_symlink())
-        alerts = [c for c in sb.calls() if c.startswith("agent-alert")]
-        self.assertEqual(len(alerts), 1, sb.calls())
-        self.assertIn("--category chezmoi", alerts[0])
-        self.assertIn("orca-uninstall -y", alerts[0])
-        for name in ("cursor", "orca", "happy"):
-            self.assertTrue(sb.marker(name).exists(), name)
+            with self.subTest(rel=rel):
+                sb = Sandbox(self)
+                leftover = sb.touch(rel)
+                self.assertEqual(sb.run("--check").returncode, 1)
+                r = sb.run()
+                self.assertEqual(r.returncode, 3, r.stderr)
+                self.assertIn(f"{name}: administrator cleanup required", r.stderr)
+                self.assertTrue(leftover.exists())
+                self.assertFalse(any(c.startswith("sudo ") for c in sb.calls()))
 
     def test_failed_step_alerts_and_exits_1(self):
         sb = Sandbox(self)
@@ -337,8 +308,6 @@ class RemovalLinux(unittest.TestCase):
     def test_idempotent_second_run_is_a_noop(self):
         sb = Sandbox(self)
         sb.with_cursor()
-        sb.with_orca()
-        sb.with_happy()
         self.assertEqual(sb.run().returncode, 0)
         sb.log.write_text("")
         r = sb.run()
@@ -362,20 +331,14 @@ class RemovalLinux(unittest.TestCase):
         self.assertEqual(sb.run("--check").returncode, 1)
         r = sb.run("--dry-run")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn(f"+ sudo -n {sb.bin}/orca-uninstall -y", r.stdout)
+        self.assertIn("Orca: system cleanup pending", r.stdout)
+        self.assertIn("Happy: system cleanup pending", r.stdout)
+        self.assertNotIn("sudo ", r.stdout)
         self.assertIn(f"+ {sb.bin}/cursor-uninstall -y", r.stdout)
         self.assertTrue((sb.bin / "cursor-agent").is_symlink())
         self.assertTrue((sb.sys / "opt/orca").exists())
         self.assertFalse(sb.marker("cursor").exists())
         self.assertEqual([c for c in sb.calls() if not c.startswith("brew")], [])
-
-    def test_runs_as_root_without_sudo(self):
-        sb = Sandbox(self, sudo_ok=False)
-        sb.with_happy()
-        r = sb.run(RETIRE_EUID="0")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse((sb.sys / "usr/local/bin/happy-agent").exists())
-        self.assertFalse(any(c.startswith("sudo") for c in sb.calls()))
 
 
 class RemovalMacOS(unittest.TestCase):
@@ -421,9 +384,9 @@ class RemovalMacOS(unittest.TestCase):
     def test_keep_orca_gui_ignored_on_linux(self):
         sb = Sandbox(self)
         sb.with_orca()
-        r = sb.run(RETIRE_KEEP_ORCA_GUI="1")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse((sb.sys / "opt/orca").exists())
+        # The macOS-only flag must not hide Linux Orca leftovers.
+        r = sb.run("--check", RETIRE_KEEP_ORCA_GUI="1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
 
 class NoReinstall(unittest.TestCase):
@@ -488,7 +451,7 @@ class WrapperAndPortability(unittest.TestCase):
         self.assertIn(
             'include "dot_local/bin/executable_retire-agent-stacks" | sha256sum', text
         )
-        for name in ("cursor-uninstall", "orca-uninstall", "happy-uninstall"):
+        for name in ("cursor-uninstall", "orca-uninstall"):
             self.assertIn(
                 f'include "dot_local/bin/executable_{name}" | sha256sum', text
             )
@@ -525,6 +488,28 @@ class WrapperAndPortability(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 0)
             self.assertIn("finished with exit 1", r.stderr)
+
+    def test_wrapper_reports_pending_without_elevation_or_apply_failure(self):
+        sb = Sandbox(self)
+        sb.with_happy()
+        body = (
+            WRAPPER.read_text()
+            .split("#!/usr/bin/env bash", 1)[1]
+            .rsplit("{{- end -}}", 1)[0]
+        )
+        body = re.sub(r"\{\{.*?\}\}", "", body)
+        r = subprocess.run(
+            ["bash", "-c", body],
+            env=sb.env(),
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Happy: administrator cleanup required", r.stderr)
+        self.assertIn("finished with exit 3", r.stderr)
+        self.assertTrue((sb.sys / "usr/local/bin/happy-agent").exists())
+        self.assertFalse(any(c.startswith("sudo ") for c in sb.calls()))
 
     def test_helper_is_bash_32_safe(self):
         # Stock macOS bash 3.2: no associative arrays, case modification,
