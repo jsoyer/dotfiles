@@ -24,9 +24,6 @@ class ConfigError(ValueError):
 
 SECRET_FIELDS = (
     "GITHUB_TOKEN",
-    "CHEZMOI_NTFY_TOPIC",
-    "CHEZMOI_NTFY_URL",
-    "CHEZMOI_NTFY_TOKEN",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
     "DISCORD_WEBHOOK_URL",
@@ -219,8 +216,6 @@ ALERT_THREADS = ("fleet", "agents", "chezmoi", "media")
 TOKEN_RE = re.compile(r"^[0-9]{6,}:[A-Za-z0-9_-]{30,}$")
 CHAT_RE = re.compile(r"^-100[0-9]{5,}$")
 THREAD_RE = re.compile(r"^[0-9]{1,10}$")
-NTFY_URL_RE = re.compile(r"^https?://[^\s\"'\\$`]+$")
-NTFY_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def alert_values(raw: bytes) -> dict[str, str]:
@@ -255,51 +250,11 @@ def alert_values(raw: bytes) -> dict[str, str]:
     return values
 
 
-def shell_assignments(text: str) -> dict[str, str]:
-    """Read simple KEY=value / export KEY=value lines without sourcing them."""
-    found = {}
-    for line in text.splitlines():
-        match = re.match(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=(.*)$", line)
-        if not match:
-            continue
-        try:
-            words = shlex.split(match.group(2), comments=True)
-        except ValueError:
-            continue
-        if len(words) == 1:
-            found[match.group(1)] = words[0]
-    return found
-
-
-def read_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8") if path.is_file() else ""
-    except (OSError, UnicodeError):
-        return ""
-
-
-def ntfy_settings(home: Path, existing: str) -> dict[str, str]:
-    """Carry over a usable ntfy destination so alerts do not go silent."""
-    current = shell_assignments(existing)
-    url, token = current.get("ALERT_NTFY_URL", ""), current.get("ALERT_NTFY_TOKEN", "")
-    if not url:
-        legacy = shell_assignments(read_text(home / ".zsh/secrets.zsh"))
-        topic = legacy.get("CHEZMOI_NTFY_TOPIC", "")
-        if topic and re.match(r"^[A-Za-z0-9_.-]+$", topic):
-            base = legacy.get("CHEZMOI_NTFY_URL") or "https://ntfy.sh"
-            url = base.rstrip("/") + "/" + topic
-            token = legacy.get("CHEZMOI_NTFY_TOKEN", "")
-    if not NTFY_URL_RE.match(url):
-        return {}
-    if token and not NTFY_TOKEN_RE.match(token):
-        token = ""
-    return {"ALERT_NTFY_URL": url, **({"ALERT_NTFY_TOKEN": token} if token else {})}
-
-
-def render_alert(values: dict[str, str], ntfy: dict[str, str]) -> bytes:
+def render_alert(values: dict[str, str]) -> bytes:
+    """Telegram only: keys of the removed push backend are never carried over."""
     lines = [
         ALERT_HEADER,
-        f'ALERT_BACKEND="{"ntfy,telegram" if ntfy else "telegram"}"\n',
+        'ALERT_BACKEND="telegram"\n',
         f'ALERT_TELEGRAM_BOT_TOKEN="{values["bot-token"]}"\n',
         f'ALERT_TELEGRAM_CHAT_ID="{values["chat-id"]}"\n',
     ]
@@ -308,7 +263,6 @@ def render_alert(values: dict[str, str], ntfy: dict[str, str]) -> bytes:
             lines.append(
                 f'ALERT_TELEGRAM_THREAD_{name.upper()}="{values[f"thread-{name}"]}"\n'
             )
-    lines.extend(f'{key}="{value}"\n' for key, value in ntfy.items())
     return "".join(lines).encode("utf-8")
 
 
@@ -343,13 +297,10 @@ def generate_alert(home: Path) -> None:
         )
         target = home / ".config/agent-alert.conf"
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        ntfy = ntfy_settings(home, read_text(target))
-        content = render_alert(values, ntfy)
+        content = render_alert(values)
         backup_hand_written(target)
         publish({target: content})
-    print(
-        "agent-alert config generated (telegram" + (", ntfy)" if ntfy else ")")
-    )
+    print("agent-alert config generated (telegram)")
 
 
 def validate_ssh(content: bytes) -> None:

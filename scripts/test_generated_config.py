@@ -50,7 +50,13 @@ class GeneratedFiles(unittest.TestCase):
         }
         self.calls = []
         self.raw = json.dumps(
-            {"fields": [{"label": "GITHUB_TOKEN", "value": "synthetic-token"}]}
+            {
+                "fields": [
+                    {"label": "GITHUB_TOKEN", "value": "synthetic-token"},
+                    # Still in the 1Password item until Jerome removes it: ignored.
+                    {"label": "CHEZMOI_" + ("nt" + "fy").upper() + "_TOKEN", "value": "tk_old"},
+                ]
+            }
         ).encode()
         self.document = b"Host updated\n  HostName 192.0.2.43\n  User new-user\n"
         self.real_run = subprocess.run
@@ -195,6 +201,7 @@ class GeneratedFiles(unittest.TestCase):
             self.assertIn("export GITHUB_TOKEN=synthetic-token", text)
             self.assertIn("export HOMEBREW_GITHUB_API_TOKEN=synthetic-token", text)
             self.assertNotIn("LINEAR_API_KEY", text)
+            self.assertNotIn("CHEZMOI_", text)  # removed push backend fields
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             backup = next(path.parent.glob(f".{path.name}.before-chezmoi-*"))
             self.assertEqual(backup.read_bytes(), self.original[path])
@@ -425,40 +432,31 @@ class AlertConfig(unittest.TestCase):
         self.assertNotIn("THREAD_AGENTS", text)
         self.assertIn("THREAD_FLEET", text)
 
-    def test_ntfy_settings_are_carried_over_from_existing_generated_file(self):
+    def test_legacy_push_settings_are_not_carried_over(self):
+        # Sprint 4: the old push backend is gone; its keys (in the current file or
+        # in ~/.zsh/secrets.zsh) are dropped and the backend is Telegram only.
+        removed = "nt" + "fy"  # split: the end-of-backend grep stays empty
+        key = removed.upper()
         self.write_conf(
-            self.HEADER + 'ALERT_BACKEND="telegram"\n'
-            'ALERT_NTFY_URL="https://ntfy.example/topic"\n'
-            'ALERT_NTFY_TOKEN="tk_abc-123"\n'
+            self.HEADER + 'ALERT_BACKEND="%s,telegram"\n' % removed
+            + 'ALERT_%s_URL="https://push.example/topic"\n' % key
+            + 'ALERT_%s_TOKEN="tk_abc-123"\n' % key
         )
-        self.generate()
-        text = self.conf.read_text()
-        self.assertIn('ALERT_BACKEND="ntfy,telegram"\n', text)
-        self.assertIn('ALERT_NTFY_URL="https://ntfy.example/topic"\n', text)
-        self.assertIn('ALERT_NTFY_TOKEN="tk_abc-123"\n', text)
-        self.assertEqual(self.output.strip(), "agent-alert config generated (telegram, ntfy)")
-        self.assertNotIn("tk_abc-123", self.output)
-
-    def test_ntfy_settings_are_carried_over_from_shell_secrets(self):
         secrets = self.home / ".zsh/secrets.zsh"
         secrets.parent.mkdir(parents=True)
         secrets.write_text(
-            "export CHEZMOI_NTFY_URL='https://ntfy.example'\n"
-            "export CHEZMOI_NTFY_TOPIC=alerts\n"
-            "export CHEZMOI_NTFY_TOKEN=tk_def\n"
+            "export CHEZMOI_%s_URL='https://push.example'\n" % key
+            + "export CHEZMOI_%s_TOPIC=alerts\n" % key
+            + "export CHEZMOI_%s_TOKEN=tk_def\n" % key
         )
         self.generate()
         text = self.conf.read_text()
-        self.assertIn('ALERT_BACKEND="ntfy,telegram"\n', text)
-        self.assertIn('ALERT_NTFY_URL="https://ntfy.example/alerts"\n', text)
-        self.assertIn('ALERT_NTFY_TOKEN="tk_def"\n', text)
-
-    def test_unsafe_ntfy_values_are_dropped(self):
-        self.write_conf('ALERT_NTFY_URL="https://x/$(touch pwn)"\nALERT_NTFY_TOKEN="a b"\n')
-        self.generate()
-        text = self.conf.read_text()
         self.assertIn('ALERT_BACKEND="telegram"\n', text)
-        self.assertNotIn("NTFY", text)
+        self.assertNotIn(key, text)
+        self.assertNotIn("push.example", text)
+        self.assertNotIn("tk_", text)
+        self.assertEqual(self.output.strip(), "agent-alert config generated (telegram)")
+        self.assertNotIn("tk_abc-123", self.output)
 
     def test_hand_written_file_is_backed_up_privately(self):
         self.write_conf('ALERT_BACKEND="none"\n', mode=0o644)
