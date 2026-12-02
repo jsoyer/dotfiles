@@ -539,8 +539,8 @@ journalctl --user -u chezmoi-autoupdate -f  # Linux
 **Fleet updates (`fleet`):**
 
 Separate from the per-machine auto-update above, `fleet` updates every machine of the
-tailnet from one of the two masters: by phases, with a canary, holds, reports and ntfy
-notifications (self-hosted `https://ntfy.bbhome.wf`). It covers Linux hosts, appliances
+tailnet from one of the two masters: by phases, with a canary, holds, reports and Telegram
+notifications. It covers Linux hosts, appliances
 (OMV, PiKVM, Proxmox, OPNsense, Home Assistant) and workstations (Windows, macOS, WSL,
 with an opt-in pull mode for machines that are often off).
 
