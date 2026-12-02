@@ -108,13 +108,17 @@ rm -rf "${HOME}/.cache"
 # =============================================================================
 echo -e "${RED}[7/7] Cleaning home directory...${NC}"
 
-# Dirs to preserve (macOS + Linux system dirs)
-KEEP_DIRS="Desktop|Documents|Downloads|Pictures|Music|Videos|Public|Templates|Library|Applications"
-
-# Remove all dotfiles and dirs except preserved ones
-find "${HOME}" -maxdepth 1 -mindepth 1 \
-    -not -regex ".*/\(${KEEP_DIRS}\)" \
-    -exec rm -rf {} + 2>/dev/null || true
+# Remove every entry of $HOME (dotfiles included) except the preserved dirs.
+# A `case` match, not `find -regex`: `|` is a literal in find's default regex
+# (GNU emacs syntax, BSD basic syntax), so the old pattern preserved nothing
+# and wiped ~/Desktop, ~/Library, ~/Pictures... (bash 3.2 compatible).
+for _p in "${HOME}"/* "${HOME}"/.[!.]* "${HOME}"/..?*; do
+    [ -e "$_p" ] || [ -L "$_p" ] || continue
+    case "${_p##*/}" in
+        Desktop|Documents|Downloads|Pictures|Music|Videos|Public|Templates|Library|Applications) continue ;;
+    esac
+    rm -rf "$_p" 2>/dev/null || true
+done
 {{- if eq .machine_profile "mac-pro" }}
 
 # mac-pro: Documents and Downloads are work scratch space — empty them too.

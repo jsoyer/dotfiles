@@ -140,8 +140,8 @@ pyenv-virtualenvwrapper
 rbenv
 jenv
 
-# Retired agent stacks (2026-12-02): Orca GUI and cursor-agent never come back.
-# retire-agent-stacks uninstalls them; the Cursor IDE cask ("cursor") stays.
-stablyai/orca/orca
-stablyai/orca
+# Retired agent stacks (2026-12-02): cursor-agent never comes back.
+# retire-agent-stacks uninstalls it; the Cursor IDE cask ("cursor") stays.
+# The Orca GUI (stablyai/orca) is NOT blacklisted: the work MacBook Air
+# (Brewfile_pro) keeps it; retire-agent-stacks removes it from every other Mac.
 cursor-cli
