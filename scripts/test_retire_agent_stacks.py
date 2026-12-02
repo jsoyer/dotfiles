@@ -384,9 +384,9 @@ class RemovalMacOS(unittest.TestCase):
     def test_keep_orca_gui_ignored_on_linux(self):
         sb = Sandbox(self)
         sb.with_orca()
-        r = sb.run(RETIRE_KEEP_ORCA_GUI="1")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse((sb.sys / "opt/orca").exists())
+        # The macOS-only flag must not hide Linux Orca leftovers.
+        r = sb.run("--check", RETIRE_KEEP_ORCA_GUI="1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
 
 class NoReinstall(unittest.TestCase):
