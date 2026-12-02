@@ -120,7 +120,7 @@ do_status() {
   if [[ -n "$p" ]]; then
     printf '  Binary   : %s (%s)\n' "$p" "$("$p" --version 2>/dev/null | head -1 || echo unknown)"
   else
-  printf '  Binary   : %smissing%s (run: agentctl install t3)\n' "$c_r" "$c_0"
+    printf '  Binary   : %smissing%s (run: agentctl install t3)\n' "$c_r" "$c_0"
   fi
   if have_systemd_user; then
     printf '  Service  : %s / %s\n' "$(sstate systemctl --user is-active "$SERVICE")" \
