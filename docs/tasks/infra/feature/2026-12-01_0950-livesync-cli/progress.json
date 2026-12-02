@@ -1,0 +1,80 @@
+{
+  "prd": "docs/tasks/infra/feature/2026-12-01_0950-livesync-cli/spec.md",
+  "created": "2026-12-01T09:50:00+01:00",
+  "sprint_0": {
+    "title": "Prérequis manuels (Jérôme, hors exécution d'agent) : retrait de Varonis/ du coffre et du dépôt jsoyer (diff, suppression dans Obsidian, commit, purge d'historique facultative), éléments 1Password LiveSync-Noxys/-Jsoyer/-Varonis, bases et utilisateurs CouchDB CLI par coffre, clés de déploiement + règle anti force-push, Syncthing retiré du coffre",
+    "status": "not_started",
+    "owner": "user"
+  },
+  "sprints": [
+    {
+      "id": 1,
+      "file": "sprints/01-epinglage-reglages.md",
+      "title": "Épinglage et réglages (pin.env, settings.base.json, livesync-settings)",
+      "status": "not_started",
+      "depends_on": [],
+      "batch": 1,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 2,
+      "file": "sprints/02-installateur-enveloppe-desinstallation.md",
+      "title": "Installateur, enveloppe et désinstallation (mode cli)",
+      "status": "not_started",
+      "depends_on": [
+        1
+      ],
+      "batch": 2,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 3,
+      "file": "sprints/03-demon-linux-mises-a-jour.md",
+      "title": "Mode démon Linux, mises à jour, agentsvc",
+      "status": "not_started",
+      "depends_on": [
+        1,
+        2
+      ],
+      "batch": 3,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 4,
+      "file": "sprints/04-sauvegarde-github.md",
+      "title": "Sauvegarde GitHub par coffre depuis un hôte unique (vault-git-backup)",
+      "status": "not_started",
+      "depends_on": [
+        1,
+        2
+      ],
+      "batch": 3,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 5,
+      "file": "sprints/05-integration-chezmoi-ct-docs.md",
+      "title": "Intégration chezmoi, CT d'agents, CI et documentation",
+      "status": "not_started",
+      "depends_on": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "batch": 4,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false,
+      "gate": "grille de déploiement manuelle (spec.md §20, sprint 5 Deployment grid)"
+    }
+  ]
+}
