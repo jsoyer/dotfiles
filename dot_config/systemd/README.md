@@ -317,9 +317,9 @@ and holds the live panes. Only the update timer is managed here, and it runs at
 a new server process — better when you are not typing into them.
 
 cursor-agent/cursor-worker, Orca and Happy are retired (2026-12-02): their
-units are no longer shipped, and `retire-agent-stacks` (run by chezmoi) stops
-and removes the ones still installed. See `dot_local/bin/README.md`,
-*Retired stacks*.
+units are no longer shipped. `retire-agent-stacks` (run by chezmoi) cleans up
+user-scoped Cursor units and reports any remaining Orca or Happy system files
+for an administrator. See `dot_local/bin/README.md`, *Retired stacks*.
 
 ### Restart hardening
 
