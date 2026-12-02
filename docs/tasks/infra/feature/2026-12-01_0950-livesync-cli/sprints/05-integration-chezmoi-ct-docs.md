@@ -1,4 +1,4 @@
-# Sprint 5: Intégration chezmoi, CT d'agents, CI et documentation
+# Sprint 5: Intégration chezmoi, CT d'agents, CI, bump automatisé et documentation
 
 ## Meta
 
@@ -18,22 +18,29 @@ marqueur d'hôte interdit, script `run_onchange` qui appelle `livesync-setup` /
 `livesync-settings` / `vault-git-backup --install-timer` pour chaque coffre en
 respectant l'opt-out, installation sur les CT d'agents (sans chezmoi) via
 `agent-host-setup --livesync NAME[,NAME…]`, câblage CI de tous les tests,
-documentation. **Aucun nom d'hôte** dans les modèles ni les scripts : tout ce qui
-distingue un hôte est une donnée.
+workflow hebdomadaire de **bump d'épinglage proposé** (`livesync-bump.yml`, spec D19 :
+une seule PR, fusion manuelle), documentation. **Aucun nom d'hôte** dans les modèles ni les scripts : tout ce qui
+distingue un hôte est une donnée (y compris le rôle constructeur/récepteur de
+`livesync-update`, données `build` et `push_to` écrites dans
+`~/.config/livesync-cli/update.env`). Reprises de la PR #90 (spec §21) : l'étape 9
+d'`agent-host-setup` (hunk appliqué puis placé derrière `--livesync`) et la section
+README « Self-hosted LiveSync CLI: livesync-update » (réécrite) ; le hunk
+`.chezmoiignore.tmpl` de la PR #90 est **rejeté** (`livesync-update` sert aussi sur macOS).
 
 ## File Boundaries
 
 ### Creates (new files)
 
 - `.chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl` — installation pilotée par les données chezmoi
-- `scripts/test_livesync_chezmoi.py` — rendu des modèles par profil, ignore, CT, docs
+- `scripts/test_livesync_chezmoi.py` — rendu des modèles par profil, ignore, CT, docs, workflow de bump
+- `.github/workflows/livesync-bump.yml` — bump d'épinglage hebdomadaire proposé en PR (spec §12, D19)
 
 ### Modifies (can touch)
 
 - `.chezmoi.toml.tmpl` — bloc `[data.livesync]`
 - `.chezmoiignore.tmpl` — Windows : tout LiveSync ignoré ; non-Linux : scripts/unités Linux seulement ignorés
 - `.github/workflows/validate.yml` — tests des sprints 3–5 + données `livesync` dans la config chezmoi factice (`:101-125`)
-- `dot_local/bin/executable_agent-host-setup` — option `--livesync NAME[,NAME…]` (étape d'installation en mode démon)
+- `dot_local/bin/executable_agent-host-setup` — option `--livesync NAME[,NAME…]` (étape 9, reprise du hunk de la PR #90 `e69e776a`, rendue opt-in)
 - `scripts/test_agent_host_setup.py` — cas `--livesync` (dry-run, check)
 - `dot_local/bin/README.md` — section « Self-hosted LiveSync CLI » + liste de copie CT (`:1137-1150`)
 - `docs/GENERATED_CONFIG.md` — section « LiveSync settings »
@@ -41,11 +48,12 @@ distingue un hôte est une donnée.
 ### Read-Only (reference but do NOT modify)
 
 - `dot_local/bin/executable_livesync-setup`, `dot_local/bin/executable_livesync`, `dot_local/bin/executable_livesync-settings`, `dot_local/bin/executable_livesync-uninstall` — interfaces (sprints 1–3)
-- `dot_local/bin/executable_update-livesync-cli` — sprint 3
+- `dot_local/bin/executable_livesync-update`, `dot_local/share/livesync-cli/runtime/package-lock.json` — sprint 1 (charge utile, `update.env`)
 - `dot_local/bin/executable_vault-git-backup` — sprint 4
 - `dot_local/share/livesync-cli/pin.env`, `dot_local/share/livesync-cli/settings.base.json` — hachages à inclure dans le script `run_onchange` (liste complète : contrat « commentaires de hachage » ci-dessous)
 - `.chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl` — modèle : `lookPath "op"`, compte `op` connecté, pas d'invite sous `CHEZMOI_AUTOUPDATE=1`
 - `.chezmoiscripts/02-install/run_onchange_after_15-install-docker.sh.tmpl` — modèle d'opt-in par donnée
+- `.github/workflows/aictx-auto-release.yml` — seul robot existant (modèle `RELEASE_PAT` : **non** repris, D19 choisit `GITHUB_TOKEN` + `workflow_dispatch`)
 - `scripts/test_chezmoi_consistency.py` — garde « les scripts d'apply se basent sur `machine_profile` » (`:75`) : à respecter
 - `scripts/test_livesync_cli.py`, `scripts/test_livesync_daemon.py`, `scripts/test_vault_git_backup.py` — à câbler dans la CI
 
@@ -59,6 +67,8 @@ après réponse « oui » à l'invite) :
 ```toml
 [data.livesync]
     deny = false
+    build = true      # false = récepteur (LIVESYNC_BUILD=0, chien de garde sensible à l'E/S comme `REDACTED-HOST`, ou mémoire < 1 900 000 kio, D18)
+    push_to = []      # hôtes SSH récepteurs poussés par ce constructeur (données, jamais code)
     vaults = [
       { name = "noxys",  path = "", mirror = true, backup = false },
       { name = "jsoyer", path = "", mirror = true, backup = false },
@@ -90,6 +100,10 @@ après réponse « oui » à l'invite) :
       `freebsd`, `windows` restent à `off` forcé par `livesync-setup`) ⇒ `noxys`, `jsoyer`
       avec `mirror = true` ; **`varonis` jamais** (postes seulement, spec U14) ;
   - `backup = false` partout ; `deny = false`.
+- `build` (défaut `true`) et `push_to` (défaut `[]`, entrées `^[A-Za-z0-9._@-]+$`, sinon
+  ignorées avec un message) ne sont **jamais** générés autrement qu'à leur défaut :
+  saisie manuelle (grille : `REDACTED-HOST` récepteur, son constructeur lui pousse la
+  charge utile) ; conservés tels quels comme `vaults`.
 - Les modèles lisent toujours via `dig "livesync" "vaults" list .` (une config sans
   le bloc ne casse pas le rendu). Nom invalide (hors `^[a-z0-9][a-z0-9-]{0,31}$`)
   ⇒ entrée ignorée avec un message dans le script rendu.
@@ -105,18 +119,21 @@ après réponse « oui » à l'invite) :
 - `vaults` vide ⇒ aucune installation (hors marqueur), mais le contrôle « retiré de
   la liste » ci-dessous s'exécute quand même (il est fait avant toute sortie
   anticipée autre que `deny`, profil exclu et opt-out d'hôte) ;
-- **propriétaire du bump** (spec §6) : sous Linux, si une charge utile existe déjà
-  (`~/.local/lib/livesync-cli/current`), que `update-livesync-cli` est présent **et**
-  que la liste contient au moins une entrée valide (hors opt-out), le
-  script l'appelle **une fois avant la boucle** (reconstruction, bascule, redémarrage
-  des instances actives, retour arrière et alerte) ; les appels `livesync-setup`
-  qui suivent voient « à jour » et ne basculent rien ; macOS (pas de démon) garde
-  `livesync-setup` seul ;
-- commentaires de hachage : `pin.env`, `settings.base.json`, et les scripts
-  `livesync-setup`, `livesync`, `livesync-settings`, `livesync-uninstall`,
-  `update-livesync-cli`, `vault-git-backup`, la politique `vault-gitignore`, et les modèles d'unités (`livesync-mirror@.service`,
-  `update-livesync-cli.service/.timer`, `vault-git-backup@.service/.timer`) (un bump
-  relance le script) ;
+- **`update.env`** : si la liste contient au moins une entrée valide, le script écrit
+  `~/.config/livesync-cli/update.env` (0600, publication atomique) avec
+  `LIVESYNC_BUILD=0|1` et `LIVESYNC_PUSH_TO="…"` depuis `build`/`push_to` ; liste vide
+  ⇒ fichier non touché ;
+- **propriétaire du bump** (spec §6, D15) : si une charge utile existe déjà
+  (`~/.local/lib/livesync-cli/current`), que `livesync-update` est présent **et**
+  que la liste contient au moins une entrée valide (hors opt-out), le script
+  l'appelle **une fois avant la boucle** (Linux et macOS : reconstruction ou attente
+  de poussée, bascule, redémarrage des instances actives, retour arrière, alerte,
+  poussée aux récepteurs) ; les `livesync-setup` qui suivent voient « à jour » ;
+- commentaires de hachage : `pin.env`, `runtime/package.json`,
+  `runtime/package-lock.json`, `settings.base.json`, et les scripts
+  `livesync-update`, `livesync-setup`, `livesync`, `livesync-settings`, `livesync-uninstall`,
+  `vault-git-backup`, la politique `vault-gitignore`, et les modèles d'unités (`livesync-mirror@.service`,
+  `vault-git-backup@.service/.timer`) (un bump relance le script) ;
 - opt-out : si `~/.local/state/livesync-cli/opt-out` (hôte) existe ⇒ message
   « désinstallé volontairement », `exit 0` ; sinon, par entrée, si
   `~/.local/state/livesync-cli/opt-out.d/$name` existe ⇒ ce coffre est sauté avec
@@ -149,13 +166,15 @@ après réponse « oui » à l'invite) :
 - aucune valeur secrète dans le modèle ni dans sa sortie ; **aucun nom d'hôte**.
 
 **`.chezmoiignore.tmpl`** :
-- Windows : `.local/bin/livesync`, `.local/bin/livesync-*`,
-  `.local/bin/update-livesync-cli`, `.local/bin/vault-git-backup`,
-  `.local/share/livesync-cli` ;
-- non-Linux (macOS) : `.local/bin/update-livesync-cli`,
-  `.local/bin/vault-git-backup`, `.local/share/livesync-cli/*.service`,
-  `.local/share/livesync-cli/*.timer` (macOS garde `livesync`, `livesync-setup`,
-  `livesync-settings`, `livesync-uninstall`, `pin.env`, `settings.base.json`).
+- Windows : `.local/bin/livesync`, `.local/bin/livesync-*` (dont `livesync-update`),
+  `.local/bin/vault-git-backup`, `.local/share/livesync-cli` ;
+- non-Linux (macOS) : `.local/bin/vault-git-backup`,
+  `.local/share/livesync-cli/*.service`, `.local/share/livesync-cli/*.timer`,
+  `.local/share/livesync-cli/*.path` (macOS
+  garde `livesync`, `livesync-setup`, `livesync-settings`, `livesync-uninstall`,
+  **`livesync-update`** (construit la charge utile des postes), `pin.env`,
+  `runtime/`, `settings.base.json`) ; la ligne `.local/bin/livesync-update` de la
+  liste « Linux seulement » proposée par la PR #90 n'est **pas** reprise (test).
 
 **Amorçage des hôtes sans écran sans chezmoi** (spec U17, D13, §20 étape 3 ;
 documenté dans `dot_local/bin/README.md`) : **A (recommandé)** installer chezmoi,
@@ -165,8 +184,12 @@ documenté dans `dot_local/bin/README.md`) : **A (recommandé)** installer chezm
 script `run_onchange`) ; **B (repli)** `agent-host-setup --livesync` ci-dessous,
 depuis un clone à un SHA noté ; les bumps exigent une recopie.
 
-**`agent-host-setup --livesync NAME[,NAME…]`** (amorçage B, CT sans chezmoi) : étape finale
-optionnelle ; noms validés un par un (regex d'instance ; `varonis` refusé d'emblée, code 4, spec U14, et de toute façon refusé par `livesync-setup`) ; pour chacun
+**`agent-host-setup --livesync NAME[,NAME…]`** (amorçage B, CT sans chezmoi) : étape 9,
+code de départ = hunk de la PR #90 (diff de `4bc0b148` à `e69e776a` sur
+`dot_local/bin/executable_agent-host-setup`, appliqué par `git apply`), puis modifié :
+**sans `--livesync`, l'étape ne fait rien** (rejet de l'installation par défaut de la
+PR #90 : opt-in par hôte, CT 205 non cible, U20) ; `livesync-cli` remplacé par
+`livesync-setup`/`livesync` ; optionnelle ; noms validés un par un (regex d'instance ; `varonis` refusé d'emblée, code 4, spec U14, et de toute façon refusé par `livesync-setup`) ; pour chacun
 `livesync-setup --mode daemon --instance NAME` (Node : chaîne du sprint 2 ; le
 `node = "lts"` de mise y suffit normalement) ; aucune option de sauvegarde (le
 pousseur est `REDACTED-HOST`, géré par chezmoi) ; `--check` affiche une ligne
@@ -176,7 +199,7 @@ commande stdin **suivie** de `livesync-setup --mode daemon --instance <n>` à re
 (idempotent : amorçage et activation se font à ce second passage) :
 `op item get LiveSync-<Nom> --vault Private --fields label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format json | ssh <ct> livesync-settings render --instance <n> --from-stdin`.
 Liste de copie du README (`dot_local/bin/README.md:1137-1150`) : ajouter
-`livesync livesync-setup livesync-settings livesync-uninstall update-livesync-cli
+`livesync livesync-setup livesync-settings livesync-uninstall livesync-update
 vault-git-backup` et `install -Dm644 dot_local/share/livesync-cli/* ~/.local/share/livesync-cli/`.
 
 **Politique agents** (à documenter dans `dot_local/bin/README.md`) : hôte démon ⇒
@@ -203,16 +226,18 @@ autres coffres.
 
 - [ ] Test d'abord (RED) dans `scripts/test_livesync_chezmoi.py` ; les cas de rendu utilisent `chezmoi execute-template --source <racine> --override-data '<json>'` quand `chezmoi` est présent (CI l'installe), sinon `skipTest` explicite, **sauf** si `LIVESYNC_REQUIRE_CHEZMOI=1` ou `CI` est posé : chezmoi absent ⇒ échec (jamais un faux vert) ; puis implémentation.
 - [ ] `.chezmoi.toml.tmpl` : bloc `[data.livesync]` selon le contrat ; tests de rendu `--init` : `rpi` + `livesync_enable=true` ⇒ `noxys`, `jsoyer` en `mirror = true`, pas de `varonis` ; `mac-personal` + vrai ⇒ trois coffres en `mirror = false` ; `package_profile=base`/`mac-pro`/`CI=true` ⇒ liste vide sans invite (les autres cas rendus sous `env -u CI`) ; `package_profile=base` + `machine_profile=debian` avec un bloc `[data.livesync]` existant (amorçage A) ⇒ bloc réémis tel quel ; données existantes (coffre supplémentaire ajouté, `backup = true`, `deny = true`) ⇒ réémises à l'identique ; l'existant (`install_docker`, profils) ne change pas (diff du rendu pour un profil sans LiveSync = seulement le bloc ajouté).
-- [ ] Script `run_onchange_after_livesync-cli.sh.tmpl` : rendu pour chaque profil poste avec des entrées `mirror = true` ⇒ uniquement `--mode cli`, **jamais** `daemon` ni `--vault` ; `rpi` + `mirror = true` ⇒ `--mode daemon` par coffre ; `darwin` ⇒ `cli` ; liste vide ⇒ aucun appel (ni `livesync-setup` ni `update-livesync-cli`) ; Windows/`mac-pro` ⇒ vide ; `package_profile=base` + `debian` + deux coffres `mirror = true` ⇒ deux `--mode daemon` (amorçage A) ; présence des hachages ; sous Linux avec charge utile existante, `update-livesync-cli` appelé une seule fois et avant tout `livesync-setup` (test de rendu) ; garde opt-out avant tout appel ; `bash -n` sur le rendu ; respecte `test_chezmoi_consistency.py` (profil via `includeTemplate "machine-profile"`).
+- [ ] Script `run_onchange_after_livesync-cli.sh.tmpl` : rendu pour chaque profil poste avec des entrées `mirror = true` ⇒ uniquement `--mode cli`, **jamais** `daemon` ni `--vault` ; `rpi` + `mirror = true` ⇒ `--mode daemon` par coffre ; `darwin` ⇒ `cli` ; liste vide ⇒ aucun appel (ni `livesync-setup` ni `livesync-update`) et `update.env` non écrit ; Windows/`mac-pro` ⇒ vide ; `package_profile=base` + `debian` + deux coffres `mirror = true` ⇒ deux `--mode daemon` (amorçage A) ; présence des hachages ; avec charge utile existante (Linux et `darwin`), `livesync-update` appelé une seule fois et avant tout `livesync-setup` (test de rendu) ; `build = false` + `push_to = ["h1"]` ⇒ `update.env` contient `LIVESYNC_BUILD=0` et `LIVESYNC_PUSH_TO="h1"` (exécution simulée), entrée `push_to` invalide ignorée ; garde opt-out avant tout appel ; `bash -n` sur le rendu ; respecte `test_chezmoi_consistency.py` (profil via `includeTemplate "machine-profile"`).
 - [ ] `deny = true` sur profil de paquets `base` (et `mac-pro`) ⇒ le rendu pose quand même le marqueur, aucun autre appel.
 - [ ] Profil `rpi` + `mirror = true` mais `DISPLAY` défini (ou `~/.config/obsidian` présent) à l'exécution ⇒ `--mode cli` et message, jamais `daemon`.
 - [ ] Ordre : dans le rendu, l'appel `livesync-settings render` d'un coffre précède son `livesync-setup` (test sur le journal d'argv) ; `agent-host-setup --livesync` affiche la commande de relance après la commande stdin.
 - [ ] Simulation d'exécution du rendu (bac à sable : faux `livesync-setup`, `livesync-settings`, `op`, `vault-git-backup` qui journalisent argv) : opt-out d'hôte ⇒ aucun appel ; `opt-out.d/noxys` seul ⇒ `jsoyer` traité, `noxys` sauté ; `deny = true` ⇒ marqueur créé, aucun appel ; `op` absent ⇒ pas de `render` ; `render` appelé avec `--from-op` sans valeur de secret en argv ; `backup = true` sans `backup.env` ⇒ pas d'`--install-timer` ; échec de `livesync-setup` sur `noxys` ⇒ `jsoyer` traité quand même, code 0 ; instance installée absente de la liste ⇒ message, aucun `livesync-uninstall`.
-- [ ] Aucun nom d'hôte : test textuel sur le modèle `run_onchange`, le bloc `[data.livesync]` de `.chezmoi.toml.tmpl` et `agent-host-setup` (`REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `openbot`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) ; pas de `.chezmoi.hostname` dans le modèle `run_onchange`.
+- [ ] Aucun nom d'hôte : test textuel sur le modèle `run_onchange`, le bloc `[data.livesync]` de `.chezmoi.toml.tmpl` et `agent-host-setup` (`REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `openbot`, `orcadev`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) ; pas de `.chezmoi.hostname` dans le modèle `run_onchange`.
 - [ ] `.chezmoiignore.tmpl` : règles du contrat ; test de rendu pour `windows`, `darwin`, `linux`.
-- [ ] `agent-host-setup --livesync noxys,jsoyer` : option, aide, étape, ligne `--check` ; tests ajoutés à `scripts/test_agent_host_setup.py` (dry-run montre deux appels `livesync-setup --mode daemon --instance …` ; un nom invalide dans la liste ⇒ refus avant toute action ; sans l'option rien ne change). Tests existants verts.
+- [ ] `.github/workflows/livesync-bump.yml` selon le contrat spec §12 (D19). Tests dans `scripts/test_livesync_chezmoi.py` : YAML lu par `yaml` s'il existe, sinon assertions textuelles ; `on.schedule` hebdomadaire et `workflow_dispatch` ; `permissions: {}` au niveau du workflow et exactement `contents: write`, `pull-requests: write`, `actions: write` au job ; aucune occurrence de `secrets.`, `gh pr merge`, `--auto`, `set -x` ; aucune expression `${{ … }}` dans un `run:` hormis `github.token` passé par `env:` ; motif de tag identique à `pin.env` (INVARIANTS) ; appel `livesync-update --refresh-lock` et `gh workflow run validate.yml --ref livesync/pin-bump` ; branche poussée = `livesync/pin-bump` seulement (le seul `--force-with-lease` vise cette branche, jamais `main`). Exécution simulée du script de l'étape principale (gardé inline dans le YAML ; le test l'extrait et le lance dans un bac à sable) avec faux `gh` (tags `1.0.53-cli`, `1.0.54-cli`, `1.0.55-beta1-cli`, `1.0.54-patch1-cli`), faux `git`, faux `npm` : choisit `1.0.54-patch1-cli`, réécrit `pin.env`, ouvre une PR si aucune, met à jour sinon (jamais deux) ; tag courant déjà le plus récent ⇒ aucun `git push` ni `gh pr`.
+- [ ] `agent-host-setup --livesync noxys,jsoyer` (étape 9 reprise de la PR #90) : option, aide, étape, ligne `--check` ; sans `--livesync`, ni `livesync-update` ni `livesync-setup` appelés (test, rejet du défaut PR #90) ; tests ajoutés à `scripts/test_agent_host_setup.py` (dry-run montre deux appels `livesync-setup --mode daemon --instance …` ; un nom invalide dans la liste ⇒ refus avant toute action ; sans l'option rien ne change). Tests existants verts.
+- [ ] Clé de poussée (U21) dans `scripts/test_livesync_chezmoi.py` : le README contient une ligne `authorized_keys` qui correspond à `command="/usr/(local/)?bin/rrsync -wo /[^"]*/\.local/share/livesync-cli/incoming",restrict,from="` ; toute ligne du README portant `from="…"` et `ssh-ed25519`/`ssh-rsa` porte aussi `command="/usr/(local/)?bin/rrsync -wo` (chemin absolu) ; `.chezmoiignore.tmpl` ignore `.local/share/livesync-cli/*.path` hors Linux.
 - [ ] `.github/workflows/validate.yml` : ajouter `python3 scripts/test_livesync_daemon.py`, `python3 scripts/test_vault_git_backup.py`, `python3 scripts/test_livesync_chezmoi.py` à l'étape « Host tool scripts » ; ajouter `[data.livesync]` (`vaults = []`, `deny = false`) à la config chezmoi factice (`:101-125`) pour que la boucle `execute-template` rende les nouveaux modèles.
-- [ ] `dot_local/bin/README.md` : section « Self-hosted LiveSync CLI » (rôle, coffres et ensembles par défaut, modes, profils, marqueur `deny`, disposition disque par coffre, commandes `livesync-setup/--check`, `livesync --instance`, `livesync-settings` via op ou stdin, `update-livesync-cli`, `livesync-uninstall` + `--force` pour réinstaller, `vault-git-backup init/run/--readonly-clone` (commit seul, politique `.obsidian` et copie des `data.json` avant le premier `pull` sur un clone Obsidian), garde `Varonis/`, refus Syncthing, linger, amorçage A/B des hôtes sans chezmoi, politique agents, coexistence avec `ob`) ; liste de copie CT mise à jour (dont `dot_local/share/livesync-cli/vault-gitignore`).
+- [ ] `dot_local/bin/README.md` : section « Self-hosted LiveSync CLI » (rôle, coffres et ensembles par défaut, modes, profils, marqueur `deny`, disposition disque par coffre, commandes `livesync-setup/--check`, `livesync --instance`, `livesync-settings` via op ou stdin, `livesync-update` (texte de départ : section de la PR #90, corrigée : version épinglée et bump par commit, disposition `releases/current/previous`, crochet `agents-update`, récepteur `build = false` / constructeur `push_to`, clé du constructeur confinée sur le récepteur par la ligne `authorized_keys` `command="/usr/bin/rrsync -wo /home/<utilisateur>/.local/share/livesync-cli/incoming",restrict,from="<IP tailnet de REDACTED-HOST>" ssh-ed25519 …` avec vérification manuelle `test -x /usr/bin/rrsync` et repli `/usr/local/bin/rrsync` (spec §12, U21), activation locale par `livesync-incoming.path`, garde matérielle réduite à la construction), `livesync-uninstall` + `--force` pour réinstaller, `vault-git-backup init/run/--readonly-clone` (commit seul, politique `.obsidian` et copie des `data.json` avant le premier `pull` sur un clone Obsidian), garde `Varonis/`, refus Syncthing, linger, amorçage A/B des hôtes sans chezmoi, politique agents, coexistence avec `ob`) ; liste de copie CT mise à jour (dont `dot_local/share/livesync-cli/vault-gitignore`).
 - [ ] `docs/GENERATED_CONFIG.md` : section « LiveSync settings » (source = élément 1Password `LiveSync-<Nom>` + `settings.base.json`, cible `~/.config/livesync-cli/<coffre>/settings.json` 0600, `.bak`, surcharges par appareil, chemin stdin pour les hôtes sans `op`, rotation).
 - [ ] Recopier la grille de déploiement ci-dessous dans les Agent Notes avec les cases vides pour Jérôme.
 
@@ -222,10 +247,12 @@ autres coffres.
 - [ ] Sprint 0 (b)–(c) : `Varonis/` supprimé du coffre `Jsoyer` dans Obsidian (propagé à la base `jsoyer`), retrait de `Varonis/`, `.stfolder`, `.stignore` commité dans `jsoyer/obsidian-vault`.
 - [ ] Sprint 0 (d), facultatif : sauvegarde `git clone --mirror` puis `git filter-repo --path Varonis --invert-paths` + force-push par Jérôme, avant la règle anti force-push ; clones refaits.
 - [ ] Sprint 0 : éléments `LiveSync-Noxys`, `LiveSync-Jsoyer`, `LiveSync-Varonis`, bases et utilisateurs CouchDB CLI créés.
+- [ ] Récepteur `REDACTED-HOST` (PR #90 : son chien de garde redémarre sous l'E/S de `npm`), **avant** le canari ci-dessous : vérification manuelle `test -x /usr/bin/rrsync` sur `REDACTED-HOST` (sinon repli spec §12, chemin `/usr/local/bin/rrsync` dans `command=`) puis clé dédiée de `REDACTED-HOST` autorisée sur `REDACTED-HOST` par la seule ligne `rrsync -wo` (spec Q7, U21) ; `ssh REDACTED-HOST true` avec cette clé refusé (pas de shell) ; `livesync-update --check` sur `REDACTED-HOST` affiche `build=yes` (sinon arrêt, question à Jérôme) ; données de `REDACTED-HOST` : `noxys`, `jsoyer` en `mirror = false` et `push_to = ["REDACTED-HOST"]`, `chezmoi apply` (construction en `nice`/`ionice`) ; données `build = false` sur `REDACTED-HOST` ; `livesync-update --check` sur les deux ; release identique après une poussée ; aucun `npm` lancé sur `REDACTED-HOST` (`update.log`).
 - [ ] Pi canari `REDACTED-HOST` : `chezmoi apply` → `livesync-setup --check --instance noxys` et `--instance jsoyer` verts ; note Mac → `~/vaults/noxys` ≤ 60 s ; fichier Pi → Obsidian ≤ 60 s.
 - [ ] Canari 2b (**porte** : aucun autre hôte démon avant qu'elle passe) : arrêter le démon de `REDACTED-HOST`, modifier une note depuis le Mac, toucher (mtime postérieur d'au moins 60 s à l'édition du Mac, contenu ancien) la même note sur le Pi, redémarrer : la version du Mac l'emporte ou un conflit apparaît ; sinon désactiver le démon et rouvrir D6 (spec §20).
+- [ ] CT 205 (`orcadev`, inclus par la PR #90) : **non cible** (U20) — aucune donnée, aucun `--livesync` ; vérifier qu'aucun `~/.local/lib/livesync-cli` n'y existe.
 - [ ] CT 211, puis CT 210 et CT 207 (`openbot`) : amorçage A (chezmoi minimal, spec §20 étape 3) ou, en repli, B (`agent-host-setup --livesync noxys,jsoyer` depuis un clone à SHA noté : ____) ; réglages par stdin ; `livesync-setup --check` vert ; code 1 `linger` ⇒ commande affichée lancée en root ; même essai que le canari.
-- [ ] VM 302 (`REDACTED-HOST`) : `chezmoi data` montre un profil sans écran (sinon `cli`) ; coffres ajoutés ; `chezmoi apply` ; `--check` vert ; puis `REDACTED-HOST`.
+- [ ] VM 302 (`REDACTED-HOST`) : `chezmoi data` montre un profil sans écran (sinon `cli`) ; coffres ajoutés ; `chezmoi apply` ; `--check` vert ; puis `REDACTED-HOST` en récepteur (`build = false`, `rrsync` présent et clé de `REDACTED-HOST` autorisée par la ligne `rrsync -wo`, `push_to = ["REDACTED-HOST", "REDACTED-HOST"]` sur `REDACTED-HOST`, poussée vérifiée avant son `chezmoi apply`).
 - [ ] Mac : trois coffres en CLI ; `livesync --instance varonis sync && livesync --instance varonis ls | head` ; aucune unité/LaunchAgent LiveSync.
 - [ ] `livesync-uninstall --instance noxys --yes` puis `--instance jsoyer --yes` sur le canari, puis `chezmoi apply` ⇒ rien réinstallé ; `livesync-setup --force --instance noxys` (puis `--instance jsoyer`) ⇒ réinstallé.
 - [ ] Garde `Varonis/` : `mkdir ~/vaults/jsoyer/Varonis` sur le canari ⇒ redémarrage du démon refusé (code 4, une alerte) ; dossier retiré ⇒ redémarrage OK.
@@ -233,6 +260,8 @@ autres coffres.
 - [ ] Autres clones : sous Linux `vault-git-backup --readonly-clone <chemin>`; sur macOS (`vault-git-backup` est Linux seulement, §8) : à la main `git -C <chemin> remote set-url --push origin DISABLED` (spec §20 étape 7).
 - [ ] Repli `REDACTED-HOST` (spec §20 étape 9) : non exécuté par défaut ; seulement si `REDACTED-HOST` est hors service depuis plus de 72 h, en suivant la spec.
 - [ ] Hôtes interdits : hôtes chezmoi ⇒ `deny = true` dans leurs données, `chezmoi apply` ⇒ marqueur `~/.config/livesync-cli/deny` ; hôtes exclus sans chezmoi (`REDACTED-HOST`, `REDACTED-HOST`, serveurs du spec §3) ⇒ marqueur posé à la main (commande spec §20 étape 8, documentée dans le README).
+- [ ] Bump : réglage du dépôt « Allow GitHub Actions to create and approve pull requests » activé ; `gh workflow run livesync-bump.yml` ⇒ aucune PR si l'épinglage est à jour, sinon une PR `livesync/pin-bump` avec CI `validate.yml` lancée ; fusion manuelle seulement ; après fusion, canari `REDACTED-HOST` vérifié avant les autres hôtes.
+- [ ] Pendant une construction sur `REDACTED-HOST`, `vault-git-backup run` journalise « construction en cours » et le passage suivant sauvegarde normalement.
 - [ ] `varonis` : présent sur les postes seulement ; `chezmoi data` d'aucun hôte sans écran ne le liste.
 
 ## Acceptance Criteria
@@ -244,16 +273,17 @@ autres coffres.
 - [ ] Rendu pour le profil `mac-pro` ou avec `deny = true` : aucun appel à `livesync-setup`.
 - [ ] Aucun nom d'hôte du parc dans les modèles et scripts de ce sprint (test textuel).
 - [ ] `python3 scripts/test_agent_host_setup.py` et `python3 scripts/test_chezmoi_consistency.py` verts.
-- [ ] Les 5 fichiers de tests LiveSync sont lancés par `.github/workflows/validate.yml`.
+- [ ] Les 6 fichiers de tests LiveSync sont lancés par `.github/workflows/validate.yml`.
 - [ ] La boucle `execute-template` de la CI rend tous les modèles sans erreur.
+- [ ] `livesync-bump.yml` : une seule PR ouverte ou mise à jour, jamais fusionnée par le robot, aucun secret ajouté ; CI de la branche lancée par `workflow_dispatch` (tests du sprint).
 
 ## Verification
 
 - [ ] `python3 scripts/test_livesync_chezmoi.py`
-- [ ] `python3 scripts/test_agent_host_setup.py && python3 scripts/test_chezmoi_consistency.py && python3 scripts/test_livesync_settings.py && python3 scripts/test_livesync_cli.py && python3 scripts/test_livesync_daemon.py && python3 scripts/test_vault_git_backup.py`
-- [ ] `for t in test_livesync_settings test_livesync_cli test_livesync_daemon test_vault_git_backup test_livesync_chezmoi; do grep -q "scripts/$t.py" .github/workflows/validate.yml || exit 1; done`
+- [ ] `python3 scripts/test_agent_host_setup.py && python3 scripts/test_chezmoi_consistency.py && python3 scripts/test_livesync_update.py && python3 scripts/test_livesync_settings.py && python3 scripts/test_livesync_cli.py && python3 scripts/test_livesync_daemon.py && python3 scripts/test_vault_git_backup.py`
+- [ ] `for t in test_livesync_update test_livesync_settings test_livesync_cli test_livesync_daemon test_vault_git_backup test_livesync_chezmoi; do grep -q "scripts/$t.py" .github/workflows/validate.yml || exit 1; done`
 - [ ] `chezmoi execute-template --source . < .chezmoiignore.tmpl >/dev/null` (avec la config factice de la CI)
-- [ ] `! grep -nE 'REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|openbot|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|\.chezmoi\.hostname' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl`
+- [ ] `! grep -nE 'REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|openbot|orcadev|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|\.chezmoi\.hostname' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl`
 
 ## Agent Notes
 

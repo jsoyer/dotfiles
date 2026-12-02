@@ -9,19 +9,24 @@
   "sprints": [
     {
       "id": 1,
-      "file": "sprints/01-epinglage-reglages.md",
-      "title": "Épinglage et réglages (pin.env, settings.base.json, livesync-settings)",
+      "file": "sprints/01-charge-utile-livesync-update.md",
+      "title": "Charge utile épinglée — livesync-update",
       "status": "not_started",
       "depends_on": [],
       "batch": 1,
       "model": "sonnet",
       "branch": null,
-      "merged": false
+      "merged": false,
+      "pr90_reuse": [
+        "dot_local/bin/executable_livesync-update",
+        "scripts/test_livesync_update.py",
+        "hunks: dot_local/bin/executable_agents-update, scripts/test_obsidian_update.py, .github/workflows/validate.yml"
+      ]
     },
     {
       "id": 2,
-      "file": "sprints/02-installateur-enveloppe-desinstallation.md",
-      "title": "Installateur, enveloppe et désinstallation (mode cli)",
+      "file": "sprints/02-reglages-installateur-enveloppe.md",
+      "title": "Réglages, installateur d'instances, enveloppe et désinstallation (mode cli)",
       "status": "not_started",
       "depends_on": [
         1
@@ -29,12 +34,13 @@
       "batch": 2,
       "model": "sonnet",
       "branch": null,
-      "merged": false
+      "merged": false,
+      "pr90_reuse": []
     },
     {
       "id": 3,
-      "file": "sprints/03-demon-linux-mises-a-jour.md",
-      "title": "Mode démon Linux, mises à jour, agentsvc",
+      "file": "sprints/03-demon-linux-agentsvc.md",
+      "title": "Mode démon Linux et agentsvc",
       "status": "not_started",
       "depends_on": [
         1,
@@ -43,12 +49,13 @@
       "batch": 3,
       "model": "sonnet",
       "branch": null,
-      "merged": false
+      "merged": false,
+      "pr90_reuse": []
     },
     {
       "id": 4,
       "file": "sprints/04-sauvegarde-github.md",
-      "title": "Sauvegarde GitHub par coffre depuis un hôte unique (vault-git-backup)",
+      "title": "Sauvegarde GitHub unique (vault-git-backup)",
       "status": "not_started",
       "depends_on": [
         1,
@@ -57,12 +64,13 @@
       "batch": 3,
       "model": "sonnet",
       "branch": null,
-      "merged": false
+      "merged": false,
+      "pr90_reuse": []
     },
     {
       "id": 5,
       "file": "sprints/05-integration-chezmoi-ct-docs.md",
-      "title": "Intégration chezmoi, CT d'agents, CI et documentation",
+      "title": "Intégration chezmoi, CT d'agents, CI, bump automatisé et documentation",
       "status": "not_started",
       "depends_on": [
         1,
@@ -74,7 +82,18 @@
       "model": "sonnet",
       "branch": null,
       "merged": false,
-      "gate": "grille de déploiement manuelle (spec.md §20, sprint 5 Deployment grid)"
+      "gate": "grille de déploiement manuelle (spec.md §20, sprint 5 Deployment grid)",
+      "pr90_reuse": [
+        "hunk: dot_local/bin/executable_agent-host-setup (étape 9, rendue opt-in)",
+        "README (réécrit)"
+      ]
     }
-  ]
+  ],
+  "revised": "2026-12-02 (U20, U21 rrsync)",
+  "base_code": {
+    "pr": 90,
+    "head": "e69e776a2620de85aff91a47da94572d55863ecf",
+    "merge_base": "4bc0b1486de094dcd2439e12a9065a34008ed411",
+    "note": "livesync-update + crochet agents-update repris au sprint 1 ; étape 9 agent-host-setup et README au sprint 5 ; hunk .chezmoiignore.tmpl rejeté (spec §21)"
+  }
 }
