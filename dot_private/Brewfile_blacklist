@@ -145,3 +145,7 @@ jenv
 # The Orca GUI (stablyai/orca) is NOT blacklisted: the work MacBook Air
 # (Brewfile_pro) keeps it; retire-agent-stacks removes it from every other Mac.
 cursor-cli
+
+# Dead tap on the work Mac (no formula installed from it; quickemu is in
+# homebrew-core). Untrusted taps make every brew run print a trust warning.
+quickemu-project/quickemu
