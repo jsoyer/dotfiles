@@ -12,8 +12,7 @@
 # binary (client) moves to N+1 while the server stays at N → protocol mismatch
 # on the next attach (`compatible: no`) = broken terminal.
 #
-# It is also why herdr has no long-running systemd service like moshi-hook or
-# cursor-worker: only the update timer is managed here.
+# It is also why herdr has no long-running systemd service like moshi-hook: only the update timer is managed here.
 #
 set -euo pipefail
 

@@ -9,8 +9,8 @@
 # THIS SCRIPT NEVER ENABLES OR STARTS ANYTHING.
 #
 # herdr's *binary* is installed automatically (run_once_after_14-install-herdr).
-# Moshi / orca / cursor stay MANUAL (moshi-install / orca-install /
-# cursor-install). This script only runs `daemon-reload` — without it, a unit
+# Moshi stays MANUAL (moshi-install); orca / cursor are retired
+# (retire-agent-stacks). This script only runs `daemon-reload` — without it, a unit
 # modified by `chezmoi apply` stays silently inactive until the next reboot
 # while the old version keeps running.
 #
@@ -23,9 +23,6 @@
 # moshi-hook:    {{ include "dot_config/systemd/user/moshi-hook.service" | sha256sum }}
 # moshi-update:  {{ include "dot_config/systemd/user/moshi-update.service" | sha256sum }}
 # moshi-timer:   {{ include "dot_config/systemd/user/moshi-update.timer" | sha256sum }}
-# cursor-worker: {{ include "dot_config/systemd/user/cursor-worker.service.tmpl" | sha256sum }}
-# cursor-update: {{ include "dot_config/systemd/user/cursor-update.service" | sha256sum }}
-# cursor-timer:  {{ include "dot_config/systemd/user/cursor-update.timer" | sha256sum }}
 # herdr-update:  {{ include "dot_config/systemd/user/herdr-update.service" | sha256sum }}
 # herdr-timer:   {{ include "dot_config/systemd/user/herdr-update.timer" | sha256sum }}
 
@@ -38,7 +35,7 @@ systemctl --user daemon-reload || exit 0
 echo "systemd --user reloaded (agent units changed)."
 
 # Targeted reminder, only for services the user has actually enabled.
-for unit in moshi-hook.service cursor-worker.service; do
+for unit in moshi-hook.service; do
     if systemctl --user is-enabled --quiet "${unit}" 2>/dev/null; then
         echo "  ${unit} is enabled: apply the new unit with 'agentsvc restart ${unit%%-*}'"
     fi

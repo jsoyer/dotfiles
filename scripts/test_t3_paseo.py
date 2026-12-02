@@ -489,9 +489,8 @@ class Integration(unittest.TestCase):
     def test_casks_present_in_mac_host_overlay(self):
         # Brewfile_personal / Brewfile_pro are frozen legacy manifests
         # (sha256-pinned in docs/PACKAGE_BASELINE_2026-11-14.json): new casks go
-        # to the host overlay, next to the Orca cask.
+        # to the host overlay (Orca, which used to sit there, is retired).
         text = (ROOT / "dot_private" / "Brewfile_JeromeSacMiniM6").read_text()
-        self.assertIn('cask "stablyai/orca/orca"', text)
         self.assertIn('cask "t3-code"', text)
         self.assertIn('cask "paseo"', text)
 

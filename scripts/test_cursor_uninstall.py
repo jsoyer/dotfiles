@@ -30,7 +30,7 @@ class CursorUninstallTests(unittest.TestCase):
         self.stubs.mkdir()
         self.log.write_text("")
 
-        for name in ("cursor-setup", "systemctl"):
+        for name in ("systemctl",):
             stub = self.stubs / name
             stub.write_text(LOGGER)
             stub.chmod(0o755)
@@ -91,7 +91,12 @@ class CursorUninstallTests(unittest.TestCase):
 
         r = self.run_uninstall("-y")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("cursor-setup --uninstall -y", self.calls())
+        # Services are stopped before anything is removed (self-contained:
+        # cursor-setup is no longer shipped).
+        self.assertEqual(
+            self.calls()[0],
+            "systemctl --user disable --now cursor-worker.service cursor-update.timer",
+        )
         self.assertIn("systemctl --user daemon-reload", self.calls())
 
         self.assertFalse((self.bin_dir / "cursor-agent").exists())
@@ -136,14 +141,13 @@ class CursorUninstallTests(unittest.TestCase):
         return self.home / ".local/state/install-ai/opt-out/cursor"
 
     def run_install_ai(self, *args):
-        # No cursor-agent on PATH: an empty bin dir in front of a minimal PATH.
         env = {
             "HOME": str(self.home),
             "XDG_STATE_HOME": str(self.home / ".local/state"),
             "PATH": f"{self.stubs}:/usr/bin:/bin",
         }
         return subprocess.run(
-            ["bash", str(INSTALL_AI), "--dry-run", "--no-cursor-desktop", *args],
+            ["bash", str(INSTALL_AI), "--dry-run", *args],
             env=env, text=True, capture_output=True,
         )
 
@@ -153,34 +157,35 @@ class CursorUninstallTests(unittest.TestCase):
         self.assertTrue(self.opt_out().exists())
         self.assertNotIn("chezmoi forget", r.stdout)
 
-    def test_install_ai_skips_opted_out_cursor(self):
+    def test_install_ai_never_installs_cursor(self):
+        # Retired 2026-12-02: no cursor step at all, marker or not.
         (self.bin_dir / "cursor-agent").unlink()
-        self.opt_out().parent.mkdir(parents=True)
-        self.opt_out().touch()
         r = self.run_install_ai()
         out = r.stdout + r.stderr
-        self.assertIn("cursor: uninstalled on purpose", out)
         self.assertNotIn("cursor.com/install", out)
-        self.assertTrue(self.opt_out().exists())
+        self.assertNotIn("cursor-agent", out)
+        self.assertNotIn("tigervnc", out)
 
-    def test_install_ai_only_cursor_brings_it_back(self):
-        (self.bin_dir / "cursor-agent").unlink()
-        self.opt_out().parent.mkdir(parents=True)
-        self.opt_out().touch()
-        r = self.run_install_ai("--only", "cursor")
-        out = r.stdout + r.stderr
-        self.assertIn("cursor.com/install", out)
-        # --dry-run never touches state; a real run clears the marker.
-        self.assertTrue(self.opt_out().exists())
+    def test_install_ai_only_cursor_is_refused(self):
+        for name in ("cursor", "cursor-agent", "orca", "happy"):
+            with self.subTest(name=name):
+                r = self.run_install_ai("--only", name)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("retired", r.stderr)
+                self.assertNotIn("cursor.com/install", r.stdout)
 
-    def test_ignore_gates_units_on_binary_presence(self):
+    def test_cursor_units_no_longer_shipped(self):
+        units = ROOT / "dot_config/systemd/user"
+        self.assertEqual(sorted(p.name for p in units.glob("cursor-*")), [])
+        self.assertNotIn(".config/systemd/user/cursor-*", IGNORE.read_text())
+
+    def test_uninstallers_deploy_on_macos_and_survive_run_once_12(self):
+        # Not in the non-Linux ignore list, and the mac-pro wipe keeps them:
+        # retire-agent-stacks runs them on every Mac.
         text = IGNORE.read_text()
-        self.assertIn('stat (joinPath .chezmoi.homeDir ".local/bin/cursor-agent")', text)
-        self.assertIn('stat (joinPath .chezmoi.homeDir ".local/bin/moshi-hook")', text)
-
-    def test_linux_only_scope_in_ignore_and_run_once_12(self):
-        self.assertIn(".local/bin/cursor-uninstall", IGNORE.read_text())
-        self.assertIn("${HOME}/.local/bin/cursor-uninstall", RUN12.read_text())
+        for name in ("cursor-uninstall", "orca-uninstall"):
+            self.assertNotIn(f".local/bin/{name}\n", text)
+            self.assertNotIn(f"${{HOME}}/.local/bin/{name}", RUN12.read_text())
 
 
 if __name__ == "__main__":
