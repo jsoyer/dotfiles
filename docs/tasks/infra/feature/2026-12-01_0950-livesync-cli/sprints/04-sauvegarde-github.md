@@ -95,7 +95,10 @@ https sans identifiants>`, `BACKUP_BRANCH=main`. État :
   Aucune réécriture de l'historique, jamais.
 - `vault-git-backup run [--instance N] [--dry-run]` — **commit seul, jamais
   d'écriture dans le coffre** (spec D14), dans cet ordre :
-  1. verrou `flock -n` (déjà pris ⇒ code 0 « en cours ») ; opt-out ⇒ code 0
+  1. verrou `flock -n` (déjà pris ⇒ code 0 « en cours ») ; construction en cours
+     (`~/.local/state/livesync-cli/update.lock/pid` d'un PID vivant, contrat du sprint 1,
+     U20) ⇒ code 0 « construction en cours », journalisé, sans alerte, passage
+     suivant ; opt-out ⇒ code 0
      silencieux ; `backup.env` absent ⇒ code 4 ; garde `Varonis/` sur le coffre ;
   2. `git fetch origin <branch>` ; commits de `HEAD..origin/<branch>` dont l'auteur
      n'est pas l'identité de sauvegarde ⇒ une alerte qui liste SHA court + auteur
@@ -179,7 +182,7 @@ https sans identifiants>`, `BACKUP_BRANCH=main`. État :
 - [ ] `--readonly-clone` : URL de push = `DISABLED`, `git push` échoue ensuite ; idempotent.
 - [ ] `--install-timer` / `--uninstall-timer` avec faux `systemctl` : modèles copiés, `enable --now vault-git-backup@noxys.timer` puis `@jsoyer.timer` ; retrait de `noxys` laisse `jsoyer` actif ; aucun drop-in.
 - [ ] Deux coffres : `init` de `noxys` et de `jsoyer` vers deux dépôts nus distincts, chacun avec sa clé ; `run --instance noxys` ne touche ni le dépôt ni le verrou de `jsoyer`.
-- [ ] Aucun nom d'hôte du parc (`penelope`, `looping`, `diabolo`, `satanas`, `gha-runner`, `vps-noxys-ovh`, `fedora-pve`, `openbot`, `noxysdevbot`, `vmi3622893`, `bbh-network` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) dans le script ni dans les unités (test textuel).
+- [ ] Aucun nom d'hôte du parc (`penelope`, `looping`, `diabolo`, `satanas`, `gha-runner`, `vps-noxys-ovh`, `fedora-pve`, `openbot`, `orcadev`, `noxysdevbot`, `vmi3622893`, `bbh-network` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) dans le script ni dans les unités (test textuel).
 - [ ] Opt-out : marqueur présent ⇒ `run` code 0 sans action.
 - [ ] `--help` (en-tête de commentaires), `bash -n`, pas de bash4-isme (même règle que le sprint 2 par cohérence).
 
