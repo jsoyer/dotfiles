@@ -1197,146 +1197,62 @@ class UnNumeroNuApresUnTiret(unittest.TestCase):
         )
 
 
-class UnEnvoiNtfyViseLeBonSujet(unittest.TestCase):
-    """L'emetteur ntfy doit viser le bon serveur et porter le corps intact.
+class UnEnvoiTelegramPorteLeMessage(unittest.TestCase):
+    """Equivalents Telegram des anciens tests de l'emetteur retire.
 
-    Ces tests interceptent urlopen : rien ne part sur le reseau. On verifie la
-    requete construite, pas la reponse du serveur.
+    Ces tests interceptent urlopen : rien ne part sur le reseau.
     """
 
-    def _capturer(self, settings, message, titre=None):
-        """Retourne la liste des requetes qu'un envoi aurait emises."""
+    JETON = "123456789:" + "C" * 35
+
+    def _capturer(self, settings, message):
         envoyees = []
 
         def faux_urlopen(request, timeout=None):
-            envoyees.append(request)
+            envoyees.append(dict(ma.urllib.parse.parse_qsl(request.data.decode())))
             return contextlib.nullcontext()
 
         with mock.patch.object(ma.urllib.request, "urlopen", faux_urlopen):
-            ma.send_ntfy_message(settings, message, titre)
+            ma.send_telegram_message(settings, message)
         return envoyees
 
+    def _settings(self, **kw):
+        base = dict(enabled=True, bot_token=self.JETON, chat_id="-1001234567890")
+        base.update(kw)
+        return ma.TelegramConfig(**base)
+
     def test_desactive_n_emet_rien(self):
-        settings = ma.NtfyConfig(
-            enabled=False, server="https://n.test", topic="infra-nice"
-        )
-        self.assertEqual(self._capturer(settings, "coucou"), [])
+        self.assertEqual(self._capturer(self._settings(enabled=False), "x"), [])
 
-    def test_sans_sujet_n_emet_rien(self):
-        # Un sujet vide produirait une URL visant la racine du serveur.
-        settings = ma.NtfyConfig(enabled=True, server="https://n.test", topic=None)
-        self.assertEqual(self._capturer(settings, "coucou"), [])
-
-    def test_vise_le_serveur_et_le_sujet(self):
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test/", topic="infra-nice"
-        )
-        (requete,) = self._capturer(settings, "coucou")
-        # La barre finale du serveur ne doit pas produire un double slash.
-        self.assertEqual(requete.full_url, "https://n.test/infra-nice")
-
-    def test_le_corps_est_le_message(self):
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        (requete,) = self._capturer(settings, "trois episodes ecartes")
-        self.assertEqual(requete.data.decode("utf-8"), "trois episodes ecartes")
+    def test_sans_chat_n_emet_rien(self):
+        self.assertEqual(self._capturer(self._settings(chat_id=None), "x"), [])
 
     def test_le_corps_accepte_les_accents_et_les_emoji(self):
-        # Le corps part en UTF-8 : contrairement aux en-tetes, il n'a pas de
-        # contrainte latin-1.
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        (requete,) = self._capturer(settings, "⚠️ episode ecarte : deja present")
-        self.assertEqual(
-            requete.data.decode("utf-8"), "⚠️ episode ecarte : deja present"
-        )
-
-    def test_le_jeton_devient_un_entete_bearer(self):
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice", token="tk_essai"
-        )
-        (requete,) = self._capturer(settings, "coucou")
-        self.assertEqual(requete.get_header("Authorization"), "Bearer tk_essai")
-
-    def test_sans_jeton_aucun_entete_authorization(self):
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        (requete,) = self._capturer(settings, "coucou")
-        self.assertIsNone(requete.get_header("Authorization"))
-
-    def test_la_priorite_est_transmise(self):
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice", priority=4
-        )
-        (requete,) = self._capturer(settings, "coucou")
-        self.assertEqual(requete.get_header("Priority"), "4")
-
-    def test_un_titre_non_latin1_est_ecarte(self):
-        # http.client encode les en-tetes en latin-1 : un titre accentue ou
-        # emoji ferait echouer l'envoi au moment du socket, loin d'ici. On
-        # prefere perdre le titre que la notification.
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        (requete,) = self._capturer(settings, "corps", "⚠️ import media")
-        self.assertIsNone(requete.get_header("Title"))
-
-    def test_un_titre_simple_est_conserve(self):
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        (requete,) = self._capturer(settings, "corps", "media")
-        self.assertEqual(requete.get_header("Title"), "media")
+        (corps,) = self._capturer(self._settings(), "Été prêt 🎬")
+        self.assertIn("Été prêt 🎬", corps["text"])
+        self.assertEqual(corps["chat_id"], "-1001234567890")
 
     def test_un_message_multiligne_est_decoupe(self):
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        message = "\n".join(f"ligne {i}" for i in range(1000))
-        requetes = self._capturer(settings, message)
-        self.assertGreater(len(requetes), 1)
-        recompose = "\n".join(r.data.decode("utf-8") for r in requetes)
-        self.assertEqual(recompose, message)
+        message = "\n".join("ligne %04d " % i + "x" * 80 for i in range(200))
+        envois = self._capturer(self._settings(), message)
+        self.assertGreater(len(envois), 1)
+        for corps in envois:
+            self.assertLessEqual(len(corps["text"]), 3900)
 
     def test_une_ligne_unique_trop_longue_est_coupee(self):
-        # Le decoupeur herite de Telegram coupe aux sauts de ligne : une ligne
-        # unique tres longue en ressort intacte. ntfy refuse les corps au-dela
-        # de sa limite, il faut donc une coupe franche en dernier recours.
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        requetes = self._capturer(settings, "x" * 9000)
-        self.assertGreater(len(requetes), 1)
-        for requete in requetes:
-            self.assertLessEqual(len(requete.data), ma.NTFY_TAILLE_MAX)
-        self.assertEqual("".join(r.data.decode("utf-8") for r in requetes), "x" * 9000)
-
-    def test_un_agent_explicite_est_annonce(self):
-        # Le serveur est derriere Cloudflare, qui refuse la signature par
-        # defaut d'urllib par une erreur 1010 — un 403 qu'on prendrait pour un
-        # probleme d'autorisation. Le jeton, lui, etait valide.
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
-        (requete,) = self._capturer(settings, "coucou")
-        agent = requete.get_header("User-agent") or ""
-        self.assertTrue(agent)
-        self.assertNotIn("Python-urllib", agent)
+        envois = self._capturer(self._settings(), "y" * 9000)
+        self.assertEqual(len(envois), 3)
+        for corps in envois:
+            self.assertLessEqual(len(corps["text"]), 3900)
+        self.assertEqual("".join(c["text"] for c in envois), "y" * 9000)
 
     def test_une_panne_reseau_ne_remonte_pas(self):
-        # Une notification qui echoue ne doit jamais interrompre un import.
-        settings = ma.NtfyConfig(
-            enabled=True, server="https://n.test", topic="infra-nice"
-        )
+        def panne(request, timeout=None):
+            raise OSError("reseau coupe")
 
-        def urlopen_qui_echoue(request, timeout=None):
-            raise OSError("serveur injoignable")
-
-        with mock.patch.object(ma.urllib.request, "urlopen", urlopen_qui_echoue):
-            ma.send_ntfy_message(settings, "coucou")  # ne doit rien lever
+        with mock.patch.object(ma.urllib.request, "urlopen", panne):
+            with self.assertLogs(ma.LOGGER, level="WARNING"):
+                ma.send_telegram_message(self._settings(), "coucou")  # ne leve rien
 
 
 class TelegramSujetEtJournal(unittest.TestCase):
@@ -1429,50 +1345,32 @@ class TelegramSujetEtJournal(unittest.TestCase):
         self.assertNotIn(self.JETON, journal)
 
 
-class UneNotificationSertLesCanauxActives(unittest.TestCase):
-    """Le point de dispatch unique decide seul des canaux a servir."""
+class UneNotificationSertLeCanalActif(unittest.TestCase):
+    """Le point de dispatch unique decide seul du canal a servir."""
 
-    def _config(self, telegram_actif, ntfy_actif):
+    def _servis(self, telegram_actif):
         config = mock.Mock()
         config.telegram = ma.TelegramConfig(
             enabled=telegram_actif, bot_token="b", chat_id="c"
         )
-        config.ntfy = ma.NtfyConfig(
-            enabled=ntfy_actif, server="https://n.test", topic="infra-nice"
-        )
-        return config
-
-    def _servis(self, config):
         servis = []
-        with (
-            mock.patch.object(
-                ma, "send_telegram_message", lambda s, m: servis.append("telegram")
-            ),
-            mock.patch.object(
-                ma, "send_ntfy_message", lambda s, m, t=None: servis.append("ntfy")
-            ),
+        with mock.patch.object(
+            ma, "send_telegram_message", lambda s, m: servis.append("telegram")
         ):
-            ma.notifier(config, "coucou")
+            ma.notifier(config, "coucou", "media")
         return servis
 
-    def test_les_deux_canaux_actifs_sont_servis(self):
-        self.assertEqual(
-            sorted(self._servis(self._config(True, True))), ["ntfy", "telegram"]
-        )
-
-    def test_ntfy_seul(self):
-        self.assertEqual(self._servis(self._config(False, True)), ["ntfy"])
-
-    def test_telegram_seul(self):
-        self.assertEqual(self._servis(self._config(True, False)), ["telegram"])
+    def test_telegram_actif(self):
+        self.assertEqual(self._servis(True), ["telegram"])
 
     def test_aucun_canal_actif_ne_leve_pas(self):
-        self.assertEqual(self._servis(self._config(False, False)), [])
+        self.assertEqual(self._servis(False), [])
 
 
-class LaConfigurationLitLaSectionNtfy(unittest.TestCase):
-    """La bascule doit se jouer dans le TOML, pas dans le code."""
+class UneSectionRetireeEstIgnoreeBruyamment(unittest.TestCase):
+    """Un ancien TOML garde la section du canal retire : ignoree, jamais fatale."""
 
+    RETIRE = "nt" + "fy"
     GABARIT = """
 [inbox]
 path = "{racine}/inbox"
@@ -1482,42 +1380,54 @@ movies = "{racine}/films"
 series = "{racine}/series"
 anime = "{racine}/animes"
 
-[ntfy]
+[{retire}]
 enabled = true
-server = "https://n.test"
 topic = "infra-nice"
 token = "tk_essai"
-priority = 4
+"""
+    TELEGRAM = """
+[telegram]
+enabled = true
+bot_token = "b"
+chat_id = "-1001234567890"
 """
 
     def _charger(self, corps):
         with tempfile.TemporaryDirectory() as racine:
             chemin = Path(racine) / "config.toml"
-            chemin.write_text(corps.format(racine=racine), encoding="utf-8")
+            chemin.write_text(
+                corps.format(racine=racine, retire=self.RETIRE), encoding="utf-8"
+            )
             return ma.load_automation_config(chemin)
 
-    def test_la_section_est_lue(self):
-        config = self._charger(self.GABARIT)
-        self.assertTrue(config.ntfy.enabled)
-        self.assertEqual(config.ntfy.server, "https://n.test")
-        self.assertEqual(config.ntfy.topic, "infra-nice")
-        self.assertEqual(config.ntfy.token, "tk_essai")
-        self.assertEqual(config.ntfy.priority, 4)
+    def test_section_ignoree_avec_avertissement(self):
+        with self.assertLogs(ma.LOGGER, level="WARNING") as capture:
+            config = self._charger(self.GABARIT + self.TELEGRAM)
+        self.assertTrue(config.telegram.enabled)
+        self.assertFalse(hasattr(config, self.RETIRE))
+        journal = "\n".join(capture.output)
+        self.assertIn("[%s] ignored" % self.RETIRE, journal)
+        self.assertNotIn("ERROR", journal)
+        self.assertNotIn("tk_essai", journal)
 
-    def test_une_configuration_sans_section_ntfy_reste_valide(self):
-        # Les deux NAS tourneront un moment avec l'ancien TOML : l'absence de
-        # section ne doit pas empecher le demarrage, seulement laisser ntfy muet.
-        sans_ntfy = self.GABARIT.split("[ntfy]")[0]
-        config = self._charger(sans_ntfy)
-        self.assertFalse(config.ntfy.enabled)
+    def test_sans_telegram_l_erreur_est_journalisee(self):
+        with self.assertLogs(ma.LOGGER, level="ERROR") as capture:
+            self._charger(self.GABARIT)
+        self.assertIn("will NOT be delivered", "\n".join(capture.output))
+
+    def test_une_configuration_sans_la_section_reste_muette(self):
+        sans = self.GABARIT.split("[{retire}]")[0] + self.TELEGRAM
+        with mock.patch.object(ma.LOGGER, "warning") as avert:
+            config = self._charger(sans)
+        avert.assert_not_called()
+        self.assertTrue(config.telegram.enabled)
 
 
 class AucunAppelDirectNeContourneLeDispatch(unittest.TestCase):
     """Un appel direct a un emetteur contournerait la bascule par le TOML.
 
     C'est l'oubli qui a failli passer : le dispatcher existait, mais les sept
-    appelants s'adressaient toujours a Telegram en direct, et activer [ntfy]
-    n'aurait rien produit.
+    appelants s'adressaient toujours a Telegram en direct.
     """
 
     def test_seul_le_dispatch_appelle_les_emetteurs(self):
@@ -1526,7 +1436,7 @@ class AucunAppelDirectNeContourneLeDispatch(unittest.TestCase):
         avant, _, reste = source.partition("def notifier(")
         corps_notifier, _, apres = reste.partition("\n\n\n")
         dehors = avant + apres
-        for emetteur in ("send_telegram_message(", "send_ntfy_message("):
+        for emetteur in ("send_telegram_message(",):
             appels = [
                 l
                 for l in dehors.splitlines()
