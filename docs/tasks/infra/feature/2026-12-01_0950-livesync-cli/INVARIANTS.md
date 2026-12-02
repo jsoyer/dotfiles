@@ -36,6 +36,15 @@ Convention de test : toute valeur factice de secret dans un test commence par
 - **Fix:** retirer la fusion ou le secret ; revenir au contrat spec §12.
 - **Cible:** sprint 5.
 
+## Clé de poussée confinée par rrsync
+- **Owner:** `dot_local/bin/executable_livesync-update` (dépôt et activation, spec D17, U21) ; `dot_local/bin/README.md` (ligne `authorized_keys`)
+- **Preconditions:** un récepteur n'autorise la clé de son constructeur que par `command="/usr/bin/rrsync -wo <home>/.local/share/livesync-cli/incoming",restrict,from="…"` (ou `/usr/local/bin/rrsync`, repli spec §12).
+- **Postconditions:** le constructeur n'exécute aucune commande distante (seul `rsync --server` passe, écriture seule dans `incoming/`) ; le récepteur active lui-même, après contrôle de la release, du commit, de l'OS, de l'architecture et du Node majeur.
+- **Invariants:** aucune clé de poussée documentée sans `command="/usr/(local/)?bin/rrsync -wo` (chemin absolu) ; aucun `--activate-pushed`, `--rsync-path` ni `--copy-dest` dans `livesync-update` ; `<release>.ready` jamais sourcé.
+- **Verify:** `f=dot_local/bin/executable_livesync-update; r=dot_local/bin/README.md; test -f $f && test -f $r && grep -q -- '--activate-incoming' $f && ! grep -nE -- '--activate-pushed|--rsync-path|--copy-dest' $f && test -f dot_local/share/livesync-cli/livesync-incoming.path && grep -qE 'command="/usr/(local/)?bin/rrsync -wo /' $r && ! grep -E 'from="[^"]*".*ssh-(ed25519|rsa)' $r | grep -vE 'command="/usr/(local/)?bin/rrsync -wo /' && python3 scripts/test_livesync_update.py && python3 scripts/test_livesync_chezmoi.py`
+- **Fix:** retirer l'appel distant ; documenter la ligne `rrsync -wo` ; sur un récepteur, remplacer toute ligne de la clé sans `command=` et la recréer si elle a pu servir de shell.
+- **Cible:** sprint 5 (README) ; partie `livesync-update` dès le sprint 1.
+
 ## Aucun secret LiveSync dans le dépôt
 - **Owner:** §10 du PRD (tous les sprints)
 - **Preconditions:** les réglages viennent de 1Password ou de stdin, jamais d'un fichier suivi ; les fixtures utilisent le préfixe `TEST-`.
@@ -65,7 +74,7 @@ Convention de test : toute valeur factice de secret dans un test commence par
 
 ## Opt-out définitif
 - **Owner:** `dot_local/bin/executable_livesync-uninstall`
-- **Preconditions:** tout chemin d'installation automatique (script chezmoi, `livesync-update --install`/`--activate-pushed`, `vault-git-backup run`) teste le marqueur d'hôte `~/.local/state/livesync-cli/opt-out` et celui du coffre `opt-out.d/<instance>`.
+- **Preconditions:** tout chemin d'installation automatique (script chezmoi, `livesync-update --install`/`--activate-incoming`, `vault-git-backup run`) teste le marqueur d'hôte `~/.local/state/livesync-cli/opt-out` et celui du coffre `opt-out.d/<instance>`.
 - **Postconditions:** marqueur de coffre présent ⇒ aucune réinstallation de ce coffre sans `livesync-setup --force --instance N` manuel ; marqueur d'hôte présent ⇒ aucune réinstallation sans `livesync-setup --clear-host-opt-out` manuel (jamais retiré par `--force --instance`).
 - **Invariants:** le script chezmoi n'appelle jamais `--force` ni `--clear-host-opt-out`.
 - **Verify:** `grep -q 'livesync-cli/opt-out' dot_local/bin/executable_livesync-uninstall && grep -q 'opt-out.d' dot_local/bin/executable_livesync-uninstall && grep -q 'opt-out' dot_local/bin/executable_livesync-setup && grep -q 'opt-out.d' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && grep -q 'opt-out' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && ! grep -q -- '--force' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && ! grep -q -- '--clear-host-opt-out' .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl && grep -q -- '--clear-host-opt-out' dot_local/bin/executable_livesync-setup && grep -q 'opt-out' dot_local/bin/executable_livesync-update && python3 scripts/test_livesync_cli.py`

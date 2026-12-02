@@ -89,7 +89,7 @@
       ]
     }
   ],
-  "revised": "2026-12-02 (U20)",
+  "revised": "2026-12-02 (U20, U21 rrsync)",
   "base_code": {
     "pr": 90,
     "head": "e69e776a2620de85aff91a47da94572d55863ecf",

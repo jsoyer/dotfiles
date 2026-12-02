@@ -176,6 +176,16 @@ stable `*-cli`, régénère `pin.env` et `runtime/package-lock.json`, et ouvre o
 jour **une seule** PR ; Jérôme fusionne à la main ; déploiement par
 `chezmoi-autoupdate`, canari `looping` d'abord.
 
+**U21 (2026-12-02, Jérôme) :** la clé de poussée de `penelope` est **confinée par
+`rrsync`** sur chaque récepteur : `authorized_keys` = `command="/usr/bin/rrsync -wo /home/<utilisateur>/.local/share/livesync-cli/incoming",restrict,from="<IP tailnet de penelope>" ssh-ed25519 …`
+(écriture seule, dans `incoming/` seulement : ni shell, ni lecture, ni commande
+distante). L'appel distant `--activate-pushed` par SSH est **abandonné** : le
+récepteur active lui-même la charge reçue (`livesync-update --activate-incoming`,
+déclenché par l'unité utilisateur `livesync-incoming.path`, ou par toute exécution
+de `livesync-update`) après contrôle de la release, du commit, de l'OS, de
+l'architecture et du Node majeur, puis test de démarrage et bascule atomique. Le
+risque « clé qui ouvre un shell » (Q7, U20) disparaît.
+
 **Défauts retenus (anciennes questions, réversibles sans changer le code) :**
 - sauvegarde : une **clé de déploiement par dépôt**, détenue par l'utilisateur Unix
   courant de `penelope` (risque accepté, §10) ;
@@ -378,7 +388,7 @@ dans l'historique.
 - [ ] Charge utile versionnée `~/.local/lib/livesync-cli/releases/<release>/`, liens `current` et `previous` (échange atomique portable macOS), dépendances d'exécution par `npm ci --omit=dev` sur **notre** lockfile, test de démarrage qui charge le module natif LevelDB avant bascule, retour arrière automatique si le test échoue ; **seul** `livesync-update` écrit sous `~/.local/lib/livesync-cli/` (D15 ; `livesync-setup` l'appelle avec `--install`, ne construit jamais).
 - [ ] `livesync-update` sans `--install` et sans charge utile ne fait rien (code 0, aucun réseau) ; verrou `update.lock` (attente ≤ 120 s puis code 3) ; migration des dispositions de la PR #90 (`~/.local/lib/livesync-cli-<tag>`, `~/.local/bin/livesync-cli`) et de `install.sh` vers la disposition unique, sans reconstruire si la release migrée a le bon commit.
 - [ ] Garde matérielle (D18) : architecture hors `x86_64`/`aarch64`/`arm64` ⇒ rien ; mémoire < 1 900 000 kio (Linux et macOS) ⇒ pas de construction locale, message « poser LIVESYNC_BUILD=0 » ; un récepteur (`LIVESYNC_BUILD=0`) ne lance jamais `npm`.
-- [ ] Poussée (D17) : un constructeur avec `LIVESYNC_PUSH_TO` pousse la release épinglée (`rsync --bwlimit`, `--copy-dest`, préflight SSH non interactif) puis appelle `livesync-update --activate-pushed <release>` sur le récepteur ; le récepteur refuse (code 4) une release ≠ sa release épinglée, un commit ≠ `LIVESYNC_COMMIT` ou une architecture différente, réécrit `node-path` avec son propre Node, teste puis bascule.
+- [ ] Poussée (D17, U21) : un constructeur avec `LIVESYNC_PUSH_TO` dépose la release épinglée dans `incoming/` du récepteur (`rsync --bwlimit` en `nice`/`ionice`, SSH non interactif, clé confinée par `rrsync -wo`, aucune commande distante hors le `rsync --server` imposé par `rrsync`) puis un fichier `<release>.ready` ; le récepteur l'active **lui-même** (`livesync-update --activate-incoming`, unité `livesync-incoming.path` ou toute exécution de `livesync-update`) : il refuse (code 4) une release ≠ sa release épinglée, un commit ≠ `LIVESYNC_COMMIT`, un OS, une architecture ou un Node majeur différents, réécrit `node-path` avec son propre Node, teste puis bascule ; `<release>.ready` et `<release>.push/` retirés après toute issue sauf le code 3 (verrou occupé : rien retiré, nouveau déclenchement).
 - [ ] Crochet `agents-update` (PR #90) : `ExecStopPost=-/usr/local/bin/livesync-update` ; `TimeoutStopSec=30min` ; `obsidian.conf` retiré seulement si le remplaçant est écrit ; un échec du crochet produit une alerte (le `-` de systemd ignore le code).
 - [ ] `livesync-settings render` écrit `~/.config/livesync-cli/<coffre>/settings.json` en 0600 (répertoire 0700) depuis l'élément 1Password `LiveSync-<Nom>` (5 champs) ou stdin, fusionné avec le modèle non secret `settings.base.json`, valide les champs obligatoires, impose `deviceAndVaultName=<hôte>-<coffre>-cli`, `isConfigured=true`, et ne journalise jamais une valeur.
 - [ ] Aucune commande ne reçoit de secret en argument ; le setup URI n'est jamais passé en argv.
@@ -443,8 +453,8 @@ dans l'historique.
   utile (ce paquet n'a pas de lockfile amont) sont figées par le fichier de verrouillage **à nous** `dot_local/share/livesync-cli/runtime/package-lock.json` (avec `runtime/package.json` copié du `src/apps/cli/package.json` amont au SHA épinglé), installé par `npm ci --omit=dev` (décidé par Jérôme le 2026-12-02) ;
   toutes les machines installent donc exactement les mêmes versions. Le lockfile
   est régénéré une seule fois par bump d'épinglage (`livesync-update
-  --refresh-lock`, sur un hôte de maintenance, résultat relu et committé dans la
-  même PR que le nouveau `pin.env`) ; `LIVESYNC_RUNTIME_PKG_SHA256` dans `pin.env`
+  --refresh-lock`, lancé par le workflow de bump D19 ou à la main sur un hôte de
+  maintenance, résultat relu et committé dans la même PR que le nouveau `pin.env`) ; `LIVESYNC_RUNTIME_PKG_SHA256` dans `pin.env`
   = SHA-256 du `package.json` amont : écart ⇒ refus (code 4) ; `--ignore-scripts` **non utilisé** (décidé) : le
   module natif LevelDB a besoin de son script d'installation (prebuild ou
   compilation) ; risque des scripts d'installation accepté, borné par le SHA épinglé
@@ -452,9 +462,11 @@ dans l'historique.
 - **Ressources Pi** : la construction du monorepo peut demander > 1 Go de RAM et
   son E/S fait redémarrer le chien de garde de `looping` (PR #90). Modèle de
   **poussée** (D17, repris de la PR #90) : un constructeur de même architecture
-  construit la release épinglée et la pousse par `rsync` (`--bwlimit`, `ionice`,
-  `--copy-dest` vers la release précédente) au récepteur (`LIVESYNC_BUILD=0`), qui
-  l'active après contrôle du commit et de l'architecture ; `node_modules` (module
+  construit la release épinglée et la dépose par `rsync` (`--bwlimit`, `nice`/`ionice`
+  côté constructeur, sans `--copy-dest` : `rrsync -wo` n'expose que `incoming/`) dans
+  `~/.local/share/livesync-cli/incoming/` du récepteur (`LIVESYNC_BUILD=0`), qui
+  l'active lui-même (U21) après contrôle du commit, de l'OS et de l'architecture ;
+  l'unité `livesync-incoming.service` tourne en `Nice=19` + `IOSchedulingClass=idle` ; `node_modules` (module
   natif) est donc construit sur la même architecture et la même ABI Node majeure
   (refus sinon). Rôles = données chezmoi `build`/`push_to` (§11) écrites dans
   `~/.config/livesync-cli/update.env` ; aucun nom d'hôte dans le code. Grille
@@ -482,8 +494,8 @@ dans l'historique.
   - `~/.local/lib/livesync-cli/{src/<tag>,releases/<release>,current,previous}` (seul écrivain : `livesync-update`, D15) ;
   - `~/.local/bin/livesync` (enveloppe gérée par le dépôt) ;
   - `~/.config/livesync-cli/<instance>/{settings.json,instance.env}` (0700/0600) ; `~/.config/livesync-cli/update.env` (0600, facultatif : `LIVESYNC_BUILD`, `LIVESYNC_PUSH_TO`) ; `backup.env` (0600) sur l'hôte de sauvegarde seulement ;
-  - `~/.local/share/livesync-cli/<instance>/db/` (0700) ;
-  - `~/.local/state/livesync-cli/{opt-out,opt-out.d/<instance>,update.lock,update.log,update.alerted,settings.lock,<instance>.lock,<instance>.alerted}` (+ `backup-<instance>.{lock,log}` sur l'hôte de sauvegarde) ;
+  - `~/.local/share/livesync-cli/<instance>/db/` (0700) ; `~/.local/share/livesync-cli/incoming/` (0700, récepteur, U21) ;
+  - `~/.local/state/livesync-cli/{opt-out,opt-out.d/<instance>,update.lock,update.log,update.alerted,pushed/<hôte>,settings.lock,<instance>.lock,<instance>.alerted}` (+ `backup-<instance>.{lock,log}` sur l'hôte de sauvegarde) ;
   - coffre démon par défaut `~/vaults/<instance>` (surchargeable).
 - **systemd** : unités utilisateur seulement (pas de `--system`, pas de sudoers),
   y compris sur un CT où l'utilisateur est `root` (gestionnaire utilisateur de
@@ -516,14 +528,14 @@ dans l'historique.
 | D8 | Node : gestionnaire de paquets du système d'abord, puis mise (installé s'il manque) ; chemin absolu figé par release | Moyen | Runtime privé épinglé (tarball nodejs.org) ; ajout automatique du dépôt NodeSource | Décision U11 ; aucun dépôt tiers ajouté par nos scripts ; version contrôlée (≥ 22.22) à chaque étape |
 | D9 | Sauvegarde GitHub : **`penelope`** seul (U7), une instance `vault-git-backup@<coffre>.timer` horaire par coffre, dossier coffre = arbre git ; hôte désigné par la donnée chezmoi `backup = true` de ses coffres (aucun nom d'hôte codé) ; les autres clones `pushurl = DISABLED` | Moyen | Plugin obsidian-git sur un poste ; sauvegarde depuis CouchDB ; `satanas` | Toujours allumé, déjà démon ; indépendant de Proxmox ; bascule vers `satanas` = déplacer `backup = true` (repli manuel) |
 | D10 | Désinstallation définitive par marqueur d'hôte `~/.local/state/livesync-cli/opt-out` ou par coffre `opt-out.d/<instance>` | Bas | `chezmoi forget` | Même technique que PR #89 (fusionnée, `bc327313`) ; survit aux bumps (`run_onchange` relancé) |
-| D11 | Unités écrites par `livesync-setup`/`vault-git-backup` depuis des modèles de `~/.local/share/livesync-cli/`, **pas** gérées comme cibles chezmoi ; aucune unité de mise à jour (D16) | Bas | Unités dans `dot_config/systemd/user/` | Un seul propriétaire (CT sans chezmoi) ; chezmoi ne recrée jamais une unité désinstallée |
+| D11 | Unités écrites par `livesync-setup`/`vault-git-backup` (et, sur un récepteur, `livesync-incoming.path`/`.service` par `livesync-update`, U21) depuis des modèles de `~/.local/share/livesync-cli/`, **pas** gérées comme cibles chezmoi ; aucune unité de mise à jour (D16) | Bas | Unités dans `dot_config/systemd/user/` | Un seul propriétaire (CT sans chezmoi) ; chezmoi ne recrée jamais une unité désinstallée |
 | D12 | Alertes via `agent-alert` sans `--category` | Bas | Notification propre | Compatible avant/après migration Telegram |
 | D13 | Hôtes sans écran sans chezmoi : **A (recommandé)** installer chezmoi avec une config minimale (profil sans écran, paquets `base`, `[data.livesync]` saisi) ; B `agent-host-setup --livesync` depuis un clone épinglé | Bas | B seul | A garde les bumps (`chezmoi-autoupdate` + `livesync-update`) et le script `run_onchange` ; B ne reçoit un bump que par recopie manuelle (l'opt-out reste respecté, il vit dans `livesync-setup`). Contrepartie de A : `chezmoi apply` déploie tout le dépôt (dotfiles + paquets du profil `base`) ⇒ essayé d'abord sur CT 211 (premier CT de la grille §20 étape 3), B en repli si un CT en souffre |
 | D14 | Sauvegarde = **commit seul** : `reset --mixed origin/<branche>` puis commit de l'état du coffre ; jamais de `pull`/`checkout`/écriture dans le coffre | Bas | `pull --rebase` + résolution de conflit | Le coffre (LiveSync) fait foi ; aucun fichier du bot ne revient dans LiveSync ; plus de conflit git ; les modifications étrangères restent dans l'historique et sont signalées |
 
 | D15 | **Un seul propriétaire de la charge utile** : `livesync-update` (repris de la PR #90) construit, teste, bascule, revient en arrière ; `livesync-setup` gère les instances et l'appelle (`--install`), ne construit jamais ; disposition unique `~/.local/lib/livesync-cli/{src/<tag>,releases/<release>,current,previous}` ; migration des dispositions PR #90 et `install.sh` | Moyen | Garder `update-livesync-cli` + construction dans `livesync-setup` (plan du 2026-12-01) ; garder la disposition de la PR #90 (`livesync-cli-<tag>`) | Deux chemins de construction divergeraient (lockfile, Node, commit) ; le code de la PR #90 existe et est testé ; `previous` garde un retour arrière que la PR #90 supprimait |
 | D16 | Déclencheurs du bump : script chezmoi `run_onchange` (hash de `pin.env`), crochet `ExecStopPost` d'`agents-update` (PR #90), action manuelle ; **pas** de `update-livesync-cli.timer` ; `update_hook` informatif dans `--check`, hors définition de « vert » | Bas | Minuterie hebdomadaire propre | Le bump n'a lieu qu'au changement de `pin.env`, apporté par chezmoi ou la recopie (amorçage B) ; une minuterie ne ferait que relire le même fichier ; `agents-update` tourne déjà sur les hôtes d'agents (Q10) |
-| D17 | Hôte fragile = **récepteur** : `LIVESYNC_BUILD=0`, la charge utile est poussée par un constructeur (`LIVESYNC_PUSH_TO`) puis activée par `livesync-update --activate-pushed` (commit, release et architecture vérifiés, `node-path` réécrit) ; rôles = données chezmoi `build`/`push_to` → `update.env` | Moyen | Archive `--from-bundle`/`--make-bundle` copiée à la main (plan du 2026-12-01) ; construire quand même sur `looping` | Repris de la PR #90 (déjà essayé sur `looping`) ; automatique au bump ; la vérification côté récepteur garde l'épinglage ; une clé SSH non interactive par constructeur (Q7) |
+| D17 | Hôte fragile = **récepteur** : `LIVESYNC_BUILD=0`, la charge utile est poussée par un constructeur (`LIVESYNC_PUSH_TO`) dans `incoming/` (clé confinée par `rrsync -wo`, U21) puis activée **par le récepteur lui-même** (`livesync-update --activate-incoming` : commit, release, OS, architecture et Node majeur vérifiés, `node-path` réécrit) ; rôles = données chezmoi `build`/`push_to` → `update.env` | Moyen | Archive `--from-bundle`/`--make-bundle` copiée à la main (plan du 2026-12-01) ; construire quand même sur `looping` | Repris de la PR #90 (déjà essayé sur `looping`) ; automatique au bump ; la vérification côté récepteur garde l'épinglage ; une clé SSH par constructeur, confinée par `rrsync` (Q7, U21) |
 | D19 | **Bump d'épinglage proposé automatiquement** : workflow hebdomadaire `livesync-bump.yml` → une seule PR `livesync/pin-bump` (tag stable, commit, SHA, lockfile régénéré), fusion **manuelle** ; CI déclenchée par `workflow_dispatch` de `validate.yml` avec le `GITHUB_TOKEN` (aucun PAT) | Bas | Bump manuel seul ; PAT/App GitHub pour que la PR déclenche `pull_request` (modèle `RELEASE_PAT` d'`aictx-auto-release.yml`) ; fusion automatique | Les PR créées par `GITHUB_TOKEN` ne déclenchent pas `pull_request`, mais `workflow_dispatch` est l'exception documentée ; aucun secret longue durée à gérer ; le bump reste relu (U19, D1) |
 | D20 | **Un seul constructeur arm64** (`penelope`), poussée aux Pi ; x86_64 et postes construisent chacun localement | Bas | Constructeur x86_64 unique poussant aux CT/VM ; chaque Pi construit | Les Pi fragiles (`looping`) ne construisent plus ; un constructeur x86 unique ajouterait clés SSH et dépendance à un hôte allumé pour 4 hôtes au plus, sans gain mesuré (KISS) ; la poussée exige même OS + architecture |
 | D18 | Garde matérielle **réduite à la construction** : architecture hors liste ⇒ rien ; mémoire < 1 900 000 kio ⇒ pas de construction locale, récepteur possible ; mémoire lue sous Linux et macOS | Bas | Garde de la PR #90 (saute tout, y compris l'activation ; `/proc/meminfo` seulement) | Un Pi de 2 Gio peut faire tourner le démon sans pouvoir construire ; la PR #90 sautait toujours sur macOS (Q11) |
@@ -633,7 +645,7 @@ dans l'historique.
 | Deux synchroniseurs (Syncthing + démon) | `.stfolder` dans le coffre ou un parent ⇒ code 4 ; Syncthing retiré au sprint 0 | Syncthing configuré sans `.stfolder` (non détecté) |
 | Phrase E2EE sur chaque hôte | `settings.json` 0600 par coffre (répertoire 0700), un utilisateur CouchDB CLI par coffre, `varonis` exclu des hôtes sans écran (U14) | Compromettre un hôte = lire ses coffres (accepté, §10) |
 | LevelDB natif sur arm64 | Vérifié au sprint 2 (Q5) ; échec ⇒ code 1, message nommant la dépendance | Dépendance de compilation ajoutée à la main si aucun binaire précompilé |
-| Poussée SSH constructeur → récepteur (D17) | Destinations = données (`push_to`, motif `^[A-Za-z0-9._@-]+$`) ; `ssh -o BatchMode=yes` (jamais d'invite) ; le récepteur n'active que **sa** release épinglée au bon commit et à la bonne architecture (code 4 sinon) ; aucun secret transféré (`dist/`, `node_modules`, `COMMIT`, pas de réglages) | Le constructeur (`penelope`) détient une clé qui ouvre un shell sur les récepteurs (Q7 tranchée, U20 : clé dédiée `restrict` + `from=`, sans `command=` forcée car `rsync` et `--activate-pushed` partagent la clé ; risque accepté) |
+| Poussée SSH constructeur → récepteur (D17, U21) | Destinations = données (`push_to`, motif `^[A-Za-z0-9._@-]+$`) ; `ssh -o BatchMode=yes` (jamais d'invite) ; clé dédiée autorisée sur le récepteur **uniquement** par `command="/usr/bin/rrsync -wo /home/<utilisateur>/.local/share/livesync-cli/incoming",restrict,from="<IP tailnet de penelope>" ssh-ed25519 …` : écriture seule dans `incoming/`, aucun shell, aucune lecture, aucune commande distante hors le `rsync --server` imposé par `rrsync` (invariant « Clé de poussée confinée par rrsync ») ; le récepteur active lui-même et n'active que **sa** release épinglée au bon commit, OS, architecture et Node majeur (code 4 sinon) ; `<release>.ready` lu ligne à ligne (`CLE=valeur`), jamais sourcé ; aucun secret transféré (`dist/`, `node_modules`, `COMMIT`, pas de réglages) | Un constructeur compromis peut déposer un `node_modules` piégé que le récepteur exécutera (le `COMMIT` n'est qu'une déclaration du constructeur) ; borné par `from=`, la clé sans phrase réservée à ce seul usage et l'absence de shell ; risque accepté (U21) |
 | Workflow de bump (D19) | `permissions: {}` au niveau du workflow, job : `contents: write`, `pull-requests: write`, `actions: write` seulement ; `GITHUB_TOKEN` passé par `env: GH_TOKEN` aux seules étapes `gh`, jamais en argv ni `echo` ; tag amont validé par motif avant tout usage shell (jamais d'interpolation `${{ }}` de données amont dans `run:`) ; pousse seulement `livesync/pin-bump` ; aucune fusion automatique | Un lockfile amont malveillant passe en PR : relu par Jérôme, canari `looping` |
 | Copie du crochet dans `/usr/local/bin` (PR #90) | `--check` affiche `updater=stale` si elle diffère de `~/.local/bin/livesync-update` ; `agents-update` la recopie à chaque passage | Écart entre deux passages d'`agents-update` (Q12) |
 
@@ -660,6 +672,12 @@ dans l'historique.
   écrit par le script chezmoi depuis `build`/`push_to`, ou à la main en amorçage B) :
   `LIVESYNC_BUILD=0|1` (défaut 1), `LIVESYNC_PUSH_TO="<hôte SSH> …"` (défaut vide) ;
   une variable d'environnement du même nom prime.
+- **Dépôt de poussée** (récepteur, U21) : `~/.local/share/livesync-cli/incoming/`
+  (0700, créé par `livesync-update` quand `LIVESYNC_BUILD=0`, seule racine exposée
+  par `rrsync -wo`) contenant `<release>.push/` puis `<release>.ready` (lignes
+  `RELEASE=`, `COMMIT=`, `OS=`, `ARCH=`, `NODE_MAJOR=`, écrit en dernier par le
+  constructeur) ; `<release>.ready` et `<release>.push/` retirés après toute issue sauf le code 3 (§12). Constructeur :
+  `~/.local/state/livesync-cli/pushed/<hôte>` = dernière release déposée avec succès.
 - **Modèle de réglages** (`dot_local/share/livesync-cli/settings.base.json`, non
   secret, commun aux coffres) : clés partagées entre appareils ; ne contient
   jamais `couchDB_*`, `passphrase` ni `deviceAndVaultName` (test).
@@ -816,16 +834,39 @@ triviale.
   `agent-alert` si `$SERVICE_RESULT` ≠ `success`, au plus 1 par 6 h et par
   instance), `WantedBy=default.target`.
 - **`livesync-update`** (D15–D18, sprint 1) : `[--install] [--force] [--dry-run]`,
-  `--check`, `--activate-pushed <release>` (récepteur, appelé par SSH),
+  `--check`, `--activate-incoming` (récepteur, local : unité `livesync-incoming.path`
+  ou toute exécution sur un récepteur ; jamais appelé par SSH, U21),
   `--force` (reconstruit et rebascule même si `current` = release épinglée ; ne
   contourne **aucun** refus de code 4 ni `deny`/opt-out),
-  `--refresh-lock` (manuel, au bump) ; codes 0 (à jour, mis à jour, ou rien
+  `--refresh-lock` (explicite au bump : workflow D19 ou main, jamais le crochet) ; codes 0 (à jour, mis à jour, ou rien
   d'installé sans `--install`), 1 (échec, version active inchangée ou remise,
   alerte ≤ 1 / 6 h), 2 usage, 3 verrou `update.lock` occupé > 120 s, 4 refus
-  (commit, SHA du `package.json` amont, release ou architecture poussée, `deny`,
-  opt-out d'hôte) ; disposition et `update.env` §8/§11 ; après bascule, redémarre
-  les `livesync-mirror@*` actives puis pousse aux `LIVESYNC_PUSH_TO`. Crochet
+  (commit, SHA du `package.json` amont, release, OS, architecture ou Node majeur
+  déposés ; `deny` ou opt-out d'hôte **avec** `--install`/`--activate-incoming`,
+  sinon code 0 silencieux) ; disposition et `update.env` §8/§11 ; après
+  bascule, redémarre les `livesync-mirror@*` actives puis dépose aux
+  `LIVESYNC_PUSH_TO` (§10, U21). Crochet
   `ExecStopPost=-/usr/local/bin/livesync-update` posé par `agents-update` (PR #90).
+- **Activation côté récepteur** (U21, sprint 1) : modèles
+  `dot_local/share/livesync-cli/livesync-incoming.path` (`[Path]`
+  `PathExistsGlob=%h/.local/share/livesync-cli/incoming/*.ready`,
+  `WantedBy=default.target`) et `livesync-incoming.service` (`Type=oneshot`,
+  `ExecStart=%h/.local/bin/livesync-update --activate-incoming`, `Nice=19`,
+  `IOSchedulingClass=idle`) ; copiés dans `~/.config/systemd/user/` et
+  `enable --now livesync-incoming.path` par `livesync-update` sous Linux quand
+  `LIVESYNC_BUILD=0` (sans gestionnaire utilisateur joignable : avertissement,
+  l'activation se fait au prochain passage chezmoi ou du crochet). Toute issue
+  (succès, refus, échec) retire `<release>.ready` et `<release>.push/`, sauf le code 3 (verrou occupé)
+  qui le laisse pour un nouveau déclenchement.
+- **Clé de poussée** (U21, manuel §20) : sur chaque récepteur, une seule ligne
+  `command="/usr/bin/rrsync -wo /home/<utilisateur>/.local/share/livesync-cli/incoming",restrict,from="<IP tailnet de penelope>" ssh-ed25519 …` ;
+  chemin **absolu** de `rrsync` dans `command=` (le `PATH` de `sshd` n'est pas
+  celui d'un shell) : `/usr/bin/rrsync` (paquet `rsync` ≥ 3.2.4, Debian 12 /
+  Raspberry Pi OS bookworm et suivants) ; sinon copie de
+  `/usr/share/doc/rsync/scripts/rrsync` (ou `.gz` décompressé) vers
+  `/usr/local/bin/rrsync` (0755) et `command="/usr/local/bin/rrsync -wo …"`.
+  Chemin `incoming` absolu (pas de `~`). `rrsync` sans `-no-del` accepte le
+  `--delete` du dépôt, borné à `incoming/`.
 - **Dossiers de travail** : constante `WORK_ONLY_DIRS="Varonis"` (liste séparée par
   des espaces, nom de dossier de premier niveau, pas un nom d'hôte) dans
   `livesync-setup`, `livesync` (`--daemon-exec`) et `vault-git-backup` ; un tel chemin
@@ -889,6 +930,7 @@ triviale.
 | Version épinglée | `pin.env` | tag `*-cli` + SHA 40 hex | `grep -qE '^LIVESYNC_COMMIT=[0-9a-f]{40}$' dot_local/share/livesync-cli/pin.env` |
 | Charge utile : un seul propriétaire, un seul chemin | `livesync-update` | D15 | `python3 scripts/test_livesync_update.py` + `grep` (INVARIANTS.md) |
 | Bump proposé, jamais fusionné automatiquement | `livesync-bump.yml` | D19 | `grep` + `python3 scripts/test_livesync_chezmoi.py` (INVARIANTS.md) |
+| Clé de poussée confinée par rrsync | `livesync-update` + README | U21 : `command="/usr/(local/)?bin/rrsync -wo …"` ; aucune commande distante hors `rsync --server` | `grep` + `python3 scripts/test_livesync_update.py` + `python3 scripts/test_livesync_chezmoi.py` (INVARIANTS.md) |
 | Aucun secret LiveSync dans le dépôt | §10 | pas de `couchDB_PASSWORD` avec valeur, pas de `passphrase` non vide | `git grep` (INVARIANTS.md) |
 | Pas de démon sur un poste | modèle chezmoi + `livesync-setup` | liste §12 | `python3 scripts/test_livesync_chezmoi.py` |
 | Opt-out définitif | `livesync-uninstall` | marqueur | `python3 scripts/test_livesync_cli.py` |
@@ -926,13 +968,12 @@ Restent (techniques, tranchées par les sprints) :
 
 Ouvertes par la fusion de la PR #90 (2026-12-02), **tranchées le même jour (U20)** :
 
-- [x] **Q7 (clé SSH de poussée)** (défaut accepté, U20) : quelle clé le constructeur utilise-t-il vers
-  `looping` ? **Défaut** : clé dédiée sans phrase sur le constructeur, autorisée
-  sur `looping` et `diabolo` avec `restrict` et `from="<adresse tailnet de penelope>"`
-  (pas de `command=` forcée : la même clé sert au `rsync` puis à l'appel
-  `livesync-update --activate-pushed`, qui refuse toute release non épinglée) ; tant
-  qu'elle n'existe pas, le préflight SSH échoue ⇒ code 1, alerte, `looping` garde
-  sa release.
+- [x] **Q7 (clé SSH de poussée)** (U20, **resserrée par U21**) : clé dédiée sans
+  phrase sur le constructeur, autorisée sur `looping` et `diabolo` **seulement** par
+  `command="/usr/bin/rrsync -wo /home/<utilisateur>/.local/share/livesync-cli/incoming",restrict,from="<IP tailnet de penelope>" ssh-ed25519 …` ;
+  le récepteur active lui-même (`--activate-incoming`), aucun appel distant. Tant
+  que la clé n'existe pas, le `rsync` échoue ⇒ code 1, alerte, marqueur `pushed/<hôte>`
+  non écrit, `looping` garde sa release.
 - [x] **Q8 (CT 205 `orcadev`)** (défaut accepté, U20) : cible démon (comme la PR #90) ou non ?
   **Défaut** : non cible, aucune donnée ni `--livesync`.
 - [x] **Q9 (constructeur de `looping`)** : **tranchée autrement (U20)** : `penelope`
@@ -1069,8 +1110,9 @@ Rempli après les sprints (`/compound`).
 remplie dans `sprints/05-integration-chezmoi-ct-docs.md` :
 1. Sprint 0 fait (retrait de `Varonis/` a–c, (d) facultatif, U16 ; éléments `LiveSync-Noxys`,
    `LiveSync-Jsoyer`, `LiveSync-Varonis` ; bases, utilisateurs CLI, clés, règles).
-2. Constructeur puis Pi canari (`looping`, récepteur D17, U20) : clé de poussée
-   dédiée de `penelope` autorisée sur `looping` (Q7) ; données de `penelope` :
+2. Constructeur puis Pi canari (`looping`, récepteur D17, U20) : vérification
+   manuelle `test -x /usr/bin/rrsync` sur `looping` (sinon repli §12) ; clé de poussée dédiée de `penelope` autorisée
+   sur `looping` par la ligne `rrsync -wo` du §12 (Q7, U21) ; données de `penelope` :
    `noxys`, `jsoyer` en `mirror = false` (CLI seulement avant la porte 2b) et
    `push_to = ["looping"]` ; `chezmoi apply` sur `penelope` (construction en basse
    priorité + poussée, aucun `npm` sur `looping`) ; `build = false` dans les données
@@ -1101,7 +1143,7 @@ remplie dans `sprints/05-integration-chezmoi-ct-docs.md` :
    avant de juger le `--check` (vert exige `linger=yes`). VM 302 (`fedora-pve`,
    chezmoi) : vérifier `chezmoi data` (profil sans écran, sinon `mirror` ramené
    à `cli`), ajouter les coffres, `chezmoi apply` ; puis `diabolo` (récepteur :
-   `build = false`, clé de `penelope` autorisée, `diabolo` ajouté à `push_to` de
+   `build = false`, `rrsync` présent et clé de `penelope` autorisée par la ligne `rrsync -wo`, `diabolo` ajouté à `push_to` de
    `penelope`, poussée vérifiée avant son `chezmoi apply`). Même essai que l'étape 2
    sur chaque hôte. CT 205 (`orcadev`) : non cible (U20). Sur un CT en amorçage B, vérifier aussi que le crochet
    `agents-update` existe (`update_hook=yes`, informatif).
@@ -1173,8 +1215,9 @@ d'`obsidian.conf`) sont déjà corrigées par les derniers commits de la PR. `gi
 **Adopté (avec sprint) :**
 - `dot_local/bin/executable_livesync-update` comme base du propriétaire unique de la
   charge utile (sprint 1, D15) : construction, test de démarrage avant bascule,
-  échange atomique de `current`, poussée `rsync` (`--bwlimit`, `ionice`,
-  `--copy-dest`), garde matérielle (réduite, D18), format de tag.
+  échange atomique de `current`, poussée `rsync` (`--bwlimit`, `ionice` ;
+  `--copy-dest` et l'appel distant abandonnés par U21), garde matérielle (réduite,
+  D18), format de tag.
 - `scripts/test_livesync_update.py` (14 tests) comme base des tests du sprint 1.
 - Hunk `executable_agents-update` : boucle `for hook in obsidian-update
   livesync-update` en `ExecStopPost=-/usr/local/bin/<hook>`, `TimeoutStopSec=30min`,
@@ -1218,7 +1261,8 @@ d'`obsidian.conf`) sont déjà corrigées par les derniers commits de la PR. `gi
 - `:87` et `:141` test de démarrage `--help` seulement : le module natif LevelDB
   n'est jamais chargé ⇒ test qui ouvre une base temporaire.
 - `:103` `command -v` sur le récepteur dans un `PATH` SSH non interactif, sans
-  préflight avant `rsync` ⇒ préflight `ssh -o BatchMode=yes` + chemin absolu.
+  préflight avant `rsync` ⇒ plus aucun appel distant (U21) : dépôt `rrsync -wo`
+  puis activation locale par le récepteur.
 - `:96` « à jour » comparé sur le tag seul ⇒ clé de release tag + commit.
 - `:63-66` enveloppe : `node` du `PATH` et commandes destructrices exposées (voir
   « Rejeté »).
