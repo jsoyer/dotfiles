@@ -23,6 +23,8 @@ L'installateur, l'enveloppe et la désinstallation arrivent au sprint 2.
 ### Creates (new files)
 
 - `dot_local/share/livesync-cli/pin.env` — version épinglée amont + `NODE_MIN`
+- `dot_local/share/livesync-cli/runtime/package.json` — copie du `src/apps/cli/package.json` amont au SHA épinglé
+- `dot_local/share/livesync-cli/runtime/package-lock.json` — lockfile à nous des dépendances d'exécution (`npm install --package-lock-only --omit=dev` dans `runtime/`, relu)
 - `dot_local/share/livesync-cli/settings.base.json` — modèle de réglages non secret commun aux coffres
 - `dot_local/bin/executable_livesync-settings` — génération/validation des réglages (Python 3.9 stdlib)
 - `scripts/test_livesync_settings.py` — tests unitaires (bac à sable, faux `op`)
@@ -102,6 +104,7 @@ chemin), `dbname=`, `encrypt=true|false`, `passphrase=set|missing`.
 
 - [ ] Test d'abord (RED) dans `scripts/test_livesync_settings.py` pour chaque point ci-dessous (bac à sable : `HOME` temporaire, `PATH` = répertoire de faux `op` et `hostname` qui journalisent argv + stdin dans un fichier) ; puis implémentation.
 - [ ] `pin.env` : valeurs §Shared Contracts ; test : chaque ligne correspond à `^[A-Z0-9_]+=[^ $\`]*$`, `LIVESYNC_COMMIT` = 40 hex, `LIVESYNC_TAG` finit par `-cli`.
+- [ ] `runtime/` : `package.json` identique à l'amont au SHA épinglé ; `package-lock.json` généré par `npm install --package-lock-only --omit=dev` ; `pin.env` gagne `LIVESYNC_RUNTIME_PKG_SHA256` ; test : SHA-256 de `runtime/package.json` = cette valeur, lockfile JSON valide, `lockfileVersion` ≥ 3, chaque entrée `packages` a `resolved` en `https://registry.npmjs.org/` et `integrity` en `sha512-`.
 - [ ] `settings.base.json` : valeurs par défaut amont du tag épinglé + `encrypt: true` ; test : JSON valide, aucune clé secrète ni de méta-donnée (`_comment`, `_q3_*`).
 - [ ] `livesync-settings render --from-stdin` (les deux formats d'entrée) et `--from-op` (faux `op` qui imprime la sortie `op item get … --format json` ; test que la référence par défaut pour `--instance noxys` est l'élément `LiveSync-Noxys`, surchargeable par `--from-op REF` ; `REF` commençant par `op://` ⇒ code 2) ; fusion avec `settings.base.json` ; `deviceAndVaultName = <hôte>-noxys-cli` ; nom d'instance invalide ⇒ code 2.
 - [ ] Validation : champ manquant ⇒ code 1, message citant le nom du champ seulement ; `passphrase` vide avec `encrypt` vrai ⇒ code 1.

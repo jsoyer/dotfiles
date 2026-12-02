@@ -136,6 +136,7 @@ absent : afficher `absent`).
 
 ## Tasks
 
+- [ ] `update-livesync-cli --refresh-lock` (manuel, jamais par la minuterie) : régénère `runtime/package.json` depuis l'amont au SHA de `pin.env` et `runtime/package-lock.json` par `npm install --package-lock-only --omit=dev`, met à jour `LIVESYNC_RUNTIME_PKG_SHA256`, n'installe rien ; le résultat est relu et committé avec le bump. Test : faux `npm` reçoit `--package-lock-only`, aucun `npm ci` lancé.
 - [ ] Test d'abord (RED) dans `scripts/test_livesync_daemon.py` (même bac à sable que le sprint 2 : faux `systemctl`, `loginctl`, `sudo`, `node`, `npm`, `git`, `agent-alert` qui journalisent argv) ; puis implémentation.
 - [ ] Modèles d'unité/minuterie dans `dot_local/share/livesync-cli/` (contenu exact du contrat). Test : clés présentes, `UMask=0077`, `NoNewPrivileges=yes`, pas de `--debug`, pas de secret.
 - [ ] Gardes `Varonis/` et Syncthing (contrat ci-dessus) dans `livesync-setup --mode daemon` **avant** toute écriture et dans `--daemon-exec` au démarrage ; tests : `$VAULT/Varonis/x.md` ⇒ code 4, aucune unité installée ; `.stfolder` dans le coffre puis dans `$HOME` ⇒ code 4 ; `--daemon-exec` avec `Varonis/` ⇒ code 4 sans lancer Node ; base existante + coffre vide ⇒ code 4 (setup et `--daemon-exec`), sans `fetch` ; mode `cli` non concerné.

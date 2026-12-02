@@ -389,11 +389,13 @@ dans l'historique.
   faux `op`/`node`/`npm`/`git`/`systemctl` dans un `PATH` de bac à sable ;
   `test_vault_git_backup` : vrai `git` sur des dépôts locaux temporaires (§16).
 - **Node** ≥ 22.22 ; construction amont `npm ci` (lockfile) — pas `npm install`
-  qui pourrait réécrire le lockfile. **Exception unique** : les dépendances
-  d'exécution de la charge utile sont installées par `npm install --omit=dev
-  --no-package-lock` à partir de `src/apps/cli/package.json` (méthode de
-  `deploy/install.sh` amont : ce paquet n'a pas de lockfile propre) ; risque de
-  dérive de versions mineures accepté, borné par le test `--help` avant bascule ; `--ignore-scripts` **non utilisé** (décidé) : le
+  qui pourrait réécrire le lockfile. Les dépendances d'exécution de la charge
+  utile (ce paquet n'a pas de lockfile amont) sont figées par le fichier de verrouillage **à nous** `dot_local/share/livesync-cli/runtime/package-lock.json` (avec `runtime/package.json` copié du `src/apps/cli/package.json` amont au SHA épinglé), installé par `npm ci --omit=dev` (décidé par Jérôme le 2026-12-02) ;
+  toutes les machines installent donc exactement les mêmes versions. Le lockfile
+  est régénéré une seule fois par bump d'épinglage (`update-livesync-cli
+  --refresh-lock`, sur un hôte de maintenance, résultat relu et committé dans la
+  même PR que le nouveau `pin.env`) ; `LIVESYNC_RUNTIME_PKG_SHA256` dans `pin.env`
+  = SHA-256 du `package.json` amont : écart ⇒ refus (code 4) ; `--ignore-scripts` **non utilisé** (décidé) : le
   module natif LevelDB a besoin de son script d'installation (prebuild ou
   compilation) ; risque des scripts d'installation accepté, borné par le SHA épinglé
   et le test de démarrage.
@@ -480,10 +482,9 @@ dans l'historique.
   - Paquets système et binaire mise : seulement depuis les dépôts déjà configurés
     de l'hôte, ou la release GitHub officielle de mise vérifiée par SHA-256.
   - Code amont : seulement au SHA épinglé ; `npm ci` sur le lockfile amont pour la
-    construction. Exception unique et acceptée (§8) : les dépendances d'exécution de
-    la charge utile (`npm install --omit=dev --no-package-lock`, pas de lockfile
-    amont pour ce paquet) peuvent dériver en version mineure ; bornée par le test
-    de démarrage avant bascule et par le retour arrière.
+    construction. Dépendances d'exécution de la charge utile : `npm ci --omit=dev` sur
+    notre lockfile committé (§8) — aucune dérive de version entre hôtes ; le test
+    de démarrage avant bascule et le retour arrière restent en place.
   - `gha-runner` exécute du code tiers : **jamais** de réglages LiveSync dessus
     (pas de chezmoi : marqueur `~/.config/livesync-cli/deny` posé à la main,
     grille §20 étape 8).
