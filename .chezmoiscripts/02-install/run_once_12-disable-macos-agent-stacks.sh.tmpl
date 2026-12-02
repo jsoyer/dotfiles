@@ -37,8 +37,10 @@ for label in com.jsoyer.moshi-hook com.jsoyer.moshi-update; do
     fi
     rm_if_present "${HOME}/Library/LaunchAgents/${label}.plist"
 done
+# The work Mac never sends Telegram alerts nor holds their config/credentials.
 for f in \
     "${HOME}/.local/bin/agent-alert" \
+    "${HOME}/.config/agent-alert.conf" \
     "${HOME}/.local/bin/agentsvc" \
     "${HOME}/.local/bin/cursor-setup" \
     "${HOME}/.local/bin/cursor-uninstall" \

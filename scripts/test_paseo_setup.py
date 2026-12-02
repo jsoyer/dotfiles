@@ -172,7 +172,8 @@ class AgentsUpdateHold(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp, "mise")
-            fake.write_text('#!/bin/sh\necho \'{"aqua:rtk-ai/rtk":[],"node":[],"npm:@openai/codex":[]}\'\n')
+            fake.write_text('#!/bin/sh\necho \'{"aqua:rtk-ai/rtk":[],"node":[],'
+                            '"npm:@getpaseo/cli":[],"npm:@openai/codex":[]}\'\n')
             fake.chmod(0o755)
             script = ("die(){ echo \"$*\" >&2; exit 1; }\n" + extract_func(UPDATE, "upgrade_targets")
                       + "\nHOLD='aqua:rtk-ai/rtk'; upgrade_targets\n")
@@ -182,7 +183,9 @@ class AgentsUpdateHold(unittest.TestCase):
             r = subprocess.run(["bash", "-c", script.replace("HOLD='aqua:rtk-ai/rtk'", "HOLD=''")],
                                capture_output=True, text=True,
                                env={"PATH": f"{tmp}:/usr/bin:/bin"}, check=True)
-            self.assertEqual(r.stdout, "")  # no hold: plain `mise upgrade`, everything
+            # No hold: the pinned set is still listed explicitly (0617438f), minus Paseo,
+            # which follows its own `latest` request outside the --pin upgrade.
+            self.assertEqual(r.stdout.split(), ["aqua:rtk-ai/rtk", "node", "npm:@openai/codex"])
 
     def test_both_upgrade_paths_use_the_holds(self):
         self.assertIn("mise_upgrade --dry-run", UPDATE)

@@ -994,28 +994,50 @@ function Get-PullDeniedReason {
     return ''
 }
 
-function Send-PullNotification {
-    $url = Get-ConfValue -Key 'NTFY_URL'
-    $topic = Get-ConfValue -Key 'NTFY_TOPIC'
-    $tokenFile = Get-ConfValue -Key 'NTFY_TOKEN_FILE'
-    if ($url -notmatch '^https?://[A-Za-z0-9._:/-]+$' -or $topic -notmatch '^[A-Za-z0-9_-]+$') {
-        Write-AgentLog -Message 'pull notify: no valid ntfy settings'
+function Send-TelegramNotification {
+    # The only channel. The bot token is part of the request URI: never write $_ or the URI.
+    $chat = Get-ConfValue -Key 'TELEGRAM_CHAT_ID'
+    $thread = Get-ConfValue -Key 'TELEGRAM_THREAD_ID'
+    $tokenFile = Get-ConfValue -Key 'TELEGRAM_TOKEN_FILE'
+    if (-not ($chat + $thread + $tokenFile)) {
+        Write-AgentLog -Message 'pull notify: telegram not configured in pull.conf (TELEGRAM_*), update NOT notified' -Level Error
         return
     }
-    $headers = @{ Priority = '2'; Title = 'fleet pull update' }
-    if ($tokenFile -and (Test-Path -LiteralPath $tokenFile) -and $url -like 'https://*') {
-        $token = (Get-Content -LiteralPath $tokenFile -TotalCount 1).Trim()
-        if ($token -match '^[A-Za-z0-9_.-]+$') { $headers['Authorization'] = 'Bearer ' + $token }
+    $bot = ''
+    if ($tokenFile -and (Test-Path -LiteralPath $tokenFile -PathType Leaf)) {
+        $item = Get-Item -LiteralPath $tokenFile -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Write-AgentLog -Message 'pull notify: telegram token file is a reparse point, refused, update NOT notified' -Level Error
+            return
+        }
+        $first = Get-Content -LiteralPath $tokenFile -TotalCount 1 -ErrorAction SilentlyContinue
+        if ($first) { $bot = ([string]$first).Trim() }
+    }
+    if ($bot -notmatch '^[0-9]{6,}:[A-Za-z0-9_-]{30,}$' -or $chat -notmatch '^-100[0-9]{5,}$' -or
+        ($thread -and $thread -notmatch '^[0-9]{1,10}$')) {
+        Write-AgentLog -Message 'pull notify: no valid telegram settings, update NOT notified' -Level Error
+        return
     }
     $message = '{0}: pull-mode update {1}' -f $script:HostName, $script:R['status']
     if ($script:R['reboot_required']) { $message += '; restart required, NOT done (pull mode never restarts)' }
+    $text = '[' + (Get-SafeLine -Text $script:HostName -Max 80) + '] fleet pull update' + "`n" + (Get-SafeLine -Text $message -Max 300)
+    $body = @{ chat_id = $chat; text = $text; disable_notification = 'true'; disable_web_page_preview = 'true' }
+    if ($thread) { $body['message_thread_id'] = $thread }
+    $sent = $false
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        [void](Invoke-RestMethod -Uri ($url.TrimEnd('/') + '/' + $topic) -Method Post -Headers $headers -Body (Get-SafeLine -Text $message -Max 300) -TimeoutSec 15 -UseBasicParsing)
+        [void](Invoke-RestMethod -Method Post -Uri ('https://api.telegram.org/bot' + $bot + '/sendMessage') -Body $body -TimeoutSec 15 -UseBasicParsing)
+        $sent = $true
     }
     catch {
-        Write-AgentLog -Message 'pull notify: delivery failed' -Level Warning
+        $sent = $false
     }
+    if (-not $sent) { Write-AgentLog -Message 'pull notify: telegram delivery failed, update NOT notified' -Level Error }
+}
+
+function Send-PullNotification {
+    try { Send-TelegramNotification }
+    catch { Write-AgentLog -Message 'pull notify: telegram failed, update NOT notified' -Level Error }
 }
 
 function Invoke-AgentPull {

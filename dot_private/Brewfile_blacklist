@@ -126,6 +126,10 @@ srm
 pulumi/tap
 esc
 
+# Notification CLI retired 2026-12-02 (alerts are Telegram only); still listed in the
+# frozen Brewfile_personal, so `brew bundle` on legacy Macs can reinstall it
+ntfy
+
 # Replaced by mise (toolchains; python@3.13, node, go, rust, ruby, openjdk are Homebrew again on personal Apple Silicon Macs)
 nvm
 pyenv

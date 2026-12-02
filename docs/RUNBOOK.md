@@ -473,37 +473,20 @@ chezmoi-autoupdate --rollback
 
 ### Debug Notification Failures
 
-**Check notification environment variables:**
+**Remote alerts (Telegram) go through `agent-alert`:**
 ```bash
-# Required for Telegram
-echo $TELEGRAM_BOT_TOKEN $TELEGRAM_CHAT_ID
+agent-alert --test                          # reports backend + config file, exits 1 on failure
+dotfiles-generated-config alert             # regenerate ~/.config/agent-alert.conf from 1Password
+agent-alert --configure                     # hosts without op (root: sudo agent-alert --configure --system)
+```
 
-# Required for Discord
+`chezmoi-autoupdate` sends one message per error signature and per 24 h to the
+`chezmoi` topic (`agent-alert --category chezmoi`); a successful run resets the
+limiter (`~/.cache/chezmoi-autoupdate/last-alert`). There is no success heartbeat.
+
+Discord (optional) is still read from `~/.zsh/secrets.zsh`:
+```bash
 echo $DISCORD_WEBHOOK_URL
-
-# ntfy (self-hosted)
-echo $CHEZMOI_NTFY_TOPIC
-echo $CHEZMOI_NTFY_URL
-echo $CHEZMOI_NTFY_TOKEN
-```
-
-Set in `~/.zsh/secrets.zsh` (auto-generated from 1Password via `chezmoi apply`):
-```bash
-export CHEZMOI_NTFY_TOPIC="chezmoi-fleet"
-export CHEZMOI_NTFY_URL="https://ntfy.bbhome.wf"
-export CHEZMOI_NTFY_TOKEN="tk_xxx"
-export TELEGRAM_BOT_TOKEN="xxx"
-export TELEGRAM_CHAT_ID="xxx"
-export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
-```
-
-**ntfy user/topic setup (on the ntfy host):**
-```bash
-docker exec -it ntfy ntfy user add --role=admin jsoyer
-docker exec -it ntfy ntfy token add jsoyer
-docker exec -it ntfy ntfy access jsoyer 'chezmoi-fleet' rw
-docker exec -it ntfy ntfy access jsoyer 'watchtower-updates' rw
-docker exec -it ntfy ntfy access jsoyer 'diun-updates' rw
 ```
 
 **Test notification manually:**
@@ -511,9 +494,8 @@ docker exec -it ntfy ntfy access jsoyer 'diun-updates' rw
 # Test desktop notification
 notify-send "Test" "This is a test notification"
 
-# Test ntfy (self-hosted with auth)
-curl -H "Authorization: Bearer $CHEZMOI_NTFY_TOKEN" \
-  -d "Testing" "$CHEZMOI_NTFY_URL/$CHEZMOI_NTFY_TOPIC"
+# Test the remote alert path (Telegram)
+agent-alert --category chezmoi --test
 
 # Test Discord webhook
 curl -X POST -H "Content-Type: application/json" \
@@ -568,14 +550,10 @@ tmux -c 'exit'               # Tmux launches?
 
 If any fails, auto-update auto-rolls back with notification.
 
-### Deadman Switch (Fleet Monitoring)
+### Fleet Monitoring
 
-If using heartbeats, monitor fleet health:
+Failures reach Telegram through `agent-alert` (no success heartbeat). Check
+machines with:
 ```bash
 cminventory                   # Show all machines' last update time
 ```
-
-Dashboard (if configured):
-- Checks ntfy.sh topic for heartbeats
-- Alerts if machine offline > 7 days
-- Tracks hostname, profile, OS, last update time

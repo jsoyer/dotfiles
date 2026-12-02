@@ -1080,17 +1080,6 @@ pull_denied_reason() {
   esac
 }
 
-# token_url_ok <url>: a token travels over https, or plain http to exactly 127.0.0.1 / localhost
-# (followed by ':' '/' or end of string; http://127.0.0.1.evil.com is refused).
-token_url_ok() {
-  case "$1" in
-    https://*) return 0 ;;
-    http://127.0.0.1|http://127.0.0.1:*|http://127.0.0.1/*) return 0 ;;
-    http://localhost|http://localhost:*|http://localhost/*) return 0 ;;
-  esac
-  return 1
-}
-
 # pull_log_cap: fleet-pull.log (launchd stdout/stderr) is trimmed to its last 200 lines past 1 MB.
 pull_log_cap() {
   local size
@@ -1114,32 +1103,60 @@ epoch_file() {
   printf '%s' "$((10#$v))"
 }
 
-# pull_notify: ntfy priority 2. The token (file named in pull.conf) goes through a
-# curl config on stdin: never in argv, never in a log. Failures are only logged.
-pull_notify() {
-  local url topic tokfile tok msg
-  url="$(conf_value NTFY_URL)"; topic="$(conf_value NTFY_TOPIC)"; tokfile="$(conf_value NTFY_TOKEN_FILE)"
-  if [ -z "$url" ] || [ -z "$topic" ]; then log auth.notice "pull notify: no ntfy settings"; return 0; fi
-  printf '%s' "$url" | grep -Eq '^https?://[A-Za-z0-9._:/-]+$' || { log auth.warning "pull notify: bad ntfy url"; return 0; }
-  printf '%s' "$topic" | grep -Eq '^[A-Za-z0-9_-]+$' || { log auth.warning "pull notify: bad ntfy topic"; return 0; }
-  tok=""
-  if [ -n "$tokfile" ] && [ -r "$tokfile" ]; then
-    tok="$(head -n 1 "$tokfile" | tr -d '\r\n')"
-    printf '%s' "$tok" | grep -Eq '^[A-Za-z0-9_.-]+$' || tok=""
-    # A token only travels over https (or to loopback).
-    token_url_ok "$url" || tok=
-  fi
+# pull_message: the one-line update summary shared by both notification branches.
+pull_message() {
+  local msg
   msg="$HOST: pull-mode update $V_status"
   if [ -n "${V_packages:-}" ] && [ "$V_packages" != null ]; then msg="$msg ($V_packages packages)"; fi
   if [ "$V_reboot_required" = true ]; then msg="$msg; restart required, NOT done (pull mode never restarts)"; fi
-  msg="$(printf '%s' "$msg" | tr -d '"\\\r\n')"
+  printf '%s' "$msg" | tr -d '"\\[:cntrl:]'
+}
+
+# pull_notify: Telegram. A failure (or a host without Telegram settings) is logged, never fatal.
+pull_notify() {
+  pull_notify_telegram
+  return 0
+}
+
+# pull_notify_telegram: silent message (priority 2) to the fleet topic. Settings come from
+# pull.conf through conf_value (never sourced). The bot token is the first line of the file named
+# by TELEGRAM_TOKEN_FILE and must match the full anchored pattern; it travels only in a curl
+# config on stdin (it is part of the URL path): never in argv, never in a log.
+pull_notify_telegram() {
+  local chat thread tokfile tok text
+  chat="$(conf_value TELEGRAM_CHAT_ID)"; thread="$(conf_value TELEGRAM_THREAD_ID)"
+  tokfile="$(conf_value TELEGRAM_TOKEN_FILE)"
+  if [ -z "$chat$thread$tokfile" ]; then
+    # The only channel: say loudly that this update goes unannounced.
+    log auth.err "pull notify: telegram not configured in pull.conf (TELEGRAM_*), update NOT notified"
+    return 0
+  fi
+  tok=""
+  # As root, -f/-r follow symlinks: refuse a symlinked token file outright.
+  if [ -n "$tokfile" ] && [ -L "$tokfile" ]; then
+    log auth.err "pull notify: telegram token file is a symlink, refused, update NOT notified"
+    return 0
+  fi
+  if [ -n "$tokfile" ] && [ -f "$tokfile" ] && [ -r "$tokfile" ]; then
+    tok="$(head -n 1 "$tokfile" 2>/dev/null | head -c 256 | tr -d '\r\n')"
+  fi
+  if ! printf '%s' "$tok" | LC_ALL=C grep -Eq '^[0-9]{6,}:[A-Za-z0-9_-]{30,}$' \
+     || ! printf '%s' "$chat" | LC_ALL=C grep -Eq '^-100[0-9]{5,}$' \
+     || { [ -n "$thread" ] && ! printf '%s' "$thread" | LC_ALL=C grep -Eq '^[0-9]{1,10}$'; }; then
+    log auth.err "pull notify: no valid telegram settings, update NOT notified"
+    return 0
+  fi
+  # Plain text (no parse_mode); "\n" is the curl-config escape for a line break.
+  text="[$(printf '%s' "$HOST" | tr -d '"\\[:cntrl:]')] fleet pull update\\n$(pull_message)"
   {
-    printf 'silent\nshow-error\nmax-time = 15\n'
-    printf 'url = "%s/%s"\n' "${url%/}" "$topic"
-    printf 'header = "Priority: 2"\nheader = "Title: fleet pull update"\n'
-    if [ -n "$tok" ]; then printf 'header = "Authorization: Bearer %s"\n' "$tok"; fi
-    printf 'data = "%s"\n' "$msg"
-  } | curl -K - >/dev/null 2>&1 || log auth.warning "pull notify: delivery failed"
+    printf 'silent\nshow-error\nfail\nmax-time = 15\n'
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$tok"
+    printf 'data-urlencode = "chat_id=%s"\n' "$chat"
+    if [ -n "$thread" ]; then printf 'data-urlencode = "message_thread_id=%s"\n' "$thread"; fi
+    printf 'data-urlencode = "disable_notification=true"\n'
+    printf 'data-urlencode = "disable_web_page_preview=true"\n'
+    printf 'data-urlencode = "text=%s"\n' "$text"
+  } | curl -K - >/dev/null 2>&1 || log auth.err "pull notify: telegram delivery failed, update NOT notified"
   return 0
 }
 

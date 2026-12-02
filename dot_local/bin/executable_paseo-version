@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# paseo-version — Show the Paseo CLI version (installed through mise), the version
-# pinned in the mise config, and the latest published @getpaseo/cli.
+# paseo-version — Show the Paseo CLI version (installed through mise), its mise
+# version request, and the latest published @getpaseo/cli.
 # Read-only; needs no elevation.
 #
-# Update: agents-update (mise upgrade --bump --pin, restart via --restart-on),
+# Update: agents-update (mise upgrade --bump without pinning Paseo, restart via --restart-on),
 # or its thin wrapper update-paseo.
 #
 set -uo pipefail
@@ -31,8 +31,8 @@ fi
 installed="$("$PASEO" --version 2>/dev/null | head -1 | tr -d '\r' | sed 's/^v//')"
 printf '  Installed : %s%s%s\n' "$c_b" "${installed:-unknown}" "$c_0"
 
-pinned="$(grep -E '^"npm:@getpaseo/cli"' "$MISE_CONF" 2>/dev/null | grep -oE 'version *= *"[^"]+"' | head -1 | sed 's/.*"\(.*\)"/\1/')"
-[[ -z "$pinned" ]] || printf '  Pinned    : %s (%s)\n' "$pinned" "$MISE_CONF"
+requested="$(grep -E '^"npm:@getpaseo/cli"' "$MISE_CONF" 2>/dev/null | grep -oE 'version *= *"[^"]+"' | head -1 | sed 's/.*"\(.*\)"/\1/')"
+[[ -z "$requested" ]] || printf '  Requested : %s (%s)\n' "$requested" "$MISE_CONF"
 
 latest=""
 if command -v mise >/dev/null 2>&1; then latest="$(mise latest "npm:@getpaseo/cli" 2>/dev/null | head -1)"; fi
@@ -51,5 +51,5 @@ elif [[ "$installed" == "$latest" ]]; then
   printf '  State     : %s✔ up to date%s\n' "$c_g" "$c_0"
 else
   printf '  State     : %s⬆ update available (%s → %s)%s\n' "$c_y" "$installed" "$latest" "$c_0"
-  printf '              update-paseo (agents-update bumps the pin and restarts paseo.service)\n'
+  printf '              update-paseo (agents-update upgrades the latest request and restarts paseo.service)\n'
 fi

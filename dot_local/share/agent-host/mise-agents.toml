@@ -1,9 +1,10 @@
 # ~/.config/mise/config.toml — agent host (Orca / T3 Code / Paseo server)
 # Written by agent-host-setup from ~/.local/share/agent-host/mise-agents.toml.
-# EXACT versions on purpose: agents-update.timer (05:00) bumps them, smoke-tests
-# every CLI and rolls the whole set back if one breaks. Edit versions here only
-# to pin by hand; new tools added to the template are merged in by
-# `agent-host-setup` (existing lines are never changed).
+# Agent CLIs are pinned as a tested set: agents-update.timer (05:00) bumps them,
+# smoke-tests every CLI and rolls the whole set back if one breaks. Paseo is an
+# opt-in exception (`agent-host-setup --paseo`) and follows the latest stable
+# npm release without an exact pin. New tools added here are merged in by
+# `agent-host-setup`; existing lines are left unchanged.
 [tools]
 node = "lts"
 bun = "1.4.5"

@@ -34,8 +34,8 @@ Chemins relatifs à la racine du dépôt dotfiles.
 - **Owner:** `fleet` (wrapper + `lib/`)
 - **Preconditions:** jetons lus depuis 1Password à l'exécution, jamais sur disque en clair.
 - **Postconditions:** rapports, journaux, notifications, `log_tail` masqués.
-- **Invariants:** aucun motif de clé privée ou jeton dans `runs/`, l'historique ou la file ntfy.
-- **Verify:** `d=$HOME/.local/state/fleet; test ! -d $d || ! grep -rqE 'BEGIN [A-Z ]*PRIVATE KEY|tk_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{20,}\.' $d`
+- **Invariants:** aucun motif de clé privée ou jeton dans `runs/`, l'historique ou les files de notification.
+- **Verify:** `d=$HOME/.local/state/fleet; test ! -d $d || ! grep -rqE 'BEGIN [A-Z ]*PRIVATE KEY|tk_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{20,}\.|[0-9]{6,}:[A-Za-z0-9_-]{30,}' $d`
 - **Fix:** ajouter le motif au masquage, purger les fichiers concernés, faire tourner le secret exposé.
 
 ## Sélecteur vide ≠ tout le parc

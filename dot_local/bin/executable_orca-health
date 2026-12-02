@@ -78,7 +78,7 @@ notify() {
   else
     printf '<4>%s\n%s\n' "$title" "$body"    # priorite warning
   fi
-  # Push via agent-alert (ntfy or Telegram, see `agent-alert --help`). Never fails.
+  # Push via agent-alert (Telegram, see `agent-alert --help`). Never fails.
   "$ALERT_BIN" --title "$title" \
     --priority "$([[ "$level" == CRITICAL ]] && echo high || echo default)" \
     --tags "$([[ "$level" == CRITICAL ]] && echo rotating_light || echo warning)" \

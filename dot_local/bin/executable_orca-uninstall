@@ -67,8 +67,8 @@ else
 fi
 
 echo "🧹 Removing what the setup script leaves behind..."
-# orca-setup --uninstall deliberately KEEPS /etc/agent-alert.conf and the legacy /etc/orca-alert.conf (they may hold an
-# ntfy URL). This script is the full removal, so it goes too.
+# orca-setup --uninstall deliberately KEEPS /etc/agent-alert.conf and the legacy /etc/orca-alert.conf (they may hold a
+# push credential). This script is the full removal, so it goes too.
 rm -f /etc/systemd/system/orca-serve.service \
       /etc/systemd/system/orca-serve.service.bak \
       /etc/systemd/system/orca-update.service \

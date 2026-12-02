@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Install the T3 Code CLI only. Service setup and T3 Connect are separate steps.
+set -euo pipefail
+
+DRY_RUN=0
+while (($#)); do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: t3-install [--dry-run]
+
+Install the upstream T3 Code CLI in ~/.local/bin. This does not create or start
+the background service, configure T3 Connect, or pair a client.
+EOF
+      exit 0 ;;
+    *) echo "t3-install: unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+[[ "$(uname -s)" == Linux ]] || {
+  echo "t3-install: this installs the Linux headless CLI; on macOS install the t3-code cask from the host Brewfile." >&2
+  exit 1
+}
+
+if command -v t3 >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/t3" ]]; then
+  t3_path="$(command -v t3 2>/dev/null || printf '%s' "$HOME/.local/bin/t3")"
+  printf 'T3 Code CLI already installed: %s\n' "$t3_path"
+  exit 0
+fi
+command -v curl >/dev/null 2>&1 || { echo "t3-install: curl is required." >&2; exit 1; }
+if ((DRY_RUN)); then
+  printf 'Would run: curl -fsSL https://t3.codes/install.sh | sh\n'
+  exit 0
+fi
+curl -fsSL https://t3.codes/install.sh | sh
+hash -r
+[[ -x "$HOME/.local/bin/t3" ]] || command -v t3 >/dev/null 2>&1 \
+  || { echo "t3-install: installer completed but t3 was not found on PATH." >&2; exit 1; }
+echo "T3 Code CLI installed. Next: agentctl configure t3; then agentctl connect t3 to enable T3 Connect."

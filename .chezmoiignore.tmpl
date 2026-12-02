@@ -183,6 +183,7 @@ Library/
 .qwen/**
 .vibe/**
 .mistralcode/**
+.local/bin/agent-alert
 {{- end }}
 
 # ── ~/.claude runtime / ephemeral state (never belongs in dotfiles) ──
@@ -269,7 +270,6 @@ bin/media_automation
 # wrappers are wiped (mac-pro only).
 {{ if ne .chezmoi.os "linux" }}
 .config/systemd
-.local/bin/agent-alert
 .local/bin/agent-host-setup
 .local/share/agent-host
 .local/bin/agents-update
@@ -308,6 +308,8 @@ Library/LaunchAgents/com.jsoyer.moshi-hook.plist
 Library/LaunchAgents/com.jsoyer.moshi-update.plist
 {{/* Work MacBook Air (profile mac-pro): excluded from fleet on purpose (employer-managed) */}}
 Library/LaunchAgents/com.jsoyer.fleet-pull.plist
+{{/* Work MacBook Air: never sends Telegram alerts (it never had an alert channel) */}}
+.local/bin/agent-alert
 {{ end }}
 
 # ── ~/.agents / ~/.skills : plus geres par chezmoi, toujours utilises ──

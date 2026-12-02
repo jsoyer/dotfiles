@@ -45,6 +45,7 @@
 # Usage (root):
 #   happy-setup --user <name> [--relay https://relay.example] [--version vX.Y.Z]
 #               [--name "Full Name"] [--email you@example.com] [--no-start]
+#   happy-setup --install-only --user <name>  install/upgrade binary only
 #   happy-setup --user <name> --upgrade [--version vX.Y.Z]
 #   happy-setup --status [--user <name>]
 #   happy-setup --uninstall           (units + health check; binary and
@@ -82,6 +83,7 @@ while [[ $# -gt 0 ]]; do
     --email)     PROFILE_EMAIL="${2:?--email needs a value}"; shift ;;
     --no-start)  NO_START=1 ;;
     --upgrade)   MODE="upgrade" ;;
+    --install-only) MODE="install-only" ;;
     --status)    MODE="status" ;;
     --uninstall) MODE="uninstall" ;;
     -h|--help)   usage; exit 0 ;;
@@ -249,7 +251,7 @@ if (( NEED_BIN )); then
     fi
   fi
 fi
-[[ "$MODE" == "upgrade" ]] && exit 0
+[[ "$MODE" == "upgrade" || "$MODE" == "install-only" ]] && exit 0
 
 # --- 2. Config (only when absent) --------------------------------------------------
 # As the user: parents such as ~/.config must not end up root-owned.

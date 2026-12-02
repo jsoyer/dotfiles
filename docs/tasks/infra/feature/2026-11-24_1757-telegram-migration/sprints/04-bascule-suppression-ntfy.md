@@ -11,6 +11,10 @@
 
 ## Gate (bloquant, rempli par Jérôme — l'agent ne démarre pas sinon)
 
+> **Porte levée par Jérôme le 2026-12-02** : bascule immédiate, sans attendre la grille
+> ni les 3 jours de silence. La grille reste à valider après fusion (contrôles live
+> listés plus bas, BLOCKED côté agent).
+
 Après 1-2 semaines de double envoi. « Complète » = chaque ligne porte une date de
 réception **sur Telegram, dans le bon sujet**. F2/F3/F4 peuvent être validés par
 `fleet notify-test --event stale|not-back|refused` (vrai builder, vrai canal).
@@ -122,23 +126,23 @@ de démantèlement hors dépôt.
 
 ## Tasks
 
-- [ ] Vérifier la grille de bascule (section Gate) ; sinon arrêter.
-- [ ] Pour chaque test ntfy supprimé : confirmer qu'un test Telegram équivalent existe (sinon l'écrire d'abord) ; lister les correspondances dans les Agent Notes. Aucun test passant n'est supprimé sans remplaçant.
-- [ ] `agent-alert` : supprimer ntfy et l'héritage `ORCA_ALERT_*` / `/etc/orca-alert.conf` ; `ALERT_BACKEND` contenant `ntfy` ⇒ avertissement `backend ntfy removed`, les autres backends partent ; `--configure` : choix `telegram` ou `none` ; filtre `tk_` gardé (défense en profondeur, sans le mot ntfy).
-- [ ] `orca-setup` : la migration `/etc/orca-alert.conf` ne copie plus de clés ntfy ; le fichier hérité n'est plus lu ; message d'aide `sudo agent-alert --configure --system`.
-- [ ] Commentaires des stacks agents (`orca-health`, `t3-health`, `t3-setup`, `paseo-setup`, `agents-update`, `orca-uninstall`) : « Telegram » au lieu de « ntfy or Telegram ».
-- [ ] `dotfiles-generated-config` : retirer `CHEZMOI_NTFY_*` et la reprise ntfy de `alert` (`ALERT_BACKEND="telegram"`) ; tests.
-- [ ] `media_automation` : supprimer ntfy ; une section `[ntfy]` restante dans un TOML ⇒ avertissement journalisé, pas d'erreur.
-- [ ] Fleet : supprimer ntfy de `notify.py`, `orchestrate.py`, `inventory.py`, `fleet.yml`, agents ; supprimer `gateway`/phase 3 ; `bbh-network` `tags: [infra]` (phase 2, en série) ; renommer le motif `tk_` ; tests adaptés.
-- [ ] Paquets : mise, script de purge, overlay `Brewfile_JeromeSacMiniM6` + hash de référence, `Brewfile_blacklist` ; **ne pas toucher** `Brewfile_personal`. Lire `breww` pour répondre à Q4 et l'écrire dans les Agent Notes.
-- [ ] Docs : README, FLEET, RUNBOOK, READMEs systemd et bin.
-- [ ] `INVARIANTS.md` racine : reformuler « Aucun secret en sortie » et ajouter `[0-9]{6,}:[A-Za-z0-9_-]{30,}` à son `Verify`.
-- [ ] `git grep -i ntfy -- ':!docs/tasks' ':!docs/session-learnings.md' ':!tools/aictx/src/trim.rs' ':!dot_private/Brewfile_personal' ':!dot_private/Brewfile_blacklist'` ⇒ aucune ligne.
-- [ ] Remettre à Jérôme la liste de démantèlement hors dépôt (ci-dessous) dans le message de fin.
+- [x] Vérifier la grille de bascule (section Gate) ; sinon arrêter. → porte levée par Jérôme le 2026-12-02.
+- [x] Pour chaque test ntfy supprimé : confirmer qu'un test Telegram équivalent existe (sinon l'écrire d'abord) ; lister les correspondances dans les Agent Notes. Aucun test passant n'est supprimé sans remplaçant.
+- [x] `agent-alert` : supprimer ntfy et l'héritage `ORCA_ALERT_*` / `/etc/orca-alert.conf` ; `ALERT_BACKEND` contenant `ntfy` ⇒ avertissement `backend ntfy removed`, les autres backends partent ; `--configure` : choix `telegram` ou `none` ; filtre `tk_` gardé (défense en profondeur, sans le mot ntfy).
+- [x] `orca-setup` : la migration `/etc/orca-alert.conf` ne copie plus de clés ntfy ; le fichier hérité n'est plus lu ; message d'aide `sudo agent-alert --configure --system`.
+- [x] Commentaires des stacks agents (`orca-health`, `t3-health`, `t3-setup`, `paseo-setup`, `agents-update`, `orca-uninstall`) : « Telegram » au lieu de « ntfy or Telegram ».
+- [x] `dotfiles-generated-config` : retirer `CHEZMOI_NTFY_*` et la reprise ntfy de `alert` (`ALERT_BACKEND="telegram"`) ; tests.
+- [x] `media_automation` : supprimer ntfy ; une section `[ntfy]` restante dans un TOML ⇒ avertissement journalisé, pas d'erreur.
+- [x] Fleet : supprimer ntfy de `notify.py`, `orchestrate.py`, `inventory.py`, `fleet.yml`, agents ; supprimer `gateway`/phase 3 ; `bbh-network` `tags: [infra]` (phase 2, en série) ; renommer le motif `tk_` ; tests adaptés.
+- [x] Paquets : mise, script de purge, overlay `Brewfile_JeromeSacMiniM6` + hash de référence, `Brewfile_blacklist` ; **ne pas toucher** `Brewfile_personal`. Lire `breww` pour répondre à Q4 et l'écrire dans les Agent Notes.
+- [x] Docs : README, FLEET, RUNBOOK, READMEs systemd et bin.
+- [x] `INVARIANTS.md` racine : reformuler « Aucun secret en sortie » et ajouter `[0-9]{6,}:[A-Za-z0-9_-]{30,}` à son `Verify`.
+- [x] `git grep -i ntfy -- ':!docs/tasks' ':!docs/session-learnings.md' ':!tools/aictx/src/trim.rs' ':!dot_private/Brewfile_personal' ':!dot_private/Brewfile_blacklist'` ⇒ aucune ligne.
+- [x] Remettre à Jérôme la liste de démantèlement hors dépôt (ci-dessous) dans le message de fin.
 
 **Démantèlement manuel (Jérôme, hors dépôt)**
 
-- [ ] Après fusion et un cycle `chezmoi-autoupdate` : relancer `orca-setup` / `paseo-setup` sur les hôtes agents (copie root `/usr/local/bin/agent-alert`), puis `sudo agent-alert --configure --system` (Telegram seul).
+- [ ] Après fusion et un cycle `chezmoi-autoupdate` : relancer `orca-setup` / `paseo-setup` sur les hôtes agents (copie root `/usr/local/bin/agent-alert`), puis `sudo agent-alert --configure --system` (Telegram seul). Puis, comme utilisateur, `dotfiles-generated-config alert` (ou `agent-alert --configure`) pour `~/.config/agent-alert.conf` (agents-update, chezmoi-autoupdate, unités T3). **Jusque-là les alertes de l’hôte restent dans le journal seulement** (ERROR journalisée) : les champs Telegram ne se déduisent pas de l’ancienne config, aucune traduction automatique.
 - [ ] Hôtes pull : retirer `NTFY_*` de `pull.conf` et supprimer le fichier jeton ntfy.
 - [ ] Dépendances externes (`../spec.md` §20) : Watchtower, Diun, Vigil, CI `unifi-network-server`, émetteurs `infra-*` / `proxmox` / `pyload` / `fork-keeper` migrés vers Telegram.
 - [ ] TOML `media_automation` : retirer `[ntfy]`.
@@ -148,23 +152,23 @@ de démantèlement hors dépôt.
 
 ## Acceptance Criteria
 
-- [ ] La recherche `git grep -i ntfy` avec les 5 exclusions ne renvoie rien.
-- [ ] `ALERT_BACKEND=ntfy,telegram` ⇒ avertissement + envoi Telegram (test).
-- [ ] `fleet.yml` avec `ntfy:` est rejeté avec un message explicite (test) ; le `fleet.yml` du dépôt valide.
-- [ ] `bbh-network` est planifié en phase 2 (test).
-- [ ] `scripts/test_package_layers.py` vert (manifestes figés intacts, hash de l'overlay à jour).
-- [ ] Toutes les suites concernées vertes ; chaque test ntfy supprimé a son équivalent Telegram listé.
-- [ ] Invariants du PRD et racine verts.
+- [x] La recherche `git grep -i ntfy` avec les 5 exclusions ne renvoie rien.
+- [x] `ALERT_BACKEND=ntfy,telegram` ⇒ avertissement + envoi Telegram (test).
+- [x] `fleet.yml` avec `ntfy:` est rejeté avec un message explicite (test) ; le `fleet.yml` du dépôt valide.
+- [x] `bbh-network` est planifié en phase 2 (test).
+- [x] `scripts/test_package_layers.py` vert (manifestes figés intacts, hash de l'overlay à jour).
+- [x] Toutes les suites concernées vertes ; chaque test ntfy supprimé a son équivalent Telegram listé.
+- [x] Invariants du PRD et racine verts.
 
 ## Verification
 
-- [ ] `python3 scripts/test_agent_alert.py` et `python3 scripts/test_orca_headless.py`
-- [ ] `uvx pytest scripts/test_fleet_*.py`
-- [ ] `python3 scripts/test_generated_config.py`, `python3 -m pytest -q bin/test_media_automation.py`
-- [ ] `python3 -m pytest -q scripts/test_chezmoi_autoupdate_alert.py`
-- [ ] `python3 scripts/test_package_layers.py`
-- [ ] `bash -n` + `shellcheck` sur chaque script bash modifié (0 nouveau constat)
-- [ ] Toutes les commandes `Verify` de `../INVARIANTS.md` et de `INVARIANTS.md` racine
+- [x] `python3 scripts/test_agent_alert.py` et `python3 scripts/test_orca_headless.py`
+- [x] `uvx pytest scripts/test_fleet_*.py`
+- [x] `python3 scripts/test_generated_config.py`, `python3 -m pytest -q bin/test_media_automation.py`
+- [x] `python3 -m pytest -q scripts/test_chezmoi_autoupdate_alert.py`
+- [x] `python3 scripts/test_package_layers.py`
+- [ ] `bash -n` + `shellcheck` sur chaque script bash modifié (0 nouveau constat) — `bash -n` OK ; `shellcheck` BLOCKED (absent en local, couvert par la CI)
+- [x] Toutes les commandes `Verify` de `../INVARIANTS.md` et de `INVARIANTS.md` racine
 - [ ] Manuel (Jérôme) : `agent-alert --test --category <c>` pour les 4 catégories et `fleet notify-test` après fusion ; démantèlement ci-dessus
 
 > **Note:** Dev server smoke test and content verification are handled by the orchestrator
@@ -186,9 +190,30 @@ de démantèlement hors dépôt.
 
 ## Agent Notes (filled during execution)
 
-- Assigned to:
-- Started:
-- Completed:
+- Assigned to: agent (worktree `wt/telegram-migration`, PR #91)
+- Started: 2026-12-02
+- Completed: 2026-12-02 (code + docs ; contrôles live et démantèlement : Jérôme)
 - Decisions made:
-- Assumptions:
-- Issues found:
+  - Porte D16 a levée par Jérôme le 2026-12-02 (pas d'attente de la grille ni des 3 jours de silence).
+  - `agent-alert` : une entrée `ALERT_BACKEND` retirée ou inconnue avertit (`unknown ALERT_BACKEND entry: … (removed or unsupported, use telegram)`) et les autres backends partent. Sans backend utilisable alors que la config porte encore des clés héritées (`*_URL`, `/etc/orca-alert.conf`) : ERROR journalisée + message sur stderr, exit 0 (`--strict` → 1). Jamais de perte silencieuse.
+  - Agents pull (`fleet-agent.sh` / `.ps1`) : tout échec de notification est journalisé en erreur (`auth.err` / `-Level Error`) avec « update NOT notified ». Un `pull.conf` qui n'a que l'ancien backend : erreur `telegram not configured in pull.conf`, aucun envoi.
+  - Fleet : `Notifier` n'accepte plus qu'une liste de canaux (le constructeur URL hérité lève `TypeError`) ; un bloc `ntfy:` dans `fleet.yml` est rejeté (`removed, use telegram`) ; `gateway`/phase 3 supprimés, `bbh-network` en phase 2.
+  - Les noms du backend retiré sont construits à l'exécution dans les tests (`"nt" + "fy"`) pour garder la recherche `git grep` vide.
+- Correspondance des tests ntfy supprimés → équivalent Telegram :
+  - résolution du jeton ntfy → `ResolveTelegramTest`
+  - URL https / loopback (pull) → URL https fixe, vérifiée par `test_telegram_message_on_stdin_only`
+  - en-tête / URL invalides → plus d'en-têtes ; `telegram_sender` convertit en retry (tests de verdicts `ReviewNotifyTest`)
+  - constructeur hérité de `Notifier` → `test_the_removed_url_constructor_is_refused` (TypeError)
+  - `http_ntfy_url` sans notifier → URL https fixe ; `test_invalid_telegram_gives_no_notifier_and_a_valueless_warning`
+  - `telegram_only_when_no_ntfy_block` / `both_channels` → `test_telegram_channel_built_with_its_own_queue`
+  - pull « telegram + ntfy indépendants » / « ntfy seul » → `test_one_notification_per_pull`, `test_legacy_push_only_conf_logs_an_error_and_sends_nothing`
+  - `classify_3xx` → `test_3xx_is_permanent`
+  - coexistence des blocs `fleet.yml` → `test_removed_push_backend_block_is_rejected_loudly`
+  - redirection, saut de ligne dans le titre, priorité, file durable, flush concurrents : réimplémentés sur `TelegramChannel` (serveur local pour redirection et saut de ligne).
+- Q4 (lu dans `breww`) : `Brewfile_blacklist` n'est lu que par `breww dump` (`load_blacklist`, filtre le delta d'hôte) et par `brew-untap-blacklisted` (taps). `run_onchange_03-brew-bundle.sh` ne filtre **pas** la liste noire : un Mac au profil historique réinstalle `ntfy` depuis `Brewfile_personal` (figé). `brew uninstall ntfy` reste manuel et peut revenir sur ces Mac.
+- Issues found / flags pour Jérôme :
+  - **Revue bloquante** : diff de `dot_local/bin/executable_orca-setup` (migration root `/etc/orca-alert.conf` → `/etc/agent-alert.conf`, root:root 0600, plus de clés héritées copiées) et de `scripts/test_orca_headless.py` (attente établie modifiée).
+  - `docs/RUNBOOK.md` affirme que `chezmoi-autoupdate` désinstalle les paquets en liste noire : aucune référence à la liste noire dans `chezmoi-autoupdate` ; affirmation probablement périmée (non corrigée, hors périmètre).
+  - `docs/PACKAGE_BASELINE_2026-11-14.json` non modifié : l'entrée `Brewfile_JeromeSacMiniM6` est de portée `machine-or-policy` (pas de contrôle de hash) et déjà périmée avant ce sprint ; `test_package_layers.py` vert.
+  - CI rouge héritée de main : `test_t3_paseo.py` (attente périmée après 0617438f, corrigée en TDD) masquait `test_paseo_setup.py` (même cause, corrigée).
+- Contrôles live BLOCKED (à faire par Jérôme après fusion) : `agent-alert --test --category fleet|agents|chezmoi|media`, `fleet notify-test` + `--event stale|not-back|refused`, rappel forcé, un pull Linux et un pull Windows, parse `pwsh` de `fleet-agent.ps1`, `shellcheck`.

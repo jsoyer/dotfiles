@@ -183,3 +183,17 @@
 - **LOGIC:** T3's OpenCode instance runs `opencode`, which mise keeps at v1; the OpenCode Go/Zen login lives in v2 (`opencode2`). `t3-setup` sets `providerInstances.opencode.config.binaryPath` once, with the server stopped (it rewrites settings.json).
 - **Verify:** `python3 scripts/test_agent_host_setup.py`, `agent-host-setup --check` on each CT.
 
+
+## 2026-11-27 — telegram-migration batch 1 (Sprint 1) complete, local scope
+- Status: Sprint 1 merged on feat/telegram-migration (merge 59af358f, HEAD 4cbf3801). agent-alert 57 OK, orca_headless 29 OK, fleet 606 passed, egress check 15 passed; shellcheck 0 new; 6 invariants pass, 4 fail on files owned by sprints 2-4 (expected). BLOCKED (live, sprint 0 not done): agent-alert --test on Linux+Mac, real ssh egress check, orca/paseo-setup rerun + agent-alert --configure --system, real Telegram 400/429 shapes. Batches 2-3 not_started.
+- [SECURITY] `raise X from None` inside `except` still keeps the urllib error (token-bearing URL) in `__context__`: raise after the try block.
+- [SECURITY] `cp -p` to a `.bak` keeps the old 0644 mode: set umask and chmod the backup.
+- [LOGIC] `head -c` truncation cuts UTF-8 characters in half.
+- [ENV] Harness-locked worktree `.claude/worktrees/agent-abfefb574744ad4b1` (merged branch sprint/01-review-fixes) left for the cleanup hook.
+- Open (user): keep "thread not found" resend transient failure queued (spec says .bad)? run_once_12 reruns once per Mac (idempotent). Follow-up for low findings: world-writable non-token config trusted, no 429 retry_after, unbounded fleet queue.
+
+## 2026-11-30 — telegram-migration sprint 0 (manual) complete
+- Status: 5 bots (@BBH_NotifyBot + 4 @Vigil_*Bot) valid, members without admin, Allow Groups off, privacy on; test send ok in all 6 topics. IDs live only in 1Password (op://Private/Telegram: chat-id, user-id, thread-*); one item per Vigil bot (bot-token only).
+- [ENV] `op read` run from a background command times out on the desktop-app authorization prompt and returns empty: run op-dependent checks in the foreground with the user present, and guard `[ -n "$T" ] || exit 1` so an empty token never hits the API (gives a misleading 404).
+- [CONFIG] 1Password "API Credential" items have a built-in `credential` field; custom fields added by hand default to text (STRING): check `.type == "CONCEALED"` for every bot-token.
+- [ENV] BotFather rate-limits bot creation (~22 h lockout after 4 bots in a row).

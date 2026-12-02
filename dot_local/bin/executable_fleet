@@ -8,7 +8,8 @@
 #   fleet reboot --pending [-l SEL] [--critical]               restart, one confirmation each
 #   fleet report [--last|--run ID]  fleet logs HOST [--run ID]  fleet changes HOST [--since D]
 #   fleet hold HOST --reason R --until D | unhold HOST | holds
-#   fleet reminder                 ntfy if no `fleet up` for 14 days (timer; opens no connection)
+#   fleet reminder                 notification if no `fleet up` for 14 days (timer; opens no connection)
+#   fleet notify-test [--event summary|stale|not-back|refused|pull|reminder]   send a [TEST] notification
 #   fleet bootstrap HOST --user U [--apply]   install the agent on an OMV / PiKVM (dry run by default)
 #   fleet help
 #
@@ -72,7 +73,8 @@ Commands:
   reboot    --pending: restart hosts that need it, one confirmation per machine
   report    [--last | --run ID]   logs HOST [--run ID]   changes HOST [--since DATE]
   hold      HOST --reason TEXT --until DATE ; unhold HOST ; holds
-  reminder  ntfy reminder when no `fleet up` ran for 14 days (used by the timer)
+  reminder  notification reminder when no `fleet up` ran for 14 days (used by the timer)
+  notify-test [--event E]   send a [TEST] notification to every channel (summary|stale|not-back|refused|pull|reminder)
   bootstrap HOST --user U [--apply] [--path NAME=/abs]   install the agent on omv/pikvm:
             dry run by default; --apply shows the sudoers fragment and asks for confirmation
   help   this text
@@ -212,7 +214,7 @@ main() {
   case "$cmd" in
     ping) cmd_ping ${1+"$@"} ;;
     check) cmd_check ${1+"$@"} ;;
-    up|reboot|report|logs|changes|hold|unhold|holds|reminder)
+    up|reboot|report|logs|changes|hold|unhold|holds|reminder|notify-test)
       [ -r "$ORCHESTRATE" ] || die "orchestrator library not found: $ORCHESTRATE"
       exec "$FLEET_PYTHON" -I "$ORCHESTRATE" "$cmd" ${1+"$@"} ;;
     bootstrap)

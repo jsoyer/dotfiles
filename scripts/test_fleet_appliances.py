@@ -2,7 +2,7 @@
 """Sprint 3 appliances: OMV / PiKVM / Proxmox agent branches, OPNsense and Home Assistant
 APIs, `fleet bootstrap`, and the routing / secrecy guarantees around them.
 
-Nothing here contacts a real host, ntfy, Tailscale, 1Password, OPNsense or Home Assistant:
+Nothing here contacts a real host, Telegram, Tailscale, 1Password, OPNsense or Home Assistant:
   * the agent runs for real (bash) in the sandbox of test_fleet_agent.py with fake
     rw / ro / pikvm-update / omv-upgrade / cloudflared / curl / qm binaries first on PATH;
   * the APIs talk to a local http.server on 127.0.0.1, allowed through the TEST-ONLY
@@ -897,7 +897,7 @@ class HomeAssistantTest(ApiCase):
 
 
 API_YML = """masters: [diabolo]
-ntfy: {url: "https://ntfy.invalid", topic: fleet, token_ref: "op://V/I/f"}
+""" + to.TG_LINE + """\
 parallel: {total: 10, per_site: 4}
 %s
 hosts:
@@ -938,10 +938,14 @@ class RoutingBase(unittest.TestCase):
         self.data = inv.load_inventory(str(yml))
         self.st = fstate.State(self.root, "diabolo", now=self.clock.now)
 
-        def sender(url, topic, headers, body):
-            self.sent.append((headers["Title"], int(headers["Priority"]), headers["Tags"], body))
-        self.notifier = notify.Notifier("https://ntfy.invalid", "fleet", to.FAKE_TOKEN,
-                                        self.root / "ntfy-queue", sender=sender, clock=self.clock.now)
+        self.channel = to.SpyTelegram(to.TG_TOKEN, to.TG_CHAT, None, self.root / "telegram-queue",
+                                      sender=self.record, clock=self.clock.now)
+        self.notifier = notify.Notifier([self.channel])
+
+    def record(self, url, form):
+        msg = self.channel.current
+        self.sent.append((msg["title"], int(msg["priority"]), ",".join(msg["tags"]), msg["body"]))
+        return {"ok": True}
 
     def orch(self, tr, **opts):
         opts.setdefault("sleep", self.clock.advance)
@@ -1104,7 +1108,7 @@ class Routing(RoutingBase):
 
 
 class NoSecretOnDisk(RoutingBase):
-    """A simulated API run with token-looking secrets leaves none in runs/, logs, ntfy queue or notifications."""
+    """A simulated API run with token-looking secrets leaves none in runs/, logs, Telegram queue or notifications."""
 
     def test_no_secret_anywhere_in_the_state_dir_or_notifications(self):
         hostile_opn = dict(Opnsense.MINOR, status_msg="key %s secret %s" % (KEY, SECRET))
@@ -1115,18 +1119,18 @@ class NoSecretOnDisk(RoutingBase):
         # the notifier is also asked to refuse delivery once so the durable queue gets exercised
         calls = {"n": 0}
 
-        def flaky(url, topic, headers, body):
+        def flaky(url, form):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise OSError("down")
-            self.sent.append((headers["Title"], int(headers["Priority"]), headers["Tags"], body))
-        self.notifier.sender = flaky
+            return self.record(url, form)
+        self.channel.sender = flaky
         rep, rc = self.orch(tr, critical=True, confirm=lambda p: True).run_up(["fw", "ha1", "px"], "all")
         self.assertEqual(dict((e["host"], e["status"]) for e in rep["hosts"])["ha1"], "failed")   # OS never back
         files = [p for p in self.root.rglob("*") if p.is_file()]
         self.assertTrue(any("runs" in str(p) for p in files), "the run must have been written")
         blob = b"".join(p.read_bytes() for p in files) + json.dumps(self.sent).encode()
-        for secret in (KEY, SECRET, JWT):
+        for secret in (KEY, SECRET, JWT, to.TG_TOKEN.split(":")[1]):
             self.assertNotIn(secret.encode(), blob)
         self.assertIsNone(SECRET_GREP.search(blob.decode("utf-8", "replace")))
         self.assertTrue(self.sent, "a priority-5 notification was expected")

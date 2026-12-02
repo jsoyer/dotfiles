@@ -1,29 +1,30 @@
 #!/usr/bin/env python3
-"""ntfy notifications with a durable queue.
+"""Telegram notifications with a durable queue.
+
+A ``Notifier`` fans a message out to its channels (today the single ``TelegramChannel``;
+the list stays so another backend can be added without touching the callers). Each
+channel owns its queue (``telegram-queue/``). The Telegram bot token lives only in the
+request URL, built at send time: never queued, logged or put in an error.
 
 Six event types (spec section 12): run summary (prio 2, or 4 when something
 failed), stale host > 30 d (4), reboot not back (5), command refused by an agent
-(5), pull-mode autonomous update (2), 14-day reminder (3).
+(5), pull-mode autonomous update (2), 14-day reminder (3). Priority 5 is sent as
+``[URGENT]``, priority <= 2 silently.
 
-The ntfy token is resolved at run time (env FLEET_NTFY_TOKEN, else 1Password
-``op read <ref>``); it is only ever put in the Authorization header, never in the
-queue, a report or a log. Messages are masked, bodies are at most 20 lines and
-never carry a raw log_tail. A message that cannot be delivered is queued under
-``ntfy-queue/`` (0600) and resent, in order, on the next successful contact.
-Delivery failures are told apart: network errors, 5xx, 401/403/408/429 are
-transient (the queue waits); any other HTTP 4xx (400/413/422...) is permanent for
-THAT message, which is moved to ``*.bad`` so it never blocks the ones behind it.
-A token is only ever sent over https (or to a loopback host).
+Messages are masked, bodies are at most 20 lines and never carry a raw log_tail. A
+message that cannot be delivered is queued (0600) and resent, in order, on the next
+successful contact; a permanent failure for THAT message moves it to ``*.bad`` so it
+never blocks the ones behind it.
 
 Stdlib only, Python 3.9 compatible. The HTTP sender is injectable (tests never
 touch a network).
 """
 
-import base64
 import contextlib
 import http.client
 import json
 import os
+import re
 import subprocess
 import threading
 import urllib.error
@@ -42,11 +43,11 @@ import report
 import schema
 import state as fstate
 
+# Alert categories shared with agent-alert (Telegram forum topics); fleet messages use "fleet".
+CATEGORIES = ("fleet", "agents", "chezmoi", "media")
 MAX_BODY_LINES = 20
 REMINDER_DAYS = 14
 BAD = ("failed", "unreachable", "timeout")
-TRANSIENT_HTTP = (401, 403, 408, 429)
-LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 
 def message(title: str, priority: int, tags: List[str], body: str) -> Dict[str, Any]:
@@ -118,76 +119,39 @@ def reminder_message(master: str, days: int) -> Dict[str, Any]:
 # ------------------------------------------------------------------ transport
 
 
-def encode_header(value: str) -> str:
-    """HTTP headers are latin-1; anything else goes RFC 2047 (ntfy decodes it)."""
-    try:
-        value.encode("latin-1")
-        return value
-    except UnicodeEncodeError:
-        return "=?UTF-8?B?%s?=" % base64.b64encode(value.encode("utf-8")).decode("ascii")
-
-
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow a redirect: the Authorization header must not leave the configured URL."""
+    """Never follow a redirect: the token-bearing URL must never be re-sent elsewhere."""
 
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
-def http_sender(url: str, topic: str, headers: Dict[str, str], body: str) -> None:
-    req = urllib.request.Request(
-        url.rstrip("/") + "/" + topic, data=body.encode("utf-8"),
-        headers={k: encode_header(v) for k, v in headers.items()}, method="POST")
-    with _OPENER.open(req, timeout=10) as resp:  # noqa: S310 (URL from fleet.yml, no redirects)
-        resp.read(1024)
+OP_OUTPUT_CAP = 4096
 
 
 def default_op_runner(args: List[str], env: Optional[Dict[str, str]] = None) -> str:
+    """Run ``op read``; stdout is read at most OP_OUTPUT_CAP bytes, stderr is discarded."""
     cmd = [(env if env is not None else os.environ).get("FLEET_OP", "op")] + args[1:]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
-    if proc.returncode != 0:
-        raise OSError("op read failed")
-    return proc.stdout
-
-
-def resolve_token(
-    token_ref: Optional[str], env: Dict[str, str],
-    runner: Optional[Callable[[List[str]], str]],
-) -> Optional[str]:
-    if env.get("FLEET_NTFY_TOKEN"):
-        return env["FLEET_NTFY_TOKEN"]
-    if not token_ref or runner is None:
-        return None
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            stdin=subprocess.DEVNULL)
+    watchdog = threading.Timer(20, proc.kill)
+    watchdog.start()
     try:
-        value = runner(["op", "read", token_ref]).strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return value or None
-
-
-def check_url(url: str, token: Optional[str]) -> None:
-    """ValueError unless the ntfy URL is http(s), and https whenever a token would travel on it."""
-    parts = urllib.parse.urlsplit(url or "")
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("ntfy url must be an http(s) URL")
-    if token and parts.scheme != "https" and parts.hostname.lower() not in LOOPBACK:
-        raise ValueError("ntfy url must be https when a token is used")
-
-
-def classify_failure(exc: BaseException) -> str:
-    """'bad' (permanent for this message) or 'retry' (try again later)."""
-    if isinstance(exc, urllib.error.HTTPError):
-        if 300 <= exc.code < 400:     # redirects are refused: a misconfigured URL never heals
-            return "bad"
-        if 400 <= exc.code < 500 and exc.code not in TRANSIENT_HTTP:
-            return "bad"
-        return "retry"
-    if isinstance(exc, (ValueError, http.client.InvalidURL)):   # invalid header value or URL
-        return "bad"
-    return "retry"
+        data = proc.stdout.read(OP_OUTPUT_CAP) if proc.stdout else b""
+        capped = len(data) >= OP_OUTPUT_CAP
+        if capped:
+            proc.kill()
+        rc = proc.wait()
+    finally:
+        watchdog.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+    if rc != 0 and not capped:
+        raise OSError("op read failed")
+    return data.decode("utf-8", "replace")
 
 
 def valid_message(msg: Any) -> bool:
@@ -203,16 +167,15 @@ def valid_message(msg: Any) -> bool:
     return isinstance(tags, list) and all(isinstance(t, str) for t in tags)
 
 
-class Notifier:
-    def __init__(
-        self, url: str, topic: str, token: Optional[str], queue_dir: Path,
-        sender: Optional[Callable[[str, str, Dict[str, str], str], None]] = None,
-        clock: Callable[[], datetime] = fstate.utcnow,
-    ) -> None:
-        check_url(url, token)
-        self.url, self.topic, self.token = url, topic, token
+class _QueueChannel:
+    """Durable per-channel queue: ordered resend, flock across processes, one file per message.
+
+    Subclasses provide ``_deliver(msg) -> 'ok' | 'retry' | 'bad'`` and may override ``_cooling()``
+    (True while the backend asked us to wait: nothing is sent, messages are only queued).
+    """
+
+    def __init__(self, queue_dir: Path, clock: Callable[[], datetime]) -> None:
         self.queue_dir = Path(queue_dir)
-        self.sender = sender or http_sender
         self.clock = clock
         self._lock = threading.Lock()
         self._counter = 0
@@ -222,22 +185,11 @@ class Notifier:
             return []
         return sorted(p for p in self.queue_dir.iterdir() if p.suffix == ".json")
 
-    def _headers(self, msg: Dict[str, Any]) -> Dict[str, str]:
-        headers = {
-            "Title": str(msg["title"]), "Priority": str(int(msg.get("priority", 3))),
-            "Tags": ",".join(msg.get("tags") or []),
-        }
-        if self.token:
-            headers["Authorization"] = "Bearer " + self.token
-        return headers
+    def _deliver(self, msg: Dict[str, Any]) -> str:  # pragma: no cover (abstract)
+        raise NotImplementedError
 
-    def _deliver(self, msg: Dict[str, Any]) -> str:
-        """'ok', 'retry' (transient) or 'bad' (permanent for this message)."""
-        try:
-            self.sender(self.url, self.topic, self._headers(msg), msg["body"])
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            return classify_failure(exc)
-        return "ok"
+    def _cooling(self) -> bool:
+        return False
 
     def _enqueue(self, msg: Dict[str, Any], suffix: str = ".json") -> None:
         self._counter += 1
@@ -284,6 +236,8 @@ class Notifier:
             if not valid_message(msg):
                 self._quarantine(path)
                 continue
+            if self._cooling():
+                break
             verdict = self._deliver(msg)
             if verdict == "retry":
                 break
@@ -299,7 +253,7 @@ class Notifier:
         """Deliver now (after the backlog) or queue. True if delivered immediately."""
         with self._lock, self._queue_lock():
             self._flush_locked(0)
-            if self.pending():
+            if self.pending() or self._cooling():
                 self._enqueue(msg)
                 return False
             verdict = self._deliver(msg)
@@ -307,6 +261,248 @@ class Notifier:
                 return True
             self._enqueue(msg, ".json" if verdict == "retry" else ".json.bad")
             return False
+
+
+class TelegramError(Exception):
+    """A Telegram API failure reduced to what the queue needs; never carries the request URL."""
+
+    def __init__(self, code: int, description: str = "", retry_after: Optional[int] = None) -> None:
+        super().__init__("telegram error %d" % code)
+        self.code = code
+        self.description = description
+        self.retry_after = retry_after
+
+
+_TG_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def telegram_sender(url: str, form: Dict[str, str]) -> Dict[str, Any]:
+    """POST ``form`` to ``url`` (which holds the bot token); returns the parsed JSON reply.
+
+    Any failure is re-raised as TelegramError WITHOUT chaining the urllib exception, whose
+    ``url`` / ``filename`` / traceback would expose the token. Code 0 = network error.
+    """
+    req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode("utf-8"), method="POST")
+    failure: Optional[TelegramError] = None
+    raw = b""
+    try:
+        with _TG_OPENER.open(req, timeout=10) as resp:  # noqa: S310 (fixed https host, no redirects)
+            raw = resp.read(65536)
+    except urllib.error.HTTPError as exc:
+        code, desc, retry = int(exc.code), "", None
+        try:
+            body = json.loads(exc.read(65536).decode("utf-8", "replace"))
+            desc = str(body.get("description") or "")[:200]
+            retry = (body.get("parameters") or {}).get("retry_after")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        failure = TelegramError(code, desc, retry if isinstance(retry, int) else None)
+    except (OSError, ValueError, http.client.HTTPException):
+        failure = TelegramError(0, "network")
+    # Raised outside every ``except`` so __context__ / __cause__ stay None: the urllib
+    # exception (its .url holds the token) is never reachable from the error we raise.
+    if failure is not None:
+        raise failure
+    data: Any = None
+    parsed_ok = True
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        parsed_ok = False
+    if not parsed_ok:
+        raise TelegramError(0, "unreadable reply")
+    return data if isinstance(data, dict) else {"ok": False, "error_code": 0}
+
+
+class TelegramChannel(_QueueChannel):
+    """Telegram sendMessage with its own queue (``telegram-queue/``).
+
+    The URL (it contains the token) is built at send time only: it is never stored in the queue,
+    in an attribute, in a repr, or in an error. Failures are told apart: network, 5xx, 401, 403,
+    404 and 408 keep the message queued; 429 also pauses sending until ``retry_after`` (marker file
+    ``.retry-after``); 400 "thread not found" is resent once without the topic; other 4xx are
+    permanent for that message (``*.bad``).
+    """
+
+    RETRY_AFTER_MAX = 3600
+    TEXT_MAX = 3900
+
+    def __init__(
+        self, token: str, chat_id: str, thread_id: Optional[str], queue_dir: Path,
+        sender: Optional[Callable[[str, Dict[str, str]], Dict[str, Any]]] = None,
+        clock: Callable[[], datetime] = fstate.utcnow,
+    ) -> None:
+        super().__init__(queue_dir, clock)
+        self._token = token   # secret: never log, repr or put in an error
+        self._chat_id = chat_id
+        self._thread_id = thread_id or ""
+        self.sender = sender or telegram_sender
+        self.last_error: Optional[str] = None
+
+    def __repr__(self) -> str:
+        return "TelegramChannel(queue=%s)" % self.queue_dir.name
+
+    def _marker(self) -> Path:
+        return self.queue_dir / ".retry-after"
+
+    def _cooling(self) -> bool:
+        try:
+            until = int(self._marker().read_text().strip())
+        except (OSError, ValueError):
+            return False
+        return self.clock().timestamp() < until
+
+    def _start_cooling(self, retry_after: Any) -> None:
+        try:
+            wait = int(retry_after)
+        except (TypeError, ValueError):
+            wait = 30
+        wait = max(1, min(wait, self.RETRY_AFTER_MAX))
+        fstate.write_private(self._marker(), "%d\n" % (int(self.clock().timestamp()) + wait))
+
+    def _form(self, msg: Dict[str, Any], with_thread: bool, prefix: str = "") -> Dict[str, str]:
+        prio = int(msg.get("priority", 3))
+        text = (("[URGENT] " if prio >= 5 else "") + str(msg["title"]) + "\n" + str(msg["body"]))
+        form = {
+            "chat_id": self._chat_id,
+            "text": (prefix + text)[: self.TEXT_MAX],
+            "disable_web_page_preview": "true",
+        }
+        if with_thread and self._thread_id:
+            form["message_thread_id"] = self._thread_id
+        if prio <= 2:
+            form["disable_notification"] = "true"
+        return form
+
+    def _post(self, form: Dict[str, str]) -> Tuple[str, str]:
+        """(verdict, description) for one request; verdict 'ok' | 'retry' | 'bad' | 'thread'."""
+        url = "https://api.telegram.org/bot%s/sendMessage" % self._token   # built here, never kept
+        code, desc, retry = 0, "", None
+        try:
+            reply = self.sender(url, form)
+        except TelegramError as exc:
+            code, desc, retry = exc.code, exc.description, exc.retry_after
+        except urllib.error.HTTPError as exc:
+            code = int(exc.code)
+            try:
+                body = json.loads(exc.read(65536).decode("utf-8", "replace"))
+                desc = str(body.get("description") or "")
+                retry = (body.get("parameters") or {}).get("retry_after")
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass
+        except Exception as exc:   # noqa: BLE001 (any failure: queue it; keep the class name only)
+            self.last_error = type(exc).__name__
+            return "retry", ""
+        else:
+            if isinstance(reply, dict) and reply.get("ok") is True:
+                self.last_error = None
+                return "ok", ""
+            reply = reply if isinstance(reply, dict) else {}
+            code = int(reply.get("error_code") or 0)
+            desc = str(reply.get("description") or "")
+            retry = (reply.get("parameters") or {}).get("retry_after")
+        self.last_error = "http %d" % code
+        if code == 429:
+            self._start_cooling(retry)
+            return "retry", desc
+        if code == 400:
+            return ("thread" if "thread" in desc.lower() else "bad"), desc
+        if code in (0, 401, 403, 404, 408) or code >= 500:
+            return "retry", desc
+        return "bad", desc
+
+    def _deliver(self, msg: Dict[str, Any]) -> str:
+        verdict, _ = self._post(self._form(msg, True))
+        if verdict == "thread" and self._thread_id:
+            verdict, _ = self._post(self._form(msg, False, "[sujet fleet introuvable] "))
+        if verdict == "ok":
+            return "ok"
+        return "retry" if verdict == "retry" else "bad"
+
+
+class Notifier:
+    """Fan-out over channels: ``Notifier([TelegramChannel(...)])``."""
+
+    def __init__(self, channels: Sequence[Any]) -> None:
+        if not isinstance(channels, (list, tuple)):
+            raise TypeError("Notifier takes a list of channels")
+        self.channels: List[Any] = list(channels)
+        self.errors: List[str] = []      # last ERRORS_MAX exception class names, never messages
+
+    ERRORS_MAX = 50
+
+    def _note(self, exc: BaseException) -> None:
+        self.errors.append(type(exc).__name__)
+        del self.errors[:-self.ERRORS_MAX]
+
+    def pending(self) -> List[Path]:
+        out: List[Path] = []
+        for channel in self.channels:
+            out.extend(channel.pending())
+        return out
+
+    def send(self, msg: Dict[str, Any]) -> bool:
+        """Deliver to every channel (one failing never blocks another); True only if all delivered."""
+        delivered = True
+        for channel in self.channels:
+            try:
+                delivered = bool(channel.send(msg)) and delivered
+            except Exception as exc:   # noqa: BLE001 (contained; only the class name is kept)
+                self._note(exc)
+                delivered = False
+        return delivered
+
+    def flush(self) -> int:
+        sent = 0
+        for channel in self.channels:
+            try:
+                sent += int(channel.flush())
+            except Exception as exc:   # noqa: BLE001
+                self._note(exc)
+        return sent
+
+
+_TG_TOKEN_RE = re.compile(r"[0-9]{6,}:[A-Za-z0-9_-]{30,}")
+_TG_CHAT_RE = re.compile(r"-100[0-9]{5,}")
+_TG_THREAD_RE = re.compile(r"[0-9]{1,10}")
+
+
+def resolve_telegram(
+    cfg: Optional[Dict[str, Any]], env: Dict[str, str],
+    runner: Optional[Callable[[List[str]], str]],
+) -> Tuple[Optional[Dict[str, str]], str]:
+    """(settings, '') or (None, reason). Reasons never contain a value.
+
+    FLEET_TELEGRAM_TOKEN / _CHAT_ID / _THREAD_ID win; otherwise ``op read`` of the three
+    references from fleet.yml (``token_ref``, ``chat_ref``, optional ``thread_ref``).
+    """
+    cfg = cfg or {}
+
+    def get(env_key: str, ref_key: str) -> str:
+        if env.get(env_key):
+            return env[env_key].strip()
+        ref = cfg.get(ref_key)
+        if not ref or runner is None:
+            return ""
+        try:
+            return runner(["op", "read", ref]).strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    token = get("FLEET_TELEGRAM_TOKEN", "token_ref")
+    chat = get("FLEET_TELEGRAM_CHAT_ID", "chat_ref")
+    thread = get("FLEET_TELEGRAM_THREAD_ID", "thread_ref")
+    if not token:
+        return None, "telegram token unavailable"
+    if not _TG_TOKEN_RE.fullmatch(token):
+        return None, "telegram token has an invalid format"
+    if not chat:
+        return None, "telegram chat id unavailable"
+    if not _TG_CHAT_RE.fullmatch(chat):
+        return None, "telegram chat id must be a supergroup id (-100...)"
+    if thread and not _TG_THREAD_RE.fullmatch(thread):
+        return None, "telegram thread id must be 1-10 digits"
+    return {"token": token, "chat_id": chat, "thread_id": thread}, ""
 
 
 def reminder_check(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish SSH configuration and shell secrets without losing the previous files."""
+"""Publish SSH configuration, shell secrets and the alert config without losing the previous files."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -23,9 +24,6 @@ class ConfigError(ValueError):
 
 SECRET_FIELDS = (
     "GITHUB_TOKEN",
-    "CHEZMOI_NTFY_TOPIC",
-    "CHEZMOI_NTFY_URL",
-    "CHEZMOI_NTFY_TOKEN",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
     "DISCORD_WEBHOOK_URL",
@@ -211,6 +209,100 @@ def generate_secrets(home: Path) -> None:
     print(f"Shell secrets generated ({len(values)} exports from one 1Password read)")
 
 
+ALERT_HEADER = (
+    "# Generated from 1Password; refresh with: dotfiles-generated-config alert\n"
+)
+ALERT_THREADS = ("fleet", "agents", "chezmoi", "media")
+TOKEN_RE = re.compile(r"^[0-9]{6,}:[A-Za-z0-9_-]{30,}$")
+CHAT_RE = re.compile(r"^-100[0-9]{5,}$")
+THREAD_RE = re.compile(r"^[0-9]{1,10}$")
+
+
+def alert_values(raw: bytes) -> dict[str, str]:
+    """Validate the Telegram item; messages never contain a field value."""
+    preserved = "existing alert config was preserved"
+    try:
+        fields = json.loads(raw)["fields"]
+        if not isinstance(fields, list) or any(not isinstance(f, dict) for f in fields):
+            raise ValueError("invalid fields")
+    except (ValueError, KeyError, TypeError, UnicodeError) as error:
+        raise ConfigError(f"Invalid 1Password item JSON; {preserved}") from error
+    wanted = {"bot-token": TOKEN_RE, "chat-id": CHAT_RE}
+    wanted.update({f"thread-{name}": THREAD_RE for name in ALERT_THREADS})
+    values: dict[str, str] = {}
+    seen: set[str] = set()
+    for field in fields:
+        label = field.get("label")
+        if label not in wanted:
+            continue
+        if label in seen:
+            raise ConfigError(f"Ambiguous 1Password field {label}; {preserved}")
+        seen.add(label)
+        value = field.get("value")
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not wanted[label].match(value):
+            raise ConfigError(f"Invalid 1Password field {label}; {preserved}")
+        values[label] = value
+    for label in ("bot-token", "chat-id"):
+        if label not in values:
+            raise ConfigError(f"Missing 1Password field {label}; {preserved}")
+    return values
+
+
+def render_alert(values: dict[str, str]) -> bytes:
+    """Telegram only: keys of the removed push backend are never carried over."""
+    lines = [
+        ALERT_HEADER,
+        'ALERT_BACKEND="telegram"\n',
+        f'ALERT_TELEGRAM_BOT_TOKEN="{values["bot-token"]}"\n',
+        f'ALERT_TELEGRAM_CHAT_ID="{values["chat-id"]}"\n',
+    ]
+    for name in ALERT_THREADS:
+        if f"thread-{name}" in values:
+            lines.append(
+                f'ALERT_TELEGRAM_THREAD_{name.upper()}="{values[f"thread-{name}"]}"\n'
+            )
+    return "".join(lines).encode("utf-8")
+
+
+def backup_hand_written(target: Path) -> None:
+    previous, _ = current_file(target)
+    if previous is None or previous.startswith(ALERT_HEADER.encode()):
+        return
+    backup = target.with_name(target.name + ".bak")
+    # Temp file in the same directory (0600), then os.replace: a symlink at
+    # the .bak path is replaced, never followed.
+    old_umask = os.umask(0o077)
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=str(backup.parent), prefix=backup.name + ".")
+    finally:
+        os.umask(old_umask)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(previous)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, str(backup))
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def generate_alert(home: Path) -> None:
+    with locked(home):
+        values = alert_values(
+            op_output(
+                ["item", "get", "Telegram", "--vault", "Private", "--format=json"]
+            )
+        )
+        target = home / ".config/agent-alert.conf"
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        content = render_alert(values)
+        backup_hand_written(target)
+        publish({target: content})
+    print("agent-alert config generated (telegram)")
+
+
 def validate_ssh(content: bytes) -> None:
     try:
         text = content.decode("utf-8")
@@ -296,7 +388,7 @@ def generate_ssh(home: Path, platform: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("ssh", "secrets"))
+    parser.add_argument("kind", choices=("ssh", "secrets", "alert"))
     parser.add_argument(
         "--home", type=Path, default=Path.home(), help=argparse.SUPPRESS
     )
@@ -312,6 +404,8 @@ def main() -> int:
     try:
         if args.kind == "ssh":
             generate_ssh(args.home, args.platform)
+        elif args.kind == "alert":
+            generate_alert(args.home)
         else:
             generate_secrets(args.home)
     except (OSError, ConfigError, subprocess.SubprocessError) as error:

@@ -344,7 +344,7 @@ THEN le message est renvoyé une fois dans le sujet général, préfixé
 | D11 | Le concept `ntfy.gateway` disparaît au sprint 4 ; `bbh-network` reçoit le tag `infra` (phase 2, en série) | Bas | Garder une phase 3 vide | Plus de serveur de notification sur `bbh-network` ; la phase 2 reste prudente (en série) |
 | D12 | Egress : `scripts/telegram_egress_check.py` lit `fleet.yml`, lance par SSH **interactif de l'opérateur** (pas la clé fleet à commande imposée) `curl -s -o /dev/null -w '%{http_code}' https://api.telegram.org/` sans jeton | Bas | Nouveau verbe d'agent (change le contrat de commande imposée et l'invariant des verbes) | Aucun secret, aucune modification sudoers/commande imposée |
 | D14 | Clés canoniques des dotfiles : `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID`, `ALERT_TELEGRAM_THREAD_<CATEGORY>` ; `agent-alert` est l'utilitaire « tg-notify » partagé ; alias `TG_CHAT_ID` / `TG_THREAD_<CATEGORY>` lus en repli seulement (**décision à confirmer par l'utilisateur, Q5**) | Bas | Schéma `TG_*` partout ; second utilitaire `tg-notify` | Garde le contrat existant d'`agent-alert` ; les alias permettent un fichier env commun avec les émetteurs hors dépôt |
-| D15 | Un seul bot **d'envoi seul** (nom provisoire `bbhome_notify_bot`) pour tous les émetteurs des dotfiles ; aucun code du dépôt n'appelle `getUpdates` / `setWebhook` | Bas | Un bot par émetteur | Un jeton = un flux `getUpdates` (409 si partagé) : les 4 bots Vigil interactifs sont séparés, le bot d'envoi ne lit jamais rien |
+| D15 | Un seul bot **d'envoi seul** (`@BBH_NotifyBot`) pour tous les émetteurs des dotfiles ; aucun code du dépôt n'appelle `getUpdates` / `setWebhook` | Bas | Un bot par émetteur | Un jeton = un flux `getUpdates` (409 si partagé) : les 4 bots Vigil interactifs sont séparés, le bot d'envoi ne lit jamais rien |
 | D16 | **Confirmée par Jérôme le 2026-11-24.** Deux portes distinctes : (a) sprint 4 (suppression du code ntfy des dotfiles) = grille Telegram complète ; (b) arrêt du serveur ntfy (manuel, §20) = sprint 4 fusionné **et** tous les topics ntfy silencieux ≥ 3 jours | Bas | Une seule porte « topics ntfy silencieux » | Pendant le double envoi les topics des dotfiles ne peuvent pas être silencieux ; le silence ne se constate qu'après le sprint 4 |
 | D13 | Le masquage `tk_…` de `schema.py` reste (renommé `_LEGACY_TK_TOKEN`, commentaire sans « ntfy ») | Bas | Le supprimer avec ntfy | L'historique et les anciens journaux peuvent encore contenir d'anciens jetons |
 
@@ -537,7 +537,7 @@ clés ; `chezmoi-autoupdate`, les stacks agents et le générateur le consomment
   `agent-alert --test` sur place. — Jérôme.
 - [ ] **Q3 :** chemin du TOML de `media_automation` sur l'hôte média (hors dépôt) —
   nécessaire seulement pour la mise en service manuelle. — Jérôme.
-- [ ] **Q4 :** `Brewfile_blacklist` empêche-t-il aussi `brew bundle` d'installer `ntfy`
+- [x] **Q4 — RÉPONDUE au sprint 4 (2026-12-02) : non, seulement `breww dump` ; `brew uninstall ntfy` manuel (voir Agent Notes du sprint 4) :** `Brewfile_blacklist` empêche-t-il aussi `brew bundle` d'installer `ntfy`
   depuis `Brewfile_personal`, ou seulement `breww dump` de le réécrire ? À vérifier
   dans `breww` au sprint 4 ; à défaut, documenter `brew uninstall ntfy` manuel.
 - [x] **Q5 — CONFIRMÉE par Jérôme le 2026-11-24 (alias `TG_*` lus en repli) — (décision à confirmer par l'utilisateur) :** schéma de clés D14 —
@@ -545,7 +545,7 @@ clés ; `chezmoi-autoupdate`, les stacks agents et le générateur le consomment
   repli, pas d'utilitaire `tg-notify` séparé (un lien symbolique `tg-notify` →
   `agent-alert` seulement si Jérôme le demande). Sans réponse : canonique seul, sans
   alias. — Jérôme, à la revue de la PR.
-- [ ] **Q6 (en attente, sprint 0) :** noms des 5 bots, user id, `chat_id`, identifiants
+- [x] **Q6 (résolue le 2026-11-30, valeurs dans 1Password, jamais dans le dépôt) :** noms des 5 bots, user id, `chat_id`, identifiants
   des sujets. Les sprints 1-3 se codent et se testent avec des faux ; la config réelle
   et `agent-alert --test` par sujet sont une acceptation manuelle.
 - [ ] **Q7 :** inventaire des émetteurs `infra-dijon`, `infra-nice`, `proxmox`,
@@ -602,12 +602,12 @@ Ordre (passation `pi-2b`) : bots → groupe → sujets → verrouillage des bots
 des IDs → envoi d'essai → Watchtower + Diun → fleet → Vigil → autres machines. État au
 2026-11-24 : création des 5 bots en cours, IDs inconnus (Q6).
 
-- [ ] Créer les 5 bots chez @BotFather : 1 bot d'envoi seul (nom provisoire `bbhome_notify_bot`) + 4 bots Vigil (dijon-master, dijon-slave, nice-master, nice-slave). « Group Privacy » activé pour chacun.
-- [ ] Créer un groupe privé (supergroupe), sans lien d'invitation public ; activer les sujets (Topics) ; créer `fleet`, `agents`, `chezmoi`, `media` (et les sujets hors dépôt voulus, §20) — **sujets créés par Jérôme seul**.
-- [ ] Ajouter les bots au groupe **sans droit admin** ; puis BotFather « Allow Groups » → off pour chaque bot.
-- [ ] Relever user id, `chat_id` (`-100…`) et l'identifiant de chaque sujet (`message_thread_id`, visible dans le lien d'un message `t.me/c/<id>/<thread>/<msg>`).
-- [ ] Un élément 1Password par bot ; celui du bot d'envoi seul = `op://Private/Telegram` : `bot-token`, `chat-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`.
-- [ ] Vérifier une fois à la main (jeton sur stdin, jamais en argv) qu'un message atteint le sujet `fleet`.
+- [x] Créer les 5 bots chez @BotFather : 1 bot d'envoi seul (`@BBH_NotifyBot`) + 4 bots Vigil (`@Vigil_DijonMasterBot`, `@Vigil_DijonSlaveBot`, `@Vigil_NiceMasterBot`, `@Vigil_NiceSlaveBot`). « Group Privacy » activé pour chacun.
+- [x] Créer un groupe privé (supergroupe), sans lien d'invitation public ; activer les sujets (Topics) ; créer `fleet`, `agents`, `chezmoi`, `media` (et les sujets hors dépôt voulus, §20) — **sujets créés par Jérôme seul**.
+- [x] Ajouter les bots au groupe **sans droit admin** ; puis BotFather « Allow Groups » → off pour chaque bot.
+- [x] Relever user id, `chat_id` (`-100…`) et l'identifiant de chaque sujet (`message_thread_id`, visible dans le lien d'un message `t.me/c/<id>/<thread>/<msg>`).
+- [x] Un élément 1Password par bot ; celui du bot d'envoi seul = `op://Private/Telegram` : `bot-token`, `chat-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`.
+- [x] Vérifier une fois à la main (jeton sur stdin, jamais en argv) qu'un message atteint le sujet `fleet`.
 
 ### Sprint Overview
 
@@ -678,6 +678,10 @@ l'overlay `Brewfile_JeromeSacMiniM6` et son hash dans
 ## 18. Execution Log
 
 Suivi dans `progress.json`.
+
+- 2026-12-02 : **porte de bascule D16 a levée par Jérôme** — sprint 4 exécuté sans attendre
+  la grille ni les 3 jours de silence ; la grille se valide après fusion (contrôles live).
+  L'arrêt du serveur (D16 b) reste une étape manuelle de Jérôme.
 
 ## 19. Learnings
 
