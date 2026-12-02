@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Remove the Happy Agent service and executable; keep user data unless --purge.
+# happy-uninstall — take Happy Agent off this machine (Happy is retired, 2026-12-02).
+#
+# Self-contained: happy-setup is no longer shipped. retire-agent-stacks runs it
+# automatically; it stays available for a manual run. User data (~/.happy,
+# ~/happy, ~/.config/happy-agent, ~/.local/state/happy-agent) is kept unless
+# --purge. /usr/local/bin/agent-alert and /etc/agent-alert.conf are shared with
+# Paseo and always stay.
 set -euo pipefail
 
 USER_NAME=""
@@ -12,34 +18,74 @@ while (($#)); do
     -y|--yes) YES=1 ;;
     -h|--help)
       cat <<'EOF'
-Usage: happy-uninstall --user <name> [--purge] [-y]
+Usage: happy-uninstall [-y] [--purge --user <name>]
 
-Remove the Happy Agent service and binary. User configuration, provider logins,
-and agent data are kept unless --purge is given.
+Stop and disable happy-agent.service and happy-health.timer, remove their units,
+/usr/local/sbin/happy-health, /var/lib/happy-health, /usr/local/bin/happy-agent
+(+ .prev) and /usr/local/bin/happy-setup. Needs root: re-runs itself with sudo
+(sudo -n when there is no terminal). --purge also erases the service user's
+~/.happy, ~/happy, ~/.config/happy-agent and ~/.local/state/happy-agent
+(--user required with --purge).
 EOF
       exit 0 ;;
     *) echo "happy-uninstall: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
-[[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$USER_NAME" != root ]] || {
-  echo "happy-uninstall: provide a regular service account with --user <name>." >&2; exit 2;
-}
-[[ "$(id -u)" -eq 0 ]] || { echo "happy-uninstall: run with sudo." >&2; exit 1; }
-HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
-[[ -n "$HOME_DIR" && -d "$HOME_DIR" ]] || { echo "happy-uninstall: no home directory for $USER_NAME." >&2; exit 1; }
+
+SYS="${RETIRE_SYSROOT:-}"          # tests only
+MY_EUID="${RETIRE_EUID:-$(id -u)}" # tests only
+
+if (( PURGE )); then
+  [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ && "$USER_NAME" != root ]] || {
+    echo "happy-uninstall: --purge needs the service account: --user <name>." >&2; exit 2;
+  }
+fi
+
+if [[ "$MY_EUID" -ne 0 ]]; then
+  args=(-y)
+  (( PURGE )) && args+=(--purge --user "$USER_NAME")
+  if sudo -n true 2>/dev/null; then
+    exec sudo -n "$0" "${args[@]}"
+  elif [[ -t 0 ]]; then
+    exec sudo "$0" "${args[@]}"
+  fi
+  echo "happy-uninstall: needs root and sudo asks for a password; run: sudo $0 ${args[*]}" >&2
+  exit 3
+fi
+
 if (( ! YES )); then
   printf 'Remove Happy Agent from this machine%s? [y/N] ' "$([[ "$PURGE" -eq 1 ]] && printf ', including user data')"
   read -r answer
   [[ "$answer" =~ ^[Yy]$ ]] || { echo "Cancelled."; exit 0; }
 fi
-SETUP="$(dirname "$(readlink -f -- "$0")")/happy-setup"
-[[ -x "$SETUP" ]] || SETUP="$(command -v happy-setup || true)"
-[[ -n "$SETUP" ]] || { echo "happy-uninstall: happy-setup not found (run chezmoi apply)." >&2; exit 1; }
-"$SETUP" --user "$USER_NAME" --uninstall
-rm -f /usr/local/bin/happy-agent /usr/local/bin/happy-agent.prev /usr/local/bin/happy-setup
-if (( PURGE )); then
-  rm -rf -- "$HOME_DIR/.happy" "$HOME_DIR/happy" "$HOME_DIR/.config/happy-agent" \
-    "$HOME_DIR/.local/state/happy-agent" /var/lib/happy-health
+
+U="${SYS}/etc/systemd/system"
+for unit in happy-health.timer happy-health.service happy-agent.service; do
+  systemctl disable --now "$unit" 2>/dev/null || true
+  systemctl reset-failed "$unit" 2>/dev/null || true
+done
+rm -f "${U}/happy-agent.service" "${U}/happy-health.service" "${U}/happy-health.timer" \
+  "${SYS}/usr/local/sbin/happy-health" \
+  "${SYS}/usr/local/bin/happy-agent" "${SYS}/usr/local/bin/happy-agent.prev" \
+  "${SYS}/usr/local/bin/happy-setup"
+rm -rf "${SYS}/var/lib/happy-health"
+systemctl daemon-reload 2>/dev/null || true
+
+# Sticky opt-out for the invoking user (see install-ai).
+if [[ -n "${SUDO_USER:-}" ]]; then
+  inv_home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+  if [[ -n "$inv_home" && -d "$inv_home" ]]; then
+    mkdir -p "${inv_home}/.local/state/install-ai/opt-out" \
+      && touch "${inv_home}/.local/state/install-ai/opt-out/happy" \
+      && chown -R "$SUDO_USER" "${inv_home}/.local/state/install-ai" 2>/dev/null || true
+  fi
 fi
-echo "Happy Agent removed.$([[ "$PURGE" -eq 1 ]] || printf ' User data kept; pass --purge to erase it.')"
+
+if (( PURGE )); then
+  HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+  [[ -n "$HOME_DIR" && -d "$HOME_DIR" ]] || { echo "happy-uninstall: no home directory for $USER_NAME." >&2; exit 1; }
+  rm -rf -- "$HOME_DIR/.happy" "$HOME_DIR/happy" "$HOME_DIR/.config/happy-agent" \
+    "$HOME_DIR/.local/state/happy-agent"
+fi
+echo "Happy Agent removed.$([[ "$PURGE" -eq 1 ]] || printf ' User data kept; pass --purge --user <name> to erase it.')"

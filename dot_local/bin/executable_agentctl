@@ -18,7 +18,10 @@ Actions:
   uninstall   Remove the tool/service; retained data depends on the tool.
   purge       Uninstall and remove local state/configuration where supported.
 
-Tools: t3, paseo, orca, happy, cursor, moshi, herdr
+Tools: t3, paseo, moshi, herdr
+
+Retired (2026-12-02): orca, happy, cursor. Only `uninstall` and `purge` still
+accept them; retire-agent-stacks removes them automatically.
 
 Install and configure are intentionally separate. `agentctl configure` refuses
 to proceed when the tool's executable is missing. Existing native commands such
@@ -35,15 +38,18 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then usage; exit 0; fi
 [[ $# -ge 1 ]] || { usage >&2; exit 2; }
 TOOL="$1"; shift
 
-case "$TOOL" in t3|paseo|orca|happy|cursor|moshi|herdr) ;; *) die "unknown tool '$TOOL' (see agentctl --help)" ;; esac
+case "$TOOL" in
+  t3|paseo|moshi|herdr) ;;
+  orca|happy|cursor)
+    [[ "$ACTION" == uninstall || "$ACTION" == purge ]] \
+      || die "$TOOL is retired (2026-12-02): only 'agentctl uninstall $TOOL' is available (or run retire-agent-stacks)." ;;
+  *) die "unknown tool '$TOOL' (see agentctl --help)" ;;
+esac
 
 require_installed() {
   case "$TOOL" in
     t3)     command -v t3 >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/t3" ]] || die "T3 Code CLI missing; run: agentctl install t3" ;;
     paseo)  command -v paseo >/dev/null 2>&1 || [[ -x "$HOME/.local/share/mise/shims/paseo" ]] || die "Paseo CLI missing; install npm:@getpaseo/cli with mise first" ;;
-    orca)   [[ -x /opt/orca/orca-linux.AppImage ]] || die "Orca AppImage missing; run: agentctl install orca" ;;
-    happy)  [[ -x /usr/local/bin/happy-agent ]] || die "Happy Agent binary missing; run: agentctl install happy" ;;
-    cursor) command -v cursor-agent >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/cursor-agent" ]] || die "Cursor Agent missing; run: agentctl install cursor" ;;
     moshi)  command -v moshi-hook >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/moshi-hook" ]] || die "Moshi Hook missing; run: agentctl install moshi" ;;
     herdr)  command -v herdr >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/herdr" ]] || die "herdr missing; run: agentctl install herdr" ;;
   esac
@@ -60,9 +66,6 @@ case "$ACTION" in
     case "$TOOL" in
       t3)     have t3-install; exec t3-install "$@" ;;
       paseo)  have mise; exec mise install npm:@getpaseo/cli "$@" ;;
-      orca)   run_setup orca-setup --no-service "$@" ;;
-      happy)  have happy-setup; exec sudo "$(command -v happy-setup)" --install-only --user "$(id -un)" "$@" ;;
-      cursor) run_setup cursor-setup --no-service "$@" ;;
       moshi)  run_setup moshi-setup --no-service --no-hooks "$@" ;;
       herdr)  run_setup herdr-setup --no-service "$@" ;;
     esac ;;
@@ -71,9 +74,6 @@ case "$ACTION" in
     case "$TOOL" in
       t3)     run_setup t3-setup "$@" ;;
       paseo)  have paseo-setup; exec sudo "$(command -v paseo-setup)" --user "$(id -un)" "$@" ;;
-      orca)   run_setup orca-setup "$@" ;;
-      happy)  have happy-setup; exec sudo "$(command -v happy-setup)" --user "$(id -un)" "$@" ;;
-      cursor) run_setup cursor-setup "$@" ;;
       moshi)  run_setup moshi-setup --no-packages --no-hook "$@" ;;
       herdr)  run_setup herdr-setup "$@" ;;
     esac ;;
@@ -84,10 +84,7 @@ case "$ACTION" in
     case "$TOOL" in
       t3) have t3-pair; exec t3-pair "$@" ;;
       paseo) have paseo-pair; exec paseo-pair "$@" ;;
-      orca) have orca-pair; exec orca-pair "$@" ;;
       moshi) have moshi; exec moshi pair "$@" ;;
-      cursor) die "Cursor worker registration is configured with cursor-setup; it does not use a client pairing link." ;;
-      happy) die "Register Happy Desktop using the private Tailcat address and API token reported by happy-setup." ;;
       herdr) die "herdr has no client-pairing flow." ;;
     esac ;;
   status) have agentsvc; exec agentsvc status "$TOOL" "$@" ;;
@@ -95,9 +92,6 @@ case "$ACTION" in
     case "$TOOL" in
       t3) have update-t3; exec update-t3 "$@" ;;
       paseo) have update-paseo; exec update-paseo "$@" ;;
-      orca) have update-orca; exec update-orca "$@" ;;
-      happy) have happy-setup; exec sudo "$(command -v happy-setup)" --upgrade --user "$(id -un)" "$@" ;;
-      cursor) have update-cursor-agent; exec update-cursor-agent "$@" ;;
       moshi) have update-moshi; exec update-moshi "$@" ;;
       herdr) have update-herdr; exec update-herdr "$@" ;;
     esac ;;

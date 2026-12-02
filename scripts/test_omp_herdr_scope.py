@@ -28,7 +28,7 @@ class OmpIsSeventhCli(unittest.TestCase):
         text = _read(INSTALL_AI)
         self.assertIn("has_omp", text)
         self.assertIn("https://omp.sh/install", text)
-        self.assertIn("claude|copilot|codex|grok|cursor|pi|omp", text)
+        self.assertIn("claude|copilot|codex|grok|pi|omp", text)
         self.assertIn("migrate_omp", text)
         self.assertIn("Darwin", text)
 
@@ -58,7 +58,7 @@ class HerdrIsEverywhere(unittest.TestCase):
         self.assertNotIn("update-herdr", block)
         self.assertNotIn("herdr-uninstall", block)
         self.assertIn("moshi-setup", block)
-        self.assertIn("orca-setup", block)
+        self.assertIn("paseo-setup", block)
 
     def test_run_once_12_does_not_wipe_herdr_wrappers(self):
         text = _read(RUN12)
@@ -102,12 +102,20 @@ class HerdrIsEverywhere(unittest.TestCase):
                     offenders.append(f"{name}: {needle}")
         self.assertEqual(offenders, [], f"linux brewfile still has: {offenders}")
 
-    def test_macos_brewfiles_ship_stablyai_orca_gui(self):
-        for name in ("Brewfile_personal", "Brewfile_pro"):
-            text = _read(ROOT / "dot_private" / name)
-            self.assertIn('tap "stablyai/orca"', text, name)
-            self.assertIn('cask "stablyai/orca/orca"', text, name)
-            self.assertNotIn('cask "orca"', text, name)
+    def test_no_brewfile_ships_retired_orca_or_cursor_cli(self):
+        # Orca and cursor-agent retired 2026-12-02; the Cursor IDE cask stays.
+        offenders = []
+        for path in sorted((ROOT / "dot_private").glob("Brewfile*")):
+            if path.name == "Brewfile_blacklist":
+                continue
+            text = path.read_text()
+            for needle in ("stablyai/orca", 'cask "cursor-cli"'):
+                if needle in text:
+                    offenders.append(f"{path.name}: {needle}")
+        self.assertEqual(offenders, [], offenders)
+        black = _read(BLACKLIST)
+        for name in ("stablyai/orca/orca", "stablyai/orca", "cursor-cli"):
+            self.assertIn("\n" + name + "\n", black, name)
 
     def test_linux_brewfiles_do_not_ship_orca_cask(self):
         offenders = []
@@ -126,18 +134,13 @@ class HerdrIsEverywhere(unittest.TestCase):
                     offenders.append(f"{name}: {needle}")
         self.assertEqual(offenders, [], f"unexpected orca cask: {offenders}")
 
-    def test_orca_update_is_os_split(self):
-        text = _read(ALIASES)
-        darwin = text[
-            text.index('if [[ "$(uname -s)" == "Darwin" ]]; then') : text.index(
-                'if [[ "$(uname -s)" == "Linux" ]]; then'
-            )
-        ]
-        linux = text[text.index('if [[ "$(uname -s)" == "Linux" ]]; then') :]
-        self.assertIn("stablyai/orca/orca", darwin)
-        self.assertNotIn("alias orca-update='update-orca'", darwin)
-        self.assertIn("alias orca-update='update-orca'", linux)
-        self.assertNotIn("stablyai/orca/orca", linux)
+    def test_no_orca_or_cursor_aliases_left(self):
+        for path in (ALIASES, ROOT / "dot_config/private_fish/config.fish.tmpl",
+                     ROOT / "dot_config/nushell/config.nu"):
+            text = _read(path)
+            for needle in ("orca-update", "update-orca", "orca-setup",
+                           "update-cursor-agent", "cursor-setup"):
+                self.assertNotIn(needle, text, f"{path.name}: {needle}")
 
     def test_herdr_aliases_are_not_linux_only(self):
         text = _read(ALIASES)

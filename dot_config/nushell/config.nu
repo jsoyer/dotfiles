@@ -1284,20 +1284,10 @@ def update-ai [] {
             try { ^codex update } catch { }
         }
     }
-    # Grok: never probe `agent` on PATH — cursor-agent owns that name.
+    # Grok: never probe `agent` on PATH — cursor-agent (retired) used that name.
     if ($"($nu.home-path)/.grok/bin/agent" | path exists) {
         print "  🤖 Updating Grok CLI..."
         try { ^$"($nu.home-path)/.grok/bin/agent" update } catch { }
-    }
-    # cursor-agent: through our updater (worker restart + prune), not raw update.
-    # Probe the binary too — the script is deployed everywhere by chezmoi.
-    if ((which cursor-agent | is-not-empty) and (which update-cursor-agent | is-not-empty)) {
-        if (_ai_brew_owned cursor-agent) {
-            print "  🤖 cursor-agent: brew-managed — bup handles it"
-        } else {
-            print "  🤖 Updating cursor-agent..."
-            try { ^update-cursor-agent } catch { }
-        }
     }
     if ((which pi | is-not-empty) and (not (_ai_brew_owned pi))) {
         print "  🤖 Updating pi (pi.dev) + extensions..."
@@ -1349,8 +1339,6 @@ def cup [...args: string] {
     dcua $env.HOME
     print "✅ Update complete!"
 }
-
-# NOTE: orca-update is OS-split below (macOS cask vs Linux update-orca).
 
 # ============================================================================
 # Jujutsu (jj)
@@ -1629,16 +1617,9 @@ alias "herdr-status" = herdr-setup --status
 alias "herdr-update" = update-herdr
 
 # ============================================================================
-# Self-hosted agent stacks (moshi / orca / cursor) — Linux only
+# Self-hosted agent stacks (moshi; orca/cursor/happy retired 2026-12-02) — Linux only
 # ============================================================================
 # Hidden on macOS (especially mac-pro). config.nu is not a chezmoi template.
-
-if $nu.os-info.name == "macos" {
-    def "orca-update" [] {
-        try { ^brew tap stablyai/orca } catch { }
-        ^brew upgrade --cask stablyai/orca/orca
-    }
-}
 
 if $nu.os-info.name != "macos" {
     alias "herdr-logs" = journalctl --user -u herdr-update.service -f
@@ -1652,18 +1633,6 @@ if $nu.os-info.name != "macos" {
     alias "moshi-update" = update-moshi
     def "moshi-logs" [] { ^journalctl --user -u moshi-hook.service -f }
     def "moshi-restart" [] { ^systemctl --user restart moshi-hook.service }
-
-    alias "orca-install" = agentctl install orca
-    alias "orca-status" = orca-setup --status
-    alias "orca-update" = update-orca
-    alias "orca-logs" = journalctl -u orca-serve.service -f
-    alias "orca-restart" = sudo systemctl restart orca-serve.service
-
-    alias "cursor-install" = cursor-setup
-    alias "cursor-status" = cursor-setup --status
-    alias "cursor-update" = update-cursor-agent
-    alias "cursor-logs" = journalctl --user -u cursor-worker.service -f
-    alias "cursor-restart" = systemctl --user restart cursor-worker.service
 }
 
 source ~/.cache/atuin/init.nu

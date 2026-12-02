@@ -19,7 +19,7 @@
 | `sysup` | Update all packages + flatpak + brew + AI tools |
 | `sysup --reboot` | Update, then reboot the host; containers never reboot their host |
 | `sysup-os-check` | Notify-only: newer OS release available? (run at the end of `sysup`; `SYSUP_NO_OS_CHECK=1` skips) |
-| `update-ai` | Update AI CLIs (Claude Code, Copilot, Codex, Grok, cursor-agent, pi, omp, Antigravity) |
+| `update-ai` | Update AI CLIs (Claude Code, Copilot, Codex, Grok, pi, omp, Antigravity) |
 | `dcua` | Docker compose pull + up + prune |
 
 ## Monitoring (cm* commands)

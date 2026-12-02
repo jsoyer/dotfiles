@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # agents-update — Unattended update of the agent CLIs on a headless agent host
-# (Orca server), with a smoke test and an automatic rollback.
+# (T3 Code / Paseo server), with a smoke test and an automatic rollback.
 #
 # Two channels, because the CLIs do not all ship the same way:
 #
@@ -14,7 +14,7 @@
 #               exception: it requests `latest` and is upgraded separately
 #               without `--pin`, so it keeps following the stable release.
 #   self        vendor binaries with their own updater and no package feed
-#               (grok, agy, cursor-agent, devin). Updated in place; no rollback
+#               (grok, agy, devin). Updated in place; no rollback
 #               is possible, so a broken one is reported, not hidden.
 #               `devin update` needs a terminal (exit 130 without one): it runs
 #               under `script`, stdin still /dev/null.
@@ -52,8 +52,8 @@
 #                                 scope, User=<name>, boots without a session)
 #   agents-update --uninstall-timer
 #
-# GRAB-BAG WARNING: never probe a bare `agent` on PATH — Grok and Cursor have
-# both shipped a binary by that name (see sysup). Each CLI is probed by its own
+# GRAB-BAG WARNING: never probe a bare `agent` on PATH — Grok and (the retired)
+# cursor-agent have both shipped a binary by that name (see sysup). Each CLI is probed by its own
 # name or its own install path.
 #
 set -uo pipefail
@@ -92,7 +92,6 @@ fi
 SELF_CLIS=(
   "grok:grok update:grok --version"
   "agy:agy update:agy --version"
-  "cursor-agent:cursor-agent update:cursor-agent --version"
   "devin:script -qec 'devin update' /dev/null:devin --version"
 )
 
@@ -182,8 +181,7 @@ Unit=${SERVICE_NAME}.service
 [Install]
 WantedBy=timers.target
 EOF
-  # No OnFailure= hook: the script sends its own alerts (orca-alert@ would run
-  # orca-health, which checks the Orca server, not the agents).
+  # No OnFailure= hook: the script sends its own alerts.
   systemctl daemon-reload
   systemctl enable --now "${SERVICE_NAME}.timer"
   log "Timer installed: daily at ${at}, as ${user}. Run now: sudo systemctl start ${SERVICE_NAME}.service"

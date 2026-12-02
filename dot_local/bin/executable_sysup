@@ -160,7 +160,7 @@ _sysup_reboot_host() {
 }
 
 # A CLI whose binary resolves under the brew prefix is brew-managed (macOS
-# casks: claude-code, copilot-cli, cursor-cli, grok-build…): bup/bcu already
+# casks: claude-code, copilot-cli, grok-build…): bup/bcu already
 # updates it, and running its own updater would install a second copy that
 # fights the cask — the pi/qwen duplicate disease.
 _ai_brew_owned() {
@@ -212,25 +212,11 @@ update-ai() {
       codex update 2>/dev/null || true
     fi
   fi
-  # Grok: NEVER probe `agent` on PATH — that name is owned by cursor-agent
-  # (it has flip-flopped between the two; it caused the cursor-worker
-  # crash-loop). The Grok CLI home is authoritative.
+  # Grok: NEVER probe `agent` on PATH — cursor-agent (retired) used to own
+  # that name. The Grok CLI home is authoritative.
   if [[ -x "$HOME/.grok/bin/agent" ]]; then
     echo "  🤖 Updating Grok CLI..."
     "$HOME/.grok/bin/agent" update 2>/dev/null || true
-  fi
-  # cursor-agent: through our updater, which restarts the worker, watches for
-  # a crash loop and prunes old versions — not the raw `cursor-agent update`.
-  # Probe the BINARY too: chezmoi deploys the update-cursor-agent script on
-  # every machine, including ones (Pis, Macs) where cursor-agent itself is not
-  # installed — without this, every sysup there printed a confusing error.
-  if command -v cursor-agent &>/dev/null && command -v update-cursor-agent &>/dev/null; then
-    if _ai_brew_owned cursor-agent; then
-      echo "  🤖 cursor-agent: brew-managed — bup handles it"
-    else
-      echo "  🤖 Updating cursor-agent..."
-      update-cursor-agent || true
-    fi
   fi
   if command -v pi &>/dev/null && ! _ai_brew_owned pi; then
     echo "  🤖 Updating pi (pi.dev) + extensions..."

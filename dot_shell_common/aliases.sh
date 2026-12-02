@@ -474,7 +474,7 @@ _kernel_reboot_reminder() {
 
 # Update CLI AI tools (claude-code, copilot-cli, codex)
 # A CLI whose binary resolves under the brew prefix is brew-managed (macOS
-# casks: claude-code, copilot-cli, cursor-cli, grok-build…): bup/bcu already
+# casks: claude-code, copilot-cli, grok-build…): bup/bcu already
 # updates it, and running its own updater would install a second copy that
 # fights the cask — the pi/qwen duplicate disease.
 _ai_brew_owned() {
@@ -524,25 +524,11 @@ update-ai() {
       codex update 2>/dev/null || true
     fi
   fi
-  # Grok: NEVER probe `agent` on PATH — that name is owned by cursor-agent
-  # (it has flip-flopped between the two; it caused the cursor-worker
-  # crash-loop). The Grok CLI home is authoritative.
+  # Grok: NEVER probe `agent` on PATH — cursor-agent (retired) used to own
+  # that name. The Grok CLI home is authoritative.
   if [[ -x "$HOME/.grok/bin/agent" ]]; then
     echo "  🤖 Updating Grok CLI..."
     "$HOME/.grok/bin/agent" update 2>/dev/null || true
-  fi
-  # cursor-agent: through our updater, which restarts the worker, watches for
-  # a crash loop and prunes old versions — not the raw `cursor-agent update`.
-  # Probe the BINARY too: chezmoi deploys the update-cursor-agent script on
-  # every machine, including ones (Pis, Macs) where cursor-agent itself is not
-  # installed — without this, every sysup there printed a confusing error.
-  if command -v cursor-agent &>/dev/null && command -v update-cursor-agent &>/dev/null; then
-    if _ai_brew_owned cursor-agent; then
-      echo "  🤖 cursor-agent: brew-managed — bup handles it"
-    else
-      echo "  🤖 Updating cursor-agent..."
-      update-cursor-agent || true
-    fi
   fi
   if command -v pi &>/dev/null && ! _ai_brew_owned pi; then
     echo "  🤖 Updating pi (pi.dev) + extensions..."
@@ -738,17 +724,7 @@ alias herdr-install='herdr-setup'
 alias herdr-status='herdr-setup --status'
 alias herdr-update='update-herdr'
 
-# macOS GUI Orca (stablyai/orca cask). Must not share a name with the Linux
-# alias below: zsh expands aliases at parse time and errors if a function of
-# the same name is defined later (diabolo, 2026-08-23).
-if [[ "$(uname -s)" == "Darwin" ]]; then
-  orca-update() {
-    brew tap stablyai/orca >/dev/null
-    brew upgrade --cask stablyai/orca/orca
-  }
-fi
-
-# Self-hosted agent stacks (moshi / orca / cursor) — Linux only
+# Self-hosted agent stacks (moshi; orca/cursor/happy retired 2026-12-02) — Linux only
 # ============================================================================
 # Hidden on macOS (especially mac-pro): chezmoi must not surface these names
 # in the shell. Installation stays MANUAL on Linux. Details: ~/.local/bin/README.md.
@@ -765,18 +741,6 @@ if [[ "$(uname -s)" == "Linux" ]]; then
   alias moshi-update='update-moshi'
   alias moshi-logs='journalctl --user -u moshi-hook.service -f'
   alias moshi-restart='systemctl --user restart moshi-hook.service'
-
-  alias orca-install='agentctl install orca'
-  alias orca-status='orca-setup --status'
-  alias orca-update='update-orca'
-  alias orca-logs='journalctl -u orca-serve.service -f'
-  alias orca-restart='sudo systemctl restart orca-serve.service'
-
-  alias cursor-install='cursor-setup'
-  alias cursor-status='cursor-setup --status'
-  alias cursor-update='update-cursor-agent'
-  alias cursor-logs='journalctl --user -u cursor-worker.service -f'
-  alias cursor-restart='systemctl --user restart cursor-worker.service'
 fi
 
 # ============================================================================

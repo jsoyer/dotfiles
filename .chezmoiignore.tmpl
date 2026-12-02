@@ -263,11 +263,13 @@ bin/serie_renommer.py
 bin/media_automation
 {{ end }}
 
-# ── Agent stacks (moshi / orca / cursor-worker / t3 / paseo / happy) : Linux only ──
+# ── Agent stacks (moshi / t3 / paseo) : Linux only ──
 # herdr is the exception: scripts deploy on every Unix host (binary via
 # Homebrew on macOS, herdr.dev one-liner on Linux). Ignore = do not re-apply.
-# Actual deletion of leftovers is run_once_12, and only moshi/orca/cursor
-# wrappers are wiped (mac-pro only).
+# Actual deletion of leftovers is run_once_12 (mac-pro only).
+# cursor / orca / happy are retired (2026-12-02): only their uninstallers ship.
+# The three uninstallers deploy on every Unix host (retire-agent-stacks runs
+# them; it only calls happy-uninstall on Linux).
 {{ if ne .chezmoi.os "linux" }}
 .config/systemd
 .local/bin/agent-host-setup
@@ -275,17 +277,9 @@ bin/media_automation
 .local/bin/agents-update
 .local/bin/obsidian-update
 .local/bin/agentsvc
-.local/bin/cursor-setup
-.local/bin/cursor-uninstall
-.local/bin/happy-setup
 .local/bin/moshi-hook-launch
 .local/bin/moshi-setup
 .local/bin/moshi-uninstall
-.local/bin/orca-gui
-.local/bin/orca-pair
-.local/bin/orca-setup
-.local/bin/orca-uninstall
-.local/bin/orca-version
 .local/bin/paseo-pair
 .local/bin/paseo-setup
 .local/bin/paseo-uninstall
@@ -297,9 +291,7 @@ bin/media_automation
 .local/bin/t3-version
 .local/bin/pct-bootstrap
 .local/bin/pct-snapshot
-.local/bin/update-cursor-agent
 .local/bin/update-moshi
-.local/bin/update-orca
 .local/bin/update-paseo
 .local/bin/update-t3
 {{ end }}
@@ -320,13 +312,11 @@ Library/LaunchAgents/com.jsoyer.fleet-pull.plist
 .skills
 
 {{/* Uninstalled agent stacks stay gone: their user units are only managed
-     while the binary exists. cursor-uninstall / moshi-uninstall remove the
-     binary, so the next `chezmoi apply` no longer puts the units back.
-     stat (not lookPath): chezmoi-autoupdate runs with a minimal PATH. */}}
+     while the binary exists. moshi-uninstall removes the binary, so the next
+     `chezmoi apply` no longer puts the units back. (cursor-* units are no
+     longer shipped at all.) stat (not lookPath): chezmoi-autoupdate runs with
+     a minimal PATH. */}}
 {{ if eq .chezmoi.os "linux" }}
-{{ if not (stat (joinPath .chezmoi.homeDir ".local/bin/cursor-agent")) }}
-.config/systemd/user/cursor-*
-{{ end }}
 {{ if not (stat (joinPath .chezmoi.homeDir ".local/bin/moshi-hook")) }}
 .config/systemd/user/moshi-*
 {{ end }}
@@ -338,7 +328,6 @@ Library/LaunchAgents/com.jsoyer.moshi-hook.plist
 Library/LaunchAgents/com.jsoyer.moshi-update.plist
 Library/LaunchAgents/com.jsoyer.fleet-pull.plist
 .config/systemd/user/moshi-*
-.config/systemd/user/cursor-*
 .config/systemd/user/herdr-*
 .config/systemd/user/fleet-*
 {{ end }}

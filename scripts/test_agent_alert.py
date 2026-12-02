@@ -278,11 +278,26 @@ class AgentAlert(SandboxCase):
 
 class Routing(unittest.TestCase):
     def test_callers_use_agent_alert_not_their_own_curl(self):
-        for name in ("orca-health", "t3-health", "agents-update"):
+        for name in ("t3-health", "agents-update"):
             text = (BIN / ("executable_" + name)).read_text()
             self.assertIn('"$ALERT_BIN"', text, name)
             self.assertNotIn("curl", text.replace("curl.sh", ""), name)
             self.assertNotIn("ORCA_ALERT_URL", text, name)
+
+    def test_agent_alert_sends_telegram_only(self):
+        # Ported from the removed test_orca_headless.py (Orca retired
+        # 2026-12-02): token on curl's stdin, never argv; legacy root file and
+        # ORCA_ALERT_* keys are only reported (fail loud), never sent.
+        alert = (BIN / "executable_agent-alert").read_text()
+        self.assertIn("api.telegram.org/bot%s/sendMessage", alert)
+        self.assertIn("--config -", alert)
+        self.assertNotIn("Authorization: Bearer", alert)
+        self.assertIn("ORCA_ALERT", alert)
+        self.assertIn("/etc/orca-alert.conf", alert)
+        self.assertIn(
+            'SYSTEM_CONF="${AGENT_ALERT_SYSTEM_CONF:-/etc/agent-alert.conf}"', alert
+        )
+        self.assertIn('"$SYSTEM_CONF"; do', alert)  # last config read
 
     def test_paseo_health_routes_through_agent_alert(self):
         # The health script is generated inline by paseo-setup (#71 design).
@@ -334,7 +349,7 @@ class Routing(unittest.TestCase):
         self.assertIn("generated-config\" alert", after.split("{{ end -}}", 1)[0])
 
     def test_setup_scripts_point_to_configure(self):
-        for name in ("t3-setup", "paseo-setup", "orca-setup"):
+        for name in ("t3-setup", "paseo-setup"):
             self.assertIn(
                 "agent-alert --configure",
                 (BIN / ("executable_" + name)).read_text(),

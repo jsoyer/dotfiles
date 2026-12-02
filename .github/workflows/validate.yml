@@ -55,15 +55,14 @@ jobs:
       - name: omp and herdr use official one-liners
         run: python3 scripts/test_omp_herdr_scope.py
 
-      - name: Host tool scripts (Orca server, Proxmox, sysup, misew)
+      - name: Host tool scripts (agent retirement, Paseo, Proxmox, sysup, misew)
         run: |
-          python3 scripts/test_orca_headless.py
+          python3 scripts/test_retire_agent_stacks.py
           python3 scripts/test_cursor_uninstall.py
           python3 scripts/test_t3_paseo.py
           python3 scripts/test_agent_alert.py
           python3 scripts/test_pct_tools.py
           python3 scripts/test_paseo_setup.py
-          python3 scripts/test_happy_setup.py
           python3 scripts/test_obsidian_update.py
           python3 scripts/test_agent_host_setup.py
           python3 scripts/test_sysup_os_check.py
