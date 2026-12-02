@@ -90,14 +90,21 @@ class Nuke(unittest.TestCase):
         for d in PRESERVED:
             self.assertTrue((home / d / "keep.txt").exists(), d)
 
-    def test_mac_pro_empties_documents_and_downloads_only(self):
+    def test_mac_pro_empties_documents_downloads_and_applications_only(self):
         r, home = self.run_nuke("mac-pro")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(sorted(os.listdir(home)), sorted(PRESERVED))
         for d in PRESERVED:
-            emptied = d in ("Documents", "Downloads")
+            emptied = d in ("Documents", "Downloads", "Applications")
             self.assertEqual((home / d / "keep.txt").exists(), not emptied, d)
-        self.assertIn("EVERYTHING inside ~/Documents and ~/Downloads", r.stdout)
+        self.assertIn(
+            "EVERYTHING inside ~/Documents, ~/Downloads and ~/Applications", r.stdout
+        )
+
+    def test_other_profiles_keep_applications(self):
+        r, home = self.run_nuke("mac-personal")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((home / "Applications/keep.txt").exists())
 
     def test_wrong_confirmation_touches_nothing(self):
         r, home = self.run_nuke("mac-pro", answer="nuke\n")
