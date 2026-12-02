@@ -203,8 +203,10 @@ class PaseoProviders(unittest.TestCase):
                               text=True, env=dict(os.environ, PASEO_HOME=home), check=True).stdout.strip()
 
     def test_acp_commands(self):
-        for cmd in ('["cursor-agent","acp"]', '["gemini","--acp"]', '["grok","agent","stdio"]'):
+        for cmd in ('["gemini","--acp"]', '["grok","agent","stdio"]'):
             self.assertIn(cmd, SETUP)
+        # cursor-agent is retired (2026-12-02): no Cursor provider any more.
+        self.assertNotIn('["cursor-agent","acp"]', SETUP)
         self.assertIn('"extends":"acp"', SETUP)
 
     def test_only_missing_keys_written_and_mode_600(self):

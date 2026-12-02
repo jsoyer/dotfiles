@@ -1,4 +1,4 @@
-# ~/.config/mise/config.toml — agent host (Orca / T3 Code / Paseo server)
+# ~/.config/mise/config.toml — agent host (T3 Code / Paseo server)
 # Written by agent-host-setup from ~/.local/share/agent-host/mise-agents.toml.
 # Agent CLIs are pinned as a tested set: agents-update.timer (05:00) bumps them,
 # smoke-tests every CLI and rolls the whole set back if one breaks. Paseo is an

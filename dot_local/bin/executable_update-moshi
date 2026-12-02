@@ -7,7 +7,7 @@
 # depending on how it was installed → check the new binary answers → restart the
 # service if the version moved → roll back automatically if it does not come up.
 #
-# Counterpart of update-orca, but in USER scope: moshi-hook lives in
+# USER scope: moshi-hook lives in
 # ~/.local/bin and depends on ~/.config/moshi + ~/.local/state/moshi. No root,
 # no copy into /usr/local/bin (the SELinux home_t trap only affects SYSTEM
 # units; a --user unit runs a binary under /home just fine).

@@ -148,13 +148,13 @@
       "scope": "compatibility-shared"
     },
     "Brewfile_personal": {
-      "sha256": "c0ddbe4cc3eeff9df96338e368fd6d93b683ceeec12188248d5d38cacb1fb152",
-      "lines": 457,
+      "sha256": "58f5c28bc9884d7cf86c778947917127295ac7972a7bb47b4804db5c1183b9b1",
+      "lines": 454,
       "scope": "compatibility-shared"
     },
     "Brewfile_pro": {
-      "sha256": "0f8eb84d0692e5b14cdabe2d4c16b38441b7483a6255b5e060a37d3ca14ded53",
-      "lines": 324,
+      "sha256": "02dba3571ad113d10e3803e2872f9b18f5f0400e374426ff5b4cf2c9451d9f94",
+      "lines": 322,
       "scope": "compatibility-shared"
     },
     "Brewfile_rpi": {

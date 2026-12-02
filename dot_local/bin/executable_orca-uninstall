@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# orca-uninstall — take Orca off this machine.
+# orca-uninstall — take Orca off this machine (Orca is retired, 2026-12-02).
 #
-# `orca-setup --uninstall` disables the services but leaves orca-serve.service
-# itself, its .bak, /opt/orca and the user config in place. This finishes the
-# job. On macOS there is no AppImage: Orca is just the cask.
+# Self-contained: orca-setup is no longer shipped. retire-agent-stacks runs it
+# automatically on every host; it stays available for a manual run.
+#
+# Kept on purpose: /usr/local/bin/agent-alert and /etc/agent-alert.conf are
+# SHARED with Paseo (and hold the Telegram credential). User config
+# (~/.config/orca, ~/Library/Application Support/orca) survives unless --purge.
 
 set -euo pipefail
 
@@ -15,12 +18,14 @@ usage() {
 Usage: orca-uninstall [-y] [--purge]
 
   -y, --yes    do not ask for confirmation
-  --purge      also drop ~/.config/orca
+  --purge      also drop ~/.config/orca (macOS: ~/Library/Application Support/orca)
 
-Linux: stops orca-serve, orca-update and orca-health, removes their units and
-drop-ins, /usr/local/bin/{update-orca,orca-health,agent-alert}, /etc/agent-alert.conf, /etc/orca-alert.conf and
-/opt/orca. Needs root (re-runs itself with sudo).
-macOS: uninstalls the cask and untaps stablyai/orca.
+Linux: stops and disables orca-serve, orca-update, orca-health and
+orca-firewall, removes their units and drop-ins, /etc/orca (nft rules),
+/usr/local/bin/{update-orca,orca-health}, the legacy /etc/orca-alert.conf,
+/var/lib/orca-health and /opt/orca. Needs root: re-runs itself with sudo
+(sudo -n when there is no terminal). agent-alert and /etc/agent-alert.conf stay.
+macOS: uninstalls the cask (no --zap) and untaps stablyai/orca.
 EOF
 }
 
@@ -33,7 +38,9 @@ for arg in "$@"; do
     esac
 done
 
-OS="$(uname -s)"
+OS="${RETIRE_OS:-$(uname -s)}"
+SYS="${RETIRE_SYSROOT:-}"          # tests only
+MY_EUID="${RETIRE_EUID:-$(id -u)}" # tests only
 
 if [[ "$ASSUME_YES" -eq 0 ]]; then
     printf 'Remove Orca from this machine? [y/N] '
@@ -41,50 +48,82 @@ if [[ "$ASSUME_YES" -eq 0 ]]; then
     [[ "$reply" =~ ^[Yy]$ ]] || { echo "Aborted."; exit 0; }
 fi
 
+# Sticky opt-out (same marker dir as install-ai, see cursor-uninstall), written
+# for the invoking user even when running under sudo.
+mark_opt_out() {
+    local user home
+    user="${SUDO_USER:-$(id -un)}"
+    home="$HOME"
+    if [[ "$MY_EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+        home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)"
+    fi
+    [[ -n "$home" && -d "$home" ]] || return 0
+    local dir="${home}/.local/state/install-ai/opt-out"
+    [[ "$home" == "$HOME" && -n "${XDG_STATE_HOME:-}" ]] && dir="${XDG_STATE_HOME}/install-ai/opt-out"
+    mkdir -p "$dir" && touch "${dir}/orca" || return 0
+    if [[ "$MY_EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+        chown -R "$user" "${home}/.local/state/install-ai" 2>/dev/null || true
+    fi
+}
+
 if [[ "$OS" == "Darwin" ]]; then
     if command -v brew &>/dev/null; then
-        eval "$(brew shellenv)"
-        brew list --cask orca &>/dev/null && brew uninstall --cask --zap orca || true
-        brew tap | grep -qx "stablyai/orca" && brew untap stablyai/orca || true
+        export HOMEBREW_NO_AUTO_UPDATE=1 NONINTERACTIVE=1
+        if brew list --cask stablyai/orca/orca &>/dev/null; then
+            brew uninstall --cask stablyai/orca/orca
+        fi
+        if brew tap | grep -qx "stablyai/orca"; then
+            brew untap stablyai/orca
+        fi
     fi
     [[ "$PURGE" -eq 1 ]] && rm -rf "${HOME}/Library/Application Support/orca"
+    mark_opt_out
     echo "✅ Orca removed (cask)."
     exit 0
 fi
 
-# Linux: system scope, so re-run under sudo once.
-if [[ "${EUID}" -ne 0 ]]; then
-    exec sudo -E "$0" -y $([[ "$PURGE" -eq 1 ]] && echo --purge)
+# Linux: system scope, so re-run under sudo once (non-interactive without a TTY).
+if [[ "$MY_EUID" -ne 0 ]]; then
+    args=(-y)
+    [[ "$PURGE" -eq 1 ]] && args+=(--purge)
+    if sudo -n true 2>/dev/null; then
+        exec sudo -n "$0" "${args[@]}"
+    elif [[ -t 0 ]]; then
+        exec sudo "$0" "${args[@]}"
+    fi
+    echo "orca-uninstall: needs root and sudo asks for a password; run: sudo $0 ${args[*]}" >&2
+    exit 3
 fi
 
-if command -v orca-setup &>/dev/null; then
-    echo "🛑 Stopping services (orca-setup --uninstall)..."
-    orca-setup --uninstall -y || true
-else
-    systemctl disable --now orca-serve.service 2>/dev/null || true
-    systemctl disable --now orca-update.timer 2>/dev/null || true
-    systemctl disable --now orca-health.timer 2>/dev/null || true
-fi
+U="${SYS}/etc/systemd/system"
+echo "🛑 Stopping services..."
+for unit in orca-serve.service orca-update.timer orca-update.service \
+            orca-health.timer orca-health.service orca-firewall.service; do
+    systemctl disable --now "$unit" 2>/dev/null || true
+    systemctl reset-failed "$unit" 2>/dev/null || true
+done
+# orca-firewall's ExecStop drops the table; a firewall that was never started
+# under systemd may still hold it.
+command -v nft &>/dev/null && nft delete table inet orca_guard 2>/dev/null || true
 
-echo "🧹 Removing what the setup script leaves behind..."
-# orca-setup --uninstall deliberately KEEPS /etc/agent-alert.conf and the legacy /etc/orca-alert.conf (they may hold a
-# push credential). This script is the full removal, so it goes too.
-rm -f /etc/systemd/system/orca-serve.service \
-      /etc/systemd/system/orca-serve.service.bak \
-      /etc/systemd/system/orca-update.service \
-      /etc/systemd/system/orca-update.timer \
-      /etc/systemd/system/orca-health.service \
-      /etc/systemd/system/orca-health.timer \
-      "/etc/systemd/system/orca-alert@.service" \
-      /etc/orca-alert.conf \
-      /etc/agent-alert.conf \
-      /usr/local/bin/agent-alert \
-      /usr/local/bin/update-orca \
-      /usr/local/bin/orca-health
-rm -rf /etc/systemd/system/orca-serve.service.d \
-       /etc/systemd/system/orca-update.service.d \
-       /var/lib/orca-health \
-       /opt/orca
+echo "🧹 Removing units, binaries and the AppImage..."
+rm -f "${U}/orca-serve.service" \
+      "${U}/orca-serve.service.bak" \
+      "${U}/orca-update.service" \
+      "${U}/orca-update.timer" \
+      "${U}/orca-health.service" \
+      "${U}/orca-health.timer" \
+      "${U}/orca-firewall.service" \
+      "${U}/orca-alert@.service" \
+      "${SYS}/etc/orca-alert.conf" \
+      "${SYS}/usr/local/bin/update-orca" \
+      "${SYS}/usr/local/bin/orca-health"
+rm -rf "${U}/orca-serve.service.d" \
+       "${U}/orca-update.service.d" \
+       "${U}/orca-update.timer.d" \
+       "${SYS}/etc/orca" \
+       "${SYS}/var/lib/orca-health" \
+       "${SYS}/opt/orca"
 systemctl daemon-reload 2>/dev/null || true
 
 if [[ "$PURGE" -eq 1 ]]; then
@@ -92,5 +131,6 @@ if [[ "$PURGE" -eq 1 ]]; then
     svc_home="$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)"
     [[ -n "$svc_home" ]] && rm -rf "${svc_home}/.config/orca"
 fi
+mark_opt_out
 
-echo "✅ Orca removed."
+echo "✅ Orca removed (agent-alert and /etc/agent-alert.conf kept: shared with Paseo)."

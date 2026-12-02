@@ -555,10 +555,11 @@ Tests: `scripts/test_sysup_os_check.py` (env seams `SYSUP_OS_CHECK_*`).
 
 ## Mandatory AI CLIs
 
-`install-ai` installs the eight mandatory AI CLIs, one official one-liner each,
-idempotently: **claude, copilot-cli, codex, grok, cursor-agent, pi (pi.dev),
-omp (omp.sh), agy (Antigravity CLI)**. `update-ai` (shell function, runs inside
-`sysup`) upgrades the same eight. omp is a separate product from pi — different
+`install-ai` installs the seven mandatory AI CLIs, one official one-liner each,
+idempotently: **claude, copilot-cli, codex, grok, pi (pi.dev), omp (omp.sh),
+agy (Antigravity CLI)**. `update-ai` (shell function, runs inside `sysup`)
+upgrades the same seven. cursor-agent is retired (2026-12-02): `install-ai
+--only cursor` refuses it, see *Retired stacks* below. omp is a separate product from pi — different
 binary (`omp`). **macOS** keeps Homebrew `can1357/tap/omp` (`bup`); **Linux and
 the rest** use `https://omp.sh/install`. agy follows the same split: **macOS**
 keeps the Homebrew cask `antigravity-cli` (`install-ai` never touches it there),
@@ -569,24 +570,7 @@ upgraded with `agy update`); a Linuxbrew cask copy is uninstalled first.
 install-ai              # install whatever is missing
 install-ai --status     # presence + version of each
 install-ai --only grok  # a single one
-install-ai --only cursor --cursor-desktop   # + the Cursor desktop, no question
 ```
-
-**Cursor desktop** (Linux + apt): after the cursor step, `install-ai` asks
-whether to install the headless desktop Cursor agents drive over VNC —
-`dbus-x11 ffmpeg tigervnc-standalone-server x11-utils x11-xserver-utils xdotool
-xfce4 xfce4-terminal rsync`, with `--no-install-recommends` (keeps lightdm and
-Xorg out: ~340 packages instead of 740 on Debian). Asked only on a TTY and only
-when something is missing; `--cursor-desktop` / `--no-cursor-desktop` answer it
-up front. `install-ai --status` shows what is missing.
-
-Once those packages are there, `cursor-worker.service` (and the drop-in written
-by `cursor-setup`) starts the worker with `--computer-use --share-desktop
-view_and_control`: agents drive the desktop, and "Show desktop" in Cursor lets
-you watch and take control. `--connect-workspace` is always on (files, terminal,
-ports of the agent's workspace from Cursor). Packages installed after the fact:
-`chezmoi apply` then `cursor-setup --worker-dir <dir>` (or restart the worker).
-Check with `cursor-agent worker debug`.
 
 Two rules learned the hard way:
 
@@ -597,8 +581,8 @@ Two rules learned the hard way:
   npm share one global prefix — what looks like two installs may be one).
   `pi-coding-agent` is blacklisted in `Brewfile_blacklist`.
 - **Grok is probed at `~/.grok/bin/agent`, never as `agent` on PATH** — that
-  name is owned by cursor-agent and has flip-flopped between the two (it is
-  what caused the cursor-worker crash-loop).
+  name used to belong to cursor-agent (now retired) and flip-flopped between
+  the two (it is what caused the cursor-worker crash-loop).
 
 ## Container Engine
 
@@ -629,8 +613,8 @@ runs it on every change of the script.
 
 ## Self-hosted Agent Stacks
 
-Seven independent agent tools with different runtime scopes and service managers.
-**Moshi / Orca / Cursor / T3 / Paseo / Happy are not enabled automatically**:
+Four independent agent tools with different runtime scopes and service managers.
+**Moshi / T3 / Paseo are not enabled automatically**:
 `chezmoi apply` only drops the files on disk. Run `agentctl install <tool>` and
 then `agentctl configure <tool>` on machines that should host them. **herdr is
 the exception**:
@@ -641,14 +625,11 @@ the exception**:
 | Stack | Runtime scope | Install | Configure | Native service |
 |-------|---------------|---------|-----------|----------------|
 | **Moshi** (mobile terminal) | `--user` (+ launchd on macOS) | `agentctl install moshi` | `agentctl configure moshi` | `moshi-hook.service`, `moshi-update.{service,timer}` |
-| **Orca** (headless runtime) | **system** (root) | `agentctl install orca` | `agentctl configure orca` | `orca-serve.service` + drop-ins, update and health timers |
-| **Cursor** (private worker) | `--user` | `agentctl install cursor` | `agentctl configure cursor` | `cursor-worker.service`, `cursor-update.{service,timer}` |
 | **herdr** (multiplexer) | `--user` | `agentctl install herdr` | `agentctl configure herdr` | `herdr-update.{service,timer}` (Linux) |
 | **T3 Code** (headless server) | `--user` (+ linger), Linux only | `agentctl install t3` | `agentctl configure t3`; `agentctl connect t3` | `t3code.service`, update and health timers |
 | **Paseo** (agent server) | **system** (root), Linux only | `agentctl install paseo` (mise) | `agentctl configure paseo` | `paseo.service`, firewall, health timer |
-| **Happy Agent** (agent server) | **system** (root), Linux only | `agentctl install happy` | `agentctl configure happy` | `happy-agent.service`, `happy-health.timer` |
 
-`agentctl` is the user-facing lifecycle entry point for all seven. It keeps
+`agentctl` is the user-facing lifecycle entry point for all four. It keeps
 software installation separate from configuring a machine as a server:
 
 ```bash
@@ -662,7 +643,8 @@ agentctl uninstall t3           # remove the CLI/service; keep data by default
 agentctl purge t3               # uninstall and erase local T3 data
 ```
 
-Targets are `t3`, `paseo`, `orca`, `happy`, `cursor`, `moshi` and `herdr`.
+Targets are `t3`, `paseo`, `moshi` and `herdr` (`orca`, `happy` and `cursor`
+only for `uninstall`/`purge`: they are retired).
 For Paseo, `agentctl install paseo` installs the tool already declared in mise;
 run `agent-host-setup --paseo` first if that declaration is missing.
 `agentctl configure <tool>` requires that tool to be installed first. It never
@@ -698,113 +680,45 @@ moshi-setup --no-service       # binaries only
 moshi pair                     # pair the phone app (after install)
 ```
 
-### orca-setup / update-orca
+### Retired stacks: cursor-agent, Orca, Happy
 
-Orca runs as a **system** service (`/opt/orca`, boots without a session), which
-is why its units are generated by the script instead of deployed by chezmoi —
-chezmoi only writes inside `$HOME`.
+Retired on every host on 2026-12-02 (only Paseo and T3 Code stay, plus moshi).
+Their installers, updaters, units and aliases are gone; `install-ai`, `agentsvc`
+and `agentctl` refuse them (except `agentctl uninstall|purge`). What is already
+installed is removed by `retire-agent-stacks`, which chezmoi runs from
+`run_onchange_after_20-retire-agent-stacks` (Linux and macOS, not toolbox) and
+which never fails `chezmoi apply`:
 
-- Picks the release asset by architecture: `orca-linux.AppImage` (x86_64) vs
-  `orca-linux-arm64.AppImage` (aarch64). **Required for RPi** — the previous
-  version hardcoded the x86_64 asset.
-- AppImage type-2 needs `libfuse.so.2`. Raspberry Pi OS ships fuse3, so
-  `orca-setup` installs `libfuse2`/`libfuse2t64` (REDACTED-HOST crash-looped with
-  `error loading libfuse.so.2`). **Extraction is now the fallback, not the
-  default**: when FUSE is available the AppImage mounts itself read-only and
-  writes nothing to `/tmp`. See *The 2026-09-14 outage* below.
-- Headless Electron still needs X: `ExecStart` is `xvfb-run --auto-servernum …`
-  (REDACTED-HOST SIGSEGV'd with `Missing X server or $DISPLAY` / `Xvfb not found`).
-- Derives `User=` from `$SUDO_USER` and the `--pairing-address` from Tailscale
-  (fallback: the default route source IP) instead of hardcoding them.
-- Keeps the Electron drop-in (`SIGTERM`, `KillMode=mixed`, `LogFilterPatterns`)
-  and installs `update-orca` **and `orca-health`** into `/usr/local/bin` +
-  `restorecon`: systemd refuses to execute a script labelled `home_t` under
-  `/home`.
-- Provisions the monitoring: `orca-health.timer` every 10 min, plus
-  `OnFailure=orca-alert@%n.service` on both `orca-serve` and `orca-update`.
-- Sweeps Orca's own `/tmp` residue with the service stopped, just before
-  restarting it: orphaned `appimage_extracted_*` and dead `.mount_orca-*`. Both
-  are left over from the old extract-and-run behaviour and nothing else reaps
-  them. Skipped entirely while any Orca process is running — the extraction path
-  is a hash of the *content*, so a live instance is using the very path that
-  would be deleted, and that deletion is the crash-loop bug itself.
+- **cursor**: `cursor-uninstall -y` (stops `cursor-worker`/`cursor-update`
+  first, removes the binaries and user units); macOS also `brew uninstall
+  --cask cursor-cli`. The Cursor IDE cask stays.
+- **Orca**: macOS `orca-uninstall -y` (cask without `--zap`, untap
+  `stablyai/orca`); Linux `sudo -n orca-uninstall -y` (services, units and
+  drop-ins, `/opt/orca`, `/etc/orca`, nft table, update/health helpers, legacy
+  `/etc/orca-alert.conf`). **`agent-alert` and `/etc/agent-alert.conf` stay**:
+  they are shared with Paseo.
+- **Happy**: Linux `sudo -n happy-uninstall -y` (service, health timer,
+  binaries).
+- Stale wrappers (`orca-setup`, `update-orca`, `happy-setup`, ...) that chezmoi
+  never deletes, and Orca's agent skills (moved to
+  `~/.local/state/retire-agent-stacks/backup/`).
+- Writes the `install-ai` opt-out markers (`~/.local/state/install-ai/opt-out/`).
 
-**Drop-in layering.** `override.conf` is REGENERATED by `orca-setup` on every
-run. The `zz-` files are written separately and drop-ins load in alphabetical
-order, so `zz-*` always loads last and always wins. Never fold a `zz-` setting
-back into `override.conf` — it would be silently lost on the next `orca-setup`.
-
-| Drop-in | Unit | Purpose |
-|---------|------|---------|
-| `override.conf` | orca-serve | Electron shutdown + log filtering (regenerated) |
-| `zz-tmp-fix.conf` | orca-serve | FUSE mode (or contained extraction) + `PrivateTmp` |
-| `zz-crashloop-guard.conf` | orca-serve | slow-loop ceiling, 5 starts / 30 min |
-| `zz-alert.conf` | orca-serve, orca-update | `OnFailure=orca-alert@%n.service` |
-| `zz-tmp-fix.conf` | orca-update | `PrivateTmp` for the script's `mktemp -d` calls |
+Without passwordless sudo, the root steps are skipped, the exact command is
+printed and sent through `agent-alert` (category `chezmoi`). User data is never
+deleted; it is listed as manual cleanup (`~/.cursor`, `~/.config/cursor`,
+`~/.happy`, `~/happy`, `~/.config/happy-agent`, `~/.config/orca`, ...).
 
 ```bash
-orca-install                   # alias for agentctl install orca (AppImage only)
-orca-setup --pairing-address 100.x.y.z --port 6768
-orca-version                   # installed vs latest GitHub release
-orca-gui                       # stop headless → open GUI → restore headless
-orca-setup --status            # AppImage, service, timers, health timer, port
-journalctl -u orca-health -p err   # real outages only
+retire-agent-stacks --check     # exit 0 when nothing is left
+retire-agent-stacks --dry-run   # print every step
+retire-agent-stacks             # run by hand (e.g. after `sudo -v`)
 ```
-
-#### Long-lived server (orcadev): pairing, PATH, schedule, firewall
-
-For a host that stays up as *the* Orca server for desktops and phones:
-
-```bash
-orca-setup --pairing-address 100.x.y.z --update-at 04:30 --tailnet-only
-orca-pair                      # QR + link for Orca Mobile (iOS / Android)
-orca-pair --desktop            # access link for Orca desktop (+ browser URL)
-orca-pair --rotate             # retire an unused, possibly leaked, offer
-orca-pair --status             # server state + how to revoke a client
-```
-
-- **No pairing link in the journal.** `orca-serve` runs with `--no-pairing`:
-  without it every start printed a fresh link — a credential — to the journal.
-  `orca-pair` wraps `orca-ide pair`, which asks the *running* server for an
-  offer: nothing restarts and paired clients stay connected. Revoking is done
-  from a paired app (Settings → Remote Orca Servers → Shared Server Access).
-- **Agents on PATH.** A system unit never reads shell rc files, so the agent
-  CLIs Orca launches were not found. `zz-user-path.conf` puts the mise shims,
-  `~/.local/bin` and `~/.grok/bin` on PATH; its name must sort after
-  `zz-tmp-fix.conf`, whose empty `Environment=` resets the list.
-- **mise dirs pinned.** Orca runs agent logins and managed accounts with private
-  `XDG_*_HOME` dirs. mise derives its dirs from them, so its shims found no
-  install and rejected `~/.config/mise/config.toml` as untrusted.
-  `zz-user-path.conf` sets `MISE_DATA_DIR`, `MISE_CONFIG_DIR`, `MISE_STATE_DIR`
-  and `MISE_CACHE_DIR`; export the same four in the shell that runs `orca-ide`.
-- **`orca-ide` temp dir.** `orca-serve` runs with `PrivateTmp`, and
-  `orca-ide account add --agent opencode|devin` logs in under `$TMPDIR`, then
-  asks the server to import that dir: from `/tmp` the server sees nothing
-  (`ENOENT .../data/opencode/opencode.db`). Point the CLI at a shared dir:
-  `orca-ide() { local t="$HOME/.cache/orca/cli-tmp"; mkdir -p -m 0700 "$t" && TMPDIR="$t" command orca-ide "$@"; }`
-- **OpenCode 2.** `orca-ide account add --agent opencode` needs OpenCode 2
-  (`@opencode/cli`, binary `opencode2`). With mise, both install side by side:
-  list `"npm:@opencode/cli"` (with `--ignore-scripts=false`) after
-  `"npm:opencode-ai"`, and `opencode` stays v1.
-- **Boot order.** `zz-tailscale.conf` starts the server after `tailscaled`
-  (the advertised address is the Tailscale IP).
-- **`--update-at HH:MM`.** An update restarts the server and cuts running
-  sessions; this pins `orca-update.timer` to a quiet hour (drop-in
-  `orca-update.timer.d/zz-schedule.conf`). Without it: daily, random 1 h.
-- **`--tailnet-only`.** orcad binds `0.0.0.0` and accepts LAN addresses, so
-  anything on the LAN can attempt pairing. This drops the port on every
-  interface but `lo` and `tailscale0`, in its own nftables table
-  (`orca-firewall.service`, ordered before `orca-serve`).
-- **Alerts.** `orca-health` and `agents-update` push through `agent-alert` (see
-  *Alerting* below). `orca-setup` writes a Telegram template to
-  `/etc/agent-alert.conf` (0600) when it is missing. The legacy
-  `/etc/orca-alert.conf` is no longer read: `orca-setup` and `agent-alert` only
-  report it (run `sudo agent-alert --configure --system`, then remove it).
 
 ### Alerting (agent-alert)
 
 `agent-alert [--category C] [--title T] [--priority low|default|high] [--tags a,b] [--strict] "msg"`
-is the single push channel of `orca-health`, `agents-update`, `t3-health`,
+is the single push channel of `agents-update`, `t3-health`,
 `paseo-health` and `chezmoi-autoupdate`; changing backend is a config change.
 Categories select the Telegram topic: `fleet`, `agents`, `chezmoi`, `media`.
 
@@ -812,7 +726,7 @@ Categories select the Telegram topic: `fleet`, `agents`, `chezmoi`, `media`.
 |------|------|
 | `$AGENT_ALERT_CONF` | tests / overrides |
 | `~/.config/agent-alert.conf` | user contexts: `chezmoi-autoupdate`, user units (t3), `agents-update`; generated by `dotfiles-generated-config alert` (1Password) or `agent-alert --configure` |
-| `/etc/agent-alert.conf` | root contexts (`orca-health`, `paseo-health`); `sudo agent-alert --configure --system`, never generated by chezmoi |
+| `/etc/agent-alert.conf` | root contexts (`paseo-health`); `sudo agent-alert --configure --system`, never generated by chezmoi |
 | `/etc/orca-alert.conf` | legacy, no longer read: only reported as an error when no usable config exists |
 
 | Key | Meaning |
@@ -831,7 +745,7 @@ A user caller that finds only the root-only `/etc/agent-alert.conf` (mode 0600)
 also logs `ERROR: /etc/agent-alert.conf not readable by <user>, alert NOT delivered`:
 user contexts need their own `~/.config/agent-alert.conf`, generated 0600 from
 1Password by `dotfiles-generated-config alert` or written by `agent-alert --configure`.
-Until a host has both configs (system for `orca-health` / `paseo-health`, user for
+Until a host has both configs (system for `paseo-health`, user for
 `agents-update`, `chezmoi-autoupdate` and the T3 units), its alerts are journal only.
 No config at all stays a quiet, explicit journal-only choice.
 
@@ -858,7 +772,7 @@ t3` installs the CLI; `agentctl configure t3` creates the service, writes
 timers. `agentctl connect t3` separately runs `t3 up --connect` to register the
 host with T3 Connect. `t3-pair` creates a direct pairing offer and is not the
 T3 Connect enrollment flow.
-Linux only; macOS gets the `t3-code` cask (host overlay `Brewfile_<host>`, next to Orca; `Brewfile_personal`/`_pro` are frozen). There is **no `t3-gui`**: the desktop
+Linux only; macOS gets the `t3-code` cask (host overlay `Brewfile_<host>`; `Brewfile_personal`/`_pro` are frozen). There is **no `t3-gui`**: the desktop
 app is the cask / an AppImage, not a service. Headless browser support is
 upstream's (`sudo t3 browser setup`).
 
@@ -916,7 +830,7 @@ is upgraded outside the pinned rollback group.
 | Channel | CLIs | Update | Rollback |
 |---------|------|--------|----------|
 | mise (`npm:` / `pipx:` / `aqua:`) | claude, codex, copilot, opencode, opencode2, pi, omp, cline, vibe, gemini, paseo, rtk (+ node, bun, uv) | Pinned set: `mise upgrade --bump --pin --no-prune`; Paseo: `mise upgrade --bump --no-prune npm:@getpaseo/cli` (unless held; default hold on non-AVX2 CPUs: rtk) | Pinned set: restore the config backup; Paseo failure is reported separately and does not roll back the set |
-| vendor updater | grok, agy, cursor-agent, devin | `<cli> update` (devin under `script`: it needs a terminal) | none — reported as broken |
+| vendor updater | grok, agy, devin | `<cli> update` (devin under `script`: it needs a terminal) | none — reported as broken |
 
 Every CLI must answer `--version` afterwards; a mise CLI that the upgrade broke
 rolls back the whole mise set (the versions form one tested set). Old versions
@@ -967,169 +881,6 @@ version with `npm install -g obsidian-headless@<latest>` — never `npm update
 overrides it; `OB_MISE_BUMP=1` lets it bump a mise pin on a host without
 agents-update).
 
-#### Monitoring: orca-health
-
-`orca-health` probes **the real symptom — does the port actually answer** —
-rather than trusting the state systemd reports, which said `active` throughout
-the outage below. It runs every 10 minutes from `orca-health.timer`, and
-immediately via `orca-alert@` whenever `orca-serve` or `orca-update` fails.
-
-It checks three things: the service is active *and* something is listening on
-6768; the restart delta since the previous pass (a slow crash-loop); and `/tmp`
-occupancy. Anti-spam: it notifies on state change, then every 6 h while the
-problem lasts, plus one back-to-normal message.
-
-Output goes to the journal by default (`<3>`/`<4>` prefixes give journald the
-priority, so `-p err` shows only genuine outages). For a push notification run
-`sudo agent-alert --configure --system` (`/etc/agent-alert.conf`, mode 600, never
-overwritten by `orca-setup`). State lives in `/var/lib/orca-health/state`.
-
-#### The 2026-09-14 outage
-
-`orca-serve` crash-looped for 16 h — 826 restarts — saturating the tmpfs `/tmp`,
-and **nothing surfaced it**. Four independent failures had to line up, and each
-one is now fixed:
-
-1. **The loop.** `APPIMAGE_EXTRACT_AND_RUN=1` unsquashed the whole 546 MB
-   AppImage into `/tmp` (i.e. RAM) on every launch, into a directory named after
-   a hash of the *content* — therefore the same path every time. With
-   `KillMode=mixed` and `TimeoutStopSec=45`, the outgoing instance's cleanup ran
-   while the incoming one had just extracted there: truncated `AppRun` →
-   `Exec format error` → crash → restart → re-extract. Self-sustaining.
-   → `zz-tmp-fix.conf` (FUSE mode, nothing in `/tmp`) + `PrivateTmp=yes`.
-2. **Nothing reported it.** `update-orca` triggered the loop at 00:25, observed
-   that nothing listened on 6768, printed a warning — then logged
-   `Orca updated successfully` and returned **exit 0**.
-   → `update-orca` now exits non-zero and rolls back to `.bak` automatically.
-3. **The ceiling never fired.** `StartLimitBurst=8` over
-   `StartLimitIntervalSec=120` demands 8 starts per 2-minute window. At one cycle
-   every ~69 s the service produced ~1.7, so the counter reset before reaching 8,
-   indefinitely. **A rate ceiling only catches *fast* loops**; this one was slow,
-   and the unit stayed `active` for 16 h.
-   → 5 starts per 30 min, in the unit *and* in `zz-crashloop-guard.conf`.
-4. **`/var/tmp` never expired.** `/etc/tmpfiles.d/tmp.conf` held a single line,
-   `D /tmp 1777 root root -`. A file in `/etc/tmpfiles.d/` masks the same-named
-   file in `/usr/lib/tmpfiles.d/` **in full**, not line by line — so that one
-   line deleted two rules: `/tmp` expiry *and* `q /var/tmp 1777 root root 30d`.
-   Result: 22 GB in `/var/tmp`, including directories from September 2024.
-   `systemd-tmpfiles-clean.timer` had been running daily all along; it simply had
-   no age rule left to apply.
-   → `.chezmoiscripts/03-configure/run_always_repair-tmpfiles-tmp.sh.tmpl`.
-
-Two bugs found in the same sweep, both now fixed: `mktemp` creates in mode 600
-and a non-executable AppImage cannot self-extract, so `update-orca` read *every*
-downloaded version as `unknown` until `chmod 755` was moved ahead of the version
-probe; and `ss -ltn | grep -qE ":${PORT}\b"` gives false positives — with
-`PORT=1`, `:1\b` matches `[::1]:631` because `]` counts as a word boundary. Both
-`update-orca` and `orca-setup` now use the real filter, `ss -ltn "sport = :N"`.
-
-#### Cleaning up a host that is already dirty
-
-Nothing deletes anything from a `chezmoi apply`. That is deliberate: apply runs
-unattended and as root (`chezmoi-autoupdate`, hourly), and `/tmp` and `/var/tmp`
-hold live data belonging to other services — the `systemd-private-*` directories
-of every unit running with `PrivateTmp`, some of them months old and still in
-use. Recursive deletion on that path would break running services.
-
-The division of labour instead:
-
-| What | Who cleans it | When |
-|------|---------------|------|
-| orca-serve's own `/tmp` | systemd (`PrivateTmp=yes`) | every stop, forever |
-| orphaned `appimage_extracted_*`, dead `.mount_orca-*` | `orca-setup` | explicit run, service stopped |
-| dead `.mount_orca-*` | `orca-gui` | every GUI exit |
-| `~/.cache/orca/appimage-run` extractions | `orca-gui` | >24 h old, FUSE-less path only |
-| `/tmp` >10 d, `/var/tmp` >30 d | `systemd-tmpfiles-clean.timer` | daily, once the rules are restored |
-
-The repair script restores the *rules*; it does not delete. To apply them
-immediately instead of waiting for the daily timer — systemd's own reaper, which
-knows to spare live private directories:
-
-```bash
-sudo systemd-tmpfiles --clean
-```
-
-#### Open: the isolated SIGBUS (not acted on)
-
-`orca-serve` took a single **SIGBUS (exit 135)** on 2026-09-14 at 17:02 and
-recovered on its own in 7 s, with no kernel trace whatsoever — no FUSE error, no
-squashfs error, no I/O error, no OOM. Unproven hypothesis: under FUSE the
-binary's pages are served from the squashfs, so a failed page-in kills the
-process — something extraction into tmpfs could not produce.
-
-**One event is not enough to conclude, and the launch mode was deliberately left
-alone.** The monitoring above exists precisely to catch a recurrence. If it does
-recur, the fallback is already identified: Orca maintains a fully extracted
-AppDir under `~/.cache/orca` (547 MB, a single hash, old ones purged) that the
-service could launch directly — no `/tmp`, no extraction, and pages mapped from
-an ordinary on-disk filesystem, so the risk disappears by construction.
-`orca-gui` **already** takes that path when the AppDir is demonstrably in sync
-(its mtime is newer than the AppImage's), falling back to FUSE otherwise rather
-than launching a stale build.
-
-On **macOS**, the GUI cask `stablyai/orca/orca` is in `Brewfile_personal` and
-`Brewfile_pro` (every Mac). `orca-update` upgrades that cask. Never write
-`cask "orca"` — that is plotly/orca, deprecated and a different app.
-
-### cursor-setup / update-cursor-agent
-
-Starts a private Cursor worker (`cursor-agent worker start`) that runs cloud
-agents on this machine.
-
-> **Trap this replaces:** the old unit called `~/.local/bin/agent`, which is a
-> symlink to the **Grok** CLI — it has no `worker` subcommand. The service failed
-> instantly, restarted every 10 s and reached **262 847 failed restarts** before
-> anyone noticed. `cursor-setup` now verifies `worker --help` answers, refuses to
-> enable an unauthenticated worker, and watches `NRestarts` for 15 s after start,
-> disabling the service again if it is REDACTED-HOST.
-
-> **Second trap — worker auth is not session auth.** `cursor-agent status` prints
-> *"Login successful"* with the ordinary session token, but `worker start` still
-> exits with *"Authentication required for worker mode"*: the worker needs an
-> **API key**. `cursor-setup` therefore validates with `cursor-agent worker debug`
-> (the real preflight) and stores the key in `~/.config/cursor/worker.env`
-> (mode 0600, outside the chezmoi source), read by the unit through
-> `EnvironmentFile=-`. Get the key from cursor.com/dashboard → Integrations.
-
-- `update-cursor-agent` also **prunes old versions** — `cursor-agent update`
-  never deletes them (570 MB for 3 versions observed). It keeps the active
-  version plus the most recent one, for a manual rollback, and aborts the purge
-  entirely if the active version cannot be identified.
-- `update-cursor-agent --prune` purges without attempting an update. Needed
-  because `cursor-agent update` itself fails with `[unauthenticated]` when no API
-  key is configured — without this flag the disk is never reclaimed.
-
-```bash
-cursor-install                 # alias for cursor-setup
-cursor-setup --api-key         # masked prompt, writes worker.env
-cursor-setup --api-key-file ~/secret.txt
-cursor-setup --worker-dir ~/Documents/Github/noxys-eu --name my-worker
-cursor-setup --status          # session vs worker auth, plus the restart counter
-cursor-uninstall [-y] [--purge]  # disable units + remove cursor-agent (--purge drops config/auth)
-```
-
-**Editing the exposed scope.** `--worker-dir` is repeatable and **rewrites** the
-override — it never appends, so always pass the full set:
-
-```bash
-cursor-setup --worker-dir ~/a --worker-dir ~/b   # two roots (first = assignment identity)
-cursor-setup --clear-overrides                   # back to the base unit
-systemctl --user edit cursor-worker.service      # hand-edit, then restart yourself
-```
-
-Three things make a mistyped path survivable, all learned the hard way:
-
-- Each path must exist — `cursor-setup` refuses a non-existent directory instead
-  of silently exposing something else.
-- The override rewrites `ExecStart=` wholesale, which **erases `--name` from the
-  base unit**. The script re-emits `<hostname>-worker` so the worker does not
-  quietly reappear in Cursor under a different name.
-- `systemctl enable --now` does nothing to an already-running service, so a fresh
-  override loads but the live process keeps the old command line — and
-  `systemctl show` reports the *new* value, hiding it. `cursor-setup` restarts on
-  override change, and `--status` prints both `Config` and `Exposé`, flagging any
-  divergence in red.
-
 ### update-herdr
 
 herdr is the odd one out: a **multiplexer, not a daemon**. Its server daemonizes
@@ -1163,12 +914,11 @@ agentsvc status herdr
 | Alias | Action |
 |-------|--------|
 | `asvcs` / `asvcu` | `agentsvc status` / `agentsvc update` |
-| `<stack>-install` | run the setup script (moshi, orca, cursor, herdr) |
+| `<stack>-install` | run the setup script (moshi, herdr, t3, paseo) |
 | `<stack>-status` | state of binary, service/timer, auth |
 | `<stack>-update` | run the updater (herdr's does a pane handoff) |
 | `<stack>-logs` | follow the relevant journal |
 | `<stack>-restart` | restart the service — deliberately absent for herdr (panes) |
-| `orca-gui`, `orca-version` | real scripts, orca-specific extras |
 
 One uniform scheme, tab-completable on the stack name. The earlier two-letter
 aliases (`mhs`, `cwl`, `hu`…) were dropped in favour of this.
@@ -1176,11 +926,11 @@ aliases (`mhs`, `cwl`, `hu`…) were dropped in favour of this.
 ## Proxmox MCP (`proxmox-mcp-add`)
 
 `proxmox-mcp-add` registers the tailnet Proxmox MCP server (`proxmox`) in every agent
-config of the current user (claude, codex, opencode, gemini, cursor-agent, copilot, omp,
+config of the current user (claude, codex, opencode, gemini, copilot, omp,
 grok, vibe, hermes, devin). The Bearer key is read from stdin, never stored in this
 repo; `--check` changes nothing. See [docs/PROXMOX_MCP.md](../../docs/PROXMOX_MCP.md).
 
-## Agent host (shared base for Orca / T3 Code / Paseo / Happy Agent)
+## Agent host (shared base for T3 Code / Paseo)
 
 One recipe for every headless agent host (Proxmox LXC). Only one or two of them
 are meant to run at a time: everything below is per CT and tolerates the others
@@ -1197,7 +947,6 @@ pct-snapshot --install-timer <ctid> --at 04:20 --keep 3
 gh auth login && gh repo clone jsoyer/dotfiles ~/src/dotfiles -- --depth 1
 cd ~/src/dotfiles
 for f in agent-host-setup agents-update agent-alert \
-         orca-setup orca-pair orca-version update-orca orca-health \
          t3-setup t3-health t3-pair t3-version t3-uninstall update-t3 \
          paseo-setup paseo-pair paseo-version paseo-uninstall update-paseo; do
   install -Dm755 "dot_local/bin/executable_$f" "$HOME/.local/bin/$f"
@@ -1206,14 +955,13 @@ install -Dm644 dot_local/share/agent-host/mise-agents.toml ~/.local/share/agent-
 
 agent-host-setup [--paseo] [--vendor]         # mise + agents + ~/.bashrc + rtk hooks
 #   then ONE server:
-orca-setup --pairing-address <tailscale-ip> --update-at 04:30 --tailnet-only
 t3-setup --host 127.0.0.1 --port 3773 --update-at 04:30   # + tailscale serve
 sudo ~/.local/bin/paseo-setup --user "$USER"              # then paseo daemon set-password
 #   updates (full path: sudo's secure_path skips ~/.local/bin):
 sudo ~/.local/bin/agents-update --install-timer --at 05:00 --user "$USER" \
      [--restart-on paseo=paseo.service]
 #   alerts (Telegram) — two files, two readers:
-sudo agent-alert --configure --system   # /etc/agent-alert.conf: root units (paseo-health, orca-health)
+sudo agent-alert --configure --system   # /etc/agent-alert.conf: root units (paseo-health)
 agent-alert --configure                 # ~/.config: user units (agents-update, t3-health)
 agent-alert --test
 agent-host-setup --check
@@ -1224,7 +972,7 @@ agent-host-setup --check
 | one mise template | the same exact versions everywhere; `agents-update` bumps, smoke-tests and rolls back per host |
 | merge, never overwrite | re-running `agent-host-setup` adds tools new to the template, keeps every existing pin |
 | `~/.bashrc` block | shims + `MISE_*_DIR` for login shells; units get the same values from their own drop-ins |
-| `--vendor` | grok / agy / cursor-agent have no package feed: their official installers (`curl … | bash`) |
+| `--vendor` | grok / agy have no package feed: their official installers (`curl … | bash`) |
 | rtk hooks | one `rtk init -g` per installed agent; grok and devin have none |
 | two alert configs | `/etc/agent-alert.conf` is root-only (0600); `agents-update` and the T3 units run as the user and read `~/.config/agent-alert.conf` |
 
@@ -1234,7 +982,7 @@ Current layout (Proxmox `REDACTED-HOST`, 2026-11): only the primary runs all the
 |----|--------|------|------|
 | 211 `paseo` | Paseo | primary, always on | `onboot=1`, `startup order=1` |
 | 210 `t3code` | T3 Code | second choice; may run next to Paseo | `onboot=0`, `pct start 210` when needed |
-| 205 `orcadev` | Orca | fallback | `onboot=0`, `pct start 205` when needed |
+| 205 `orcadev` | none (Orca retired 2026-12-02) | spare | `onboot=0`; Orca removed by `retire-agent-stacks` |
 
 A CT started after weeks off catches up by itself: the update timers are
 `Persistent=true`, and the 04:20 host snapshots run whether the CT is up or not.
@@ -1242,7 +990,7 @@ A CT started after weeks off catches up by itself: the update timers are
 - **Moving a host** (e.g. stopping one CT for another): copy the agents' login
   dirs (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.pi`, `~/.omp`,
   `~/.config/opencode`, `~/.local/share/opencode`, `~/.gemini`, `~/.grok`,
-  `~/.cursor`, `~/.config/cursor`, `~/.config/antigravity`, `~/.vibe`) and,
+  `~/.config/antigravity`, `~/.vibe`) and,
   for T3, `~/.t3/userdata` (paired devices + threads). Never into git.
 - **Snapshots are not backups.** `pct-snapshot` keeps them on the same thin
   pool as the CT; a disk loss takes both. Back the CTs up to another device
@@ -1251,7 +999,7 @@ A CT started after weeks off catches up by itself: the update timers are
 ## Paseo server (headless)
 
 `paseo-setup` turns a Linux box into an always-on [Paseo](https://paseo.sh)
-server reachable over Tailscale only, on the same model as the Orca server.
+server reachable over Tailscale only, on the same model as the former Orca server.
 Install the CLI per user with mise first (`"npm:@getpaseo/cli"`), then, as root:
 
 ```bash
@@ -1268,7 +1016,7 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
 | `paseo-firewall.service` | nftables `paseo_guard`: port dropped on every interface but `lo` and `tailscale0` |
 | `paseo.service` | `paseo daemon run` as `<name>`, `Requires=` the firewall (fails closed), after `tailscaled` |
 | `paseo-health.timer` | every 10 min `/api/health`; two misses in a row restart the daemon and alert |
-| `agents.providers` | ACP entries for agents Paseo has no built-in for, when installed: `cursor-agent acp`, `gemini --acp`, `grok agent stdio`, `devin acp`; `omp` enabled (off by default), `muse` disabled when absent. Missing keys only: edits are kept |
+| `agents.providers` | ACP entries for agents Paseo has no built-in for, when installed: `gemini --acp`, `grok agent stdio`, `devin acp`; `omp` enabled (off by default), `muse` disabled when absent. Missing keys only: edits are kept |
 | `/usr/local/bin/paseo-setup` | copy of the script: sudo's `secure_path` skips `~/.local/bin` (`sudo paseo-setup: command not found`) |
 
 - **Password first.** The unit is not started until `paseo daemon set-password`
@@ -1278,9 +1026,9 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
 - **Web UI kept on**, at `http://<host>.<tailnet>.ts.net:6767`: the firewall and
   the password protect it.
 - **Alerts.** The health script routes through `agent-alert` (installed to
-  `/usr/local/bin` by `paseo-setup`, like `orca-setup` does): configure with
+  `/usr/local/bin` by `paseo-setup`): configure with
   `sudo agent-alert --configure --system`; the legacy `/etc/orca-alert.conf` is
-  still read. `agents-update` runs as the user and cannot read that root-only
+  no longer read. `agents-update` runs as the user and cannot read that root-only
   file: also run `agent-alert --configure` (user file), then `agent-alert --test`.
 - **Helpers.** `paseo-pair` (wraps `paseo daemon pair`, interactive, run as the
   service user, never logs a link), `paseo-version` (installed / requested /
@@ -1298,12 +1046,12 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
   hold, the whole-set rollback would cancel every other agent's update nightly.
   `AGENTS_UPDATE_HOLD=""` holds nothing.
 - **rtk on the agent hosts.** `agent-host-setup` runs one `rtk init -g` per
-  installed agent (hooks are per agent, Orca/T3/Paseo need nothing): plain
+  installed agent (hooks are per agent, T3/Paseo need nothing): plain
   (Claude) or `--opencode`, `--codex`, `--gemini`, `--copilot`,
-  `--agent cursor|antigravity|pi|omp|vibe` (with `--auto-patch
+  `--agent antigravity|pi|omp|vibe` (with `--auto-patch
   --no-trust-filters`, except `--codex` which takes neither). Grok and Devin
   have no rtk integration. Restart the server afterwards.
-- Same lessons as the Orca server: explicit PATH (mise shims, `~/.local/bin`,
+- Same lessons as the former Orca server: explicit PATH (mise shims, `~/.local/bin`,
   `~/.grok/bin`), pinned `MISE_*_DIR`, `0.0.0.0` + firewall instead of binding
   the Tailscale IP (absent at boot). mise's node needs `libatomic1` on a minimal
   Ubuntu template.
@@ -1328,46 +1076,6 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
   `"daemon": {"manageBuiltInDaemon": false}` (and `"updates": {"mode": "notify"}`
   if the system package manager owns it), then add `localhost:6767` as a host:
   the app uses the service's daemon instead of starting its own.
-
-## Happy Agent server (headless)
-
-`happy-setup` turns a Linux box into an always-on [Happy Agent](https://github.com/slopus/happy-agent)
-server running as the agents' user (same model as Orca / T3 / Paseo: no
-separate workload user). Happy Agent runs the agent loop itself on that user's
-provider logins; Happy Desktop reaches it through **Tailcat** (WireGuard, no
-open port), phones through a Happy **relay**. It binds no TCP port, so there is
-no firewall step. Install the agent CLIs first (`agent-host-setup --vendor`),
-then, as root:
-
-```bash
-happy-setup --user <name> [--relay https://happy-relay.example] [--name "Full Name" --email you@example.com]
-# log the agents in as <name>: claude, codex login --device-auth, grok login, agy, gh auth login
-systemctl restart happy-agent.service        # picks up new provider logins
-happy-setup --status --user <name>
-happy-setup --user <name> --upgrade          # newer stable release, drained + rolled back on failure
-```
-
-| Piece | What it does |
-|-------|--------------|
-| `/usr/local/bin/happy-agent` | latest stable release (or `--version vX.Y.Z`), `linux-x64`/`linux-arm64`, SHA-256 checked against the release `.sha256`, root-owned |
-| `~/happy/config/happy.toml` | created **only when absent** (0600): optional `[profile]`, team mode off, a fresh 43-char `[api]` token, Tailcat on (port 24779), `permission_mode = "auto"`. Never rewritten |
-| `~/.config/happy-agent/service.env` | `HAPPY_AGENT_HAPPY_SERVER_URL` from `--relay` (self-hosted relay), 0600 |
-| `happy-agent.service` | `happy-agent run` as `<name>`, `UMask=0077`, explicit PATH + pinned `MISE_*_DIR`, after `tailscaled` |
-| `happy-health.timer` | every 10 min an authenticated `/v0/health` on the unix socket must say `ready`; two misses in a row restart the daemon and alert (`agent-alert`) |
-| `/usr/local/bin/happy-setup` | copy of the script (sudo's `secure_path` skips `~/.local/bin`) |
-
-- **Secrets stay private.** The `[api]` token and the Tailcat address
-  (`~/.happy/agent/tailcat/address`) are never printed: register the server in
-  Happy Desktop (`[connections.<id>]` with `address`, `port`, `token`) by
-  copying them privately. Anyone with both can drive the server as you.
-- **Sandbox.** Commands run under Bubblewrap in Auto (`apt-get install
-  bubblewrap socat`); an unprivileged LXC needs `nesting=1` and working user
-  namespaces (`unshare -Ur true`). Ubuntu 24.04 also needs an AppArmor `userns`
-  allowance for the binary (see the upstream permissions doc).
-- **Upgrades** are not handled by `agents-update` (not a mise tool):
-  `happy-setup --upgrade` downloads and verifies first, then `happy-agent drain`,
-  stop, swap, start and waits for `ready`; the old binary stays as
-  `happy-agent.prev` and is restored automatically when the new one is not ready.
 
 ## Proxmox host helpers
 
@@ -1398,8 +1106,8 @@ Why the DNS step: with no nameserver in `pct config`, Proxmox copies the host
 
 ### pct-snapshot
 
-Rotating snapshots taken just before a guest's unattended updates (CT 205: 04:20,
-then `orca-update` 04:30 and `agents-update` 05:00). Containers and VMs (`qm`)
+Rotating snapshots taken just before a guest's unattended updates (e.g. 04:20,
+then `update-t3` 04:30 and `agents-update` 05:00). Containers and VMs (`qm`)
 alike. Only `<prefix>-YYYYMMDD-HHMM` snapshots rotate; `pre-orca` or manual ones
 are never deleted.
 

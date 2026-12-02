@@ -136,5 +136,26 @@ class AgentHostSetup(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
 
+class AgentsUpdate(unittest.TestCase):
+    """Moved from test_orca_headless.py when Orca was retired (2026-12-02)."""
+
+    AGENTS = (ROOT / "dot_local/bin/executable_agents-update").read_text()
+
+    def test_mise_keeps_previous_versions_for_rollback(self):
+        self.assertIn("mise upgrade --bump --pin ", self.AGENTS)
+        self.assertIn("mise_upgrade --no-prune --yes", self.AGENTS)
+        self.assertIn('cp -f "$backup" "$MISE_CONFIG"', self.AGENTS)
+
+    def test_never_probes_a_bare_agent_binary(self):
+        # Grok and cursor-agent have both shipped an `agent` binary.
+        self.assertNotRegex(self.AGENTS, r'"agent:|command -v agent\b')
+
+    def test_refuses_root(self):
+        self.assertIn("Run as the agents' user, not root", self.AGENTS)
+
+    def test_alerts_go_through_agent_alert(self):
+        self.assertIn('"$ALERT_BIN"', self.AGENTS)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -139,3 +139,9 @@ pyenv-virtualenv
 pyenv-virtualenvwrapper
 rbenv
 jenv
+
+# Retired agent stacks (2026-12-02): Orca GUI and cursor-agent never come back.
+# retire-agent-stacks uninstalls them; the Cursor IDE cask ("cursor") stays.
+stablyai/orca/orca
+stablyai/orca
+cursor-cli

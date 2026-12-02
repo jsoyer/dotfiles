@@ -44,7 +44,7 @@ Behaviour:
 - agents without a config directory are skipped (`absent`);
 - `cursor-agent` is pre-approved (`agent mcp enable proxmox`), otherwise it reports
   `not loaded (needs approval)`;
-- restart running agent sessions or daemons (Paseo, T3 Code, Orca, OpenBot) to pick
+- restart running agent sessions or daemons (Paseo, T3 Code, OpenBot) to pick
   the server up.
 
 | Agent | Config written |
@@ -70,7 +70,7 @@ listed in `~/.gemini/trustedFolders.json`, `gemini mcp list` shows `Disabled`.
 
 Deployed on 2026-12-01: Claude Code on `REDACTED-HOST` (root), CT 207 `openbot` (user
 `openbot`), CT 210 `t3code` and CT 211 `paseo` (user `jeromesoyer`). CT 205
-`orcadev` still to do with the command above.
+`orcadev` no longer runs Orca (retired 2026-12-02).
 
 ## Server side (CT 213 `proxmox-mcp`)
 

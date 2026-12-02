@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
 # agent-host-setup — Install the shared agent CLI set on a headless agent host
-# (Orca, T3 Code, Paseo or Happy Agent server), as the agents' user. Idempotent.
+# (T3 Code or Paseo server), as the agents' user. Idempotent.
 #
 # One template for every host: ~/.local/share/agent-host/mise-agents.toml
 # (claude, codex, copilot, opencode v1 + opencode2, pi, omp, cline, gemini,
 # vibe, rtk + node/bun/uv, exact versions). Then the server-specific script
-# (orca-setup / t3-setup / paseo-setup / happy-setup) runs on top.
+# (t3-setup / paseo-setup) runs on top.
 #
 # Steps:
 #   1. prerequisites   libatomic1 (mise's node), jq (agents-update), curl, git
@@ -18,7 +18,7 @@
 #   4. ~/.bashrc       managed block: mise shims, ~/.local/bin, ~/.grok/bin on
 #                      PATH + pinned MISE_*_DIR (agent tools isolate XDG_*)
 #   5. mise install    every tool of the config
-#   6. vendor CLIs     grok, agy, cursor-agent: reported when missing;
+#   6. vendor CLIs     grok, agy: reported when missing;
 #                      --vendor runs their official installers
 #   7. rtk             `rtk init -g` for every installed agent it supports
 #                      (grok and devin have no rtk integration)
@@ -31,9 +31,9 @@
 #   agent-host-setup --check          state only (no changes)
 #
 #   --paseo    also add npm:@getpaseo/cli (the Paseo server host)
-#   --vendor   run the grok / agy / cursor-agent installers when missing
+#   --vendor   run the grok / agy installers when missing
 #
-# Next: orca-setup | t3-setup | paseo-setup | happy-setup, then (full path: sudo's secure_path
+# Next: t3-setup | paseo-setup, then (full path: sudo's secure_path
 # skips ~/.local/bin)
 #   sudo ~/.local/bin/agents-update --install-timer --at 05:00 --user "$USER"
 #
@@ -50,7 +50,6 @@ BLOCK_END="# <<< agent-host <<<"
 VENDOR=(
   "grok:curl -fsSL https://x.ai/cli/install.sh | bash"
   "agy:curl -fsSL https://antigravity.google/cli/install.sh | bash"
-  "cursor-agent:curl -fsS https://cursor.com/install | bash"
 )
 
 MODE="install"; DRY_RUN=0; WITH_PASEO=0; WITH_VENDOR=0; WITH_RTK=1
@@ -193,7 +192,6 @@ RTK_TARGETS=(
   "codex:--codex"
   "gemini:--gemini --auto-patch --no-trust-filters"
   "copilot:--copilot --auto-patch --no-trust-filters"
-  "cursor-agent:--agent cursor --auto-patch --no-trust-filters"
   "agy:--agent antigravity --auto-patch --no-trust-filters"
   "pi:--agent pi --auto-patch --no-trust-filters"
   "omp:--agent omp --auto-patch --no-trust-filters"
@@ -344,7 +342,7 @@ fi
 echo
 ok "Agent CLIs ready. Next:"
 cat <<EOF
-  - the server: orca-setup | t3-setup --host 127.0.0.1 | paseo-setup --user ${USER:-$(id -un)} | happy-setup --user ${USER:-$(id -un)}
+  - the server: t3-setup --host 127.0.0.1 | paseo-setup --user ${USER:-$(id -un)}
   - updates:    sudo ~/.local/bin/agents-update --install-timer --at 05:00 --user ${USER:-$(id -un)}
   - snapshots:  on the Proxmox host, pct-snapshot --install-timer <ctid>
   - logins:     run each agent once (or copy the credential dirs from the old host)

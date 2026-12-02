@@ -20,14 +20,14 @@
 #                             in a row restart the daemon (journal + agent-alert:
 #                             Telegram, see `agent-alert --help`)
 #   5. agent providers        agents Paseo has no built-in entry for are added
-#                             as ACP providers when installed (cursor-agent acp,
-#                             gemini --acp, grok agent stdio, devin acp); omp is enabled
+#                             as ACP providers when installed
+#                             (gemini --acp, grok agent stdio, devin acp); omp is enabled
 #                             (off by default), muse disabled when absent.
 #                             Only keys not set yet are written: edits survive.
 #   6. /usr/local/bin/paseo-setup  a copy of this script, because sudo's
 #                             secure_path does not search ~/.local/bin.
 #
-# Lessons from the Orca server (orca-setup) baked in:
+# Lessons from the (retired) Orca server baked in:
 #   - a system unit never reads shell rc files: PATH lists the mise shims,
 #     ~/.local/bin and ~/.grok/bin explicitly;
 #   - agent tools may isolate XDG_*: MISE_DATA/CONFIG/STATE/CACHE_DIR are pinned
@@ -100,7 +100,7 @@ command -v systemctl >/dev/null || die "systemd is required."
 
 if [[ "$MODE" == "uninstall" ]]; then
   systemctl disable --now paseo-health.timer paseo.service paseo-firewall.service 2>/dev/null || true
-  # agent-alert is shared with orca-setup: left installed.
+  # agent-alert is shared with t3 / other stacks: left installed.
   rm -f "${UNIT_DIR}"/paseo.service "${UNIT_DIR}"/paseo-firewall.service \
         "${UNIT_DIR}"/paseo-health.{service,timer} "$HEALTH_BIN" "$GUARD_FILE"
   rmdir "$GUARD_DIR" 2>/dev/null || true
@@ -157,7 +157,6 @@ ok "Config: listen 0.0.0.0:${PORT}, relay off, web UI on, hostnames ${hostnames}
 # Written with python (not `daemon config set`) to add only the missing keys.
 have_cli() { as_user bash -c 'command -v "$1"' _ "$1" >/dev/null 2>&1; }
 prov_add=()
-have_cli cursor-agent && prov_add+=('cursor={"extends":"acp","label":"Cursor","command":["cursor-agent","acp"]}')
 have_cli gemini       && prov_add+=('gemini={"extends":"acp","label":"Gemini","command":["gemini","--acp"]}')
 have_cli grok         && prov_add+=('grok={"extends":"acp","label":"Grok","command":["grok","agent","stdio"]}')
 have_cli devin        && prov_add+=('devin={"extends":"acp","label":"Devin","command":["devin","acp"]}')
@@ -254,7 +253,7 @@ EOF
 
 # --- 4. Health check ------------------------------------------------------------
 # Alerts go through agent-alert (root: /etc/agent-alert.conf; the legacy
-# /etc/orca-alert.conf is no longer read). Same install rule as orca-setup: a system
+# /etc/orca-alert.conf is no longer read). Same install rule as the former orca-setup: a system
 # location, because a unit cannot run a script under /home.
 #
 # TRUST: agent-alert runs as ROOT from the health unit, so it is taken only

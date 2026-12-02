@@ -54,7 +54,3 @@ if command -v aerospace &>/dev/null; then
     aerospace list-windows --all | fzf --bind 'enter:execute(bash -c "aerospace focus --window-id {1}")+abort'
   }
 fi
-
-# NOTE: orca-update is defined in aliases.sh — Darwin upgrades the stablyai
-# cask, Linux aliases it to update-orca. Do not define it here (zsh parse
-# error if an alias of the same name is already set).
