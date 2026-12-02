@@ -201,6 +201,14 @@ class ShippedInventory(unittest.TestCase):
         for alias in ("bbh-dij-guardian", "bbh-nce-guardian", "bbh-network"):
             self.assertFalse(hosts[alias]["critical"])
 
+    def test_bbh_network_is_a_plain_infra_host(self):
+        # It used to be the push-notification gateway (a phase of its own); now an ordinary
+        # infra host, updated in phase 2 with the others.
+        data = inv.load_inventory(str(FLEET_YML))
+        self.assertIn("infra", data["hosts"]["bbh-network"]["tags"])
+        self.assertNotIn(inv.REMOVED_NOTIFY_KEY, data)
+        self.assertIn("telegram", data)
+
     def test_kind_and_site_lines_are_bare_values(self):
         text = FLEET_YML.read_text()
         kinds = "|".join(inv.KINDS)
@@ -576,9 +584,13 @@ class TelegramBlock(unittest.TestCase):
         del no_thread["thread_ref"]
         self.assertEqual(self.check(no_thread), [])
 
-    def test_ntfy_and_telegram_may_coexist(self):
-        ntfy = {"url": "https://ntfy.example", "topic": "fleet", "token_ref": "op://Private/Fleet/t"}
-        self.assertEqual(problems({"a": host()}, ntfy=ntfy, telegram=dict(TG_BLOCK)), [])
+    def test_removed_push_backend_block_is_rejected_loudly(self):
+        # The key is built at runtime so the repo-wide end-of-backend grep stays empty.
+        removed = inv.REMOVED_NOTIFY_KEY
+        self.assertEqual(removed, "nt" + "fy")
+        block = {"url": "https://push.example", "topic": "fleet", "token_ref": "op://Private/Fleet/t"}
+        out = problems({"a": host()}, telegram=dict(TG_BLOCK), **{removed: block})
+        self.assertEqual(out, ["%s: removed, use telegram (see docs/FLEET.md)" % removed])
 
     def test_plain_values_are_rejected_without_echoing_them(self):
         secret = "123456789" + ":" + "A" * 35

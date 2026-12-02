@@ -58,8 +58,9 @@ _URL_USERINFO = re.compile(
 )
 _SECRET_KEY = re.compile(r"(?i)password|passwd|passphrase|secret|token|api[_-]?key")
 _PLAIN_LOGIN = re.compile(r"[a-z][a-z-]{0,15}")
-# no left boundary: NTFY_tk_xxx and xtk_xxx are masked too
-_NTFY_TOKEN = re.compile(r"tk_[A-Za-z0-9_-]{6,}")
+# Legacy tk_ access tokens (old notification server, still in fleet history).
+# No left boundary: FOO_tk_xxx and xtk_xxx are masked too.
+_LEGACY_TK_TOKEN = re.compile(r"tk_[A-Za-z0-9_-]{6,}")
 # Telegram bot token [0-9]{6,}:[A-Za-z0-9_-]{30,}; also catches "bot<token>" inside an API URL.
 # The lookbehind keeps a timestamp such as 2026-11-24T17:57:00 or 12:34:56 untouched.
 _TELEGRAM_TOKEN = re.compile(r"(?<![0-9])[0-9]{6,}:[A-Za-z0-9_-]{30,}")
@@ -99,7 +100,7 @@ def _mask_userinfo(match: "re.Match[str]") -> str:
 
 
 def mask_secrets(text: str, keyval: bool = True) -> str:
-    """Hide private keys (even truncated), URL passwords, ntfy and Telegram tokens, JWTs, key=value secrets.
+    """Hide private keys (even truncated), URL passwords, legacy tk_ and Telegram tokens, JWTs, key=value secrets.
 
     ``keyval=False`` skips the key=value pass (for text built as ``host: status`` lines whose
     free-text fields were already masked one by one).
@@ -108,7 +109,7 @@ def mask_secrets(text: str, keyval: bool = True) -> str:
     out = _URL_PASSWORD.sub(lambda m: m.group(1) + MASK + "@", out)
     out = _URL_USERINFO.sub(_mask_userinfo, out)
     out = _JWT.sub(MASK, out)
-    out = _NTFY_TOKEN.sub(MASK, out)
+    out = _LEGACY_TK_TOKEN.sub(MASK, out)
     out = _TELEGRAM_TOKEN.sub(MASK, out)
     out = _BEARER.sub(lambda m: m.group(1) + " " + MASK, out)
     if keyval:

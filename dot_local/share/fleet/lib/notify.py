@@ -1,31 +1,25 @@
 #!/usr/bin/env python3
-"""ntfy and Telegram notifications with durable per-channel queues.
+"""Telegram notifications with a durable queue.
 
-A ``Notifier`` fans a message out to its channels (``NtfyChannel``, ``TelegramChannel``);
-each channel owns its queue (``ntfy-queue/``, ``telegram-queue/``). The Telegram bot token
-lives only in the request URL, built at send time: never queued, logged or put in an error.
-
-ntfy details follow.
+A ``Notifier`` fans a message out to its channels (today the single ``TelegramChannel``;
+the list stays so another backend can be added without touching the callers). Each
+channel owns its queue (``telegram-queue/``). The Telegram bot token lives only in the
+request URL, built at send time: never queued, logged or put in an error.
 
 Six event types (spec section 12): run summary (prio 2, or 4 when something
 failed), stale host > 30 d (4), reboot not back (5), command refused by an agent
-(5), pull-mode autonomous update (2), 14-day reminder (3).
+(5), pull-mode autonomous update (2), 14-day reminder (3). Priority 5 is sent as
+``[URGENT]``, priority <= 2 silently.
 
-The ntfy token is resolved at run time (env FLEET_NTFY_TOKEN, else 1Password
-``op read <ref>``); it is only ever put in the Authorization header, never in the
-queue, a report or a log. Messages are masked, bodies are at most 20 lines and
-never carry a raw log_tail. A message that cannot be delivered is queued under
-``ntfy-queue/`` (0600) and resent, in order, on the next successful contact.
-Delivery failures are told apart: network errors, 5xx, 401/403/408/429 are
-transient (the queue waits); any other HTTP 4xx (400/413/422...) is permanent for
-THAT message, which is moved to ``*.bad`` so it never blocks the ones behind it.
-A token is only ever sent over https (or to a loopback host).
+Messages are masked, bodies are at most 20 lines and never carry a raw log_tail. A
+message that cannot be delivered is queued (0600) and resent, in order, on the next
+successful contact; a permanent failure for THAT message moves it to ``*.bad`` so it
+never blocks the ones behind it.
 
 Stdlib only, Python 3.9 compatible. The HTTP sender is injectable (tests never
 touch a network).
 """
 
-import base64
 import contextlib
 import http.client
 import json
@@ -54,8 +48,6 @@ CATEGORIES = ("fleet", "agents", "chezmoi", "media")
 MAX_BODY_LINES = 20
 REMINDER_DAYS = 14
 BAD = ("failed", "unreachable", "timeout")
-TRANSIENT_HTTP = (401, 403, 408, 429)
-LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 
 def message(title: str, priority: int, tags: List[str], body: str) -> Dict[str, Any]:
@@ -127,31 +119,11 @@ def reminder_message(master: str, days: int) -> Dict[str, Any]:
 # ------------------------------------------------------------------ transport
 
 
-def encode_header(value: str) -> str:
-    """HTTP headers are latin-1; anything else goes RFC 2047 (ntfy decodes it)."""
-    try:
-        value.encode("latin-1")
-        return value
-    except UnicodeEncodeError:
-        return "=?UTF-8?B?%s?=" % base64.b64encode(value.encode("utf-8")).decode("ascii")
-
-
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Never follow a redirect: the Authorization header must not leave the configured URL."""
+    """Never follow a redirect: the token-bearing URL must never be re-sent elsewhere."""
 
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
-def http_sender(url: str, topic: str, headers: Dict[str, str], body: str) -> None:
-    req = urllib.request.Request(
-        url.rstrip("/") + "/" + topic, data=body.encode("utf-8"),
-        headers={k: encode_header(v) for k, v in headers.items()}, method="POST")
-    with _OPENER.open(req, timeout=10) as resp:  # noqa: S310 (URL from fleet.yml, no redirects)
-        resp.read(1024)
 
 
 OP_OUTPUT_CAP = 4096
@@ -180,43 +152,6 @@ def default_op_runner(args: List[str], env: Optional[Dict[str, str]] = None) -> 
     if rc != 0 and not capped:
         raise OSError("op read failed")
     return data.decode("utf-8", "replace")
-
-
-def resolve_token(
-    token_ref: Optional[str], env: Dict[str, str],
-    runner: Optional[Callable[[List[str]], str]],
-) -> Optional[str]:
-    if env.get("FLEET_NTFY_TOKEN"):
-        return env["FLEET_NTFY_TOKEN"]
-    if not token_ref or runner is None:
-        return None
-    try:
-        value = runner(["op", "read", token_ref]).strip()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return value or None
-
-
-def check_url(url: str, token: Optional[str]) -> None:
-    """ValueError unless the ntfy URL is http(s), and https whenever a token would travel on it."""
-    parts = urllib.parse.urlsplit(url or "")
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("ntfy url must be an http(s) URL")
-    if token and parts.scheme != "https" and parts.hostname.lower() not in LOOPBACK:
-        raise ValueError("ntfy url must be https when a token is used")
-
-
-def classify_failure(exc: BaseException) -> str:
-    """'bad' (permanent for this message) or 'retry' (try again later)."""
-    if isinstance(exc, urllib.error.HTTPError):
-        if 300 <= exc.code < 400:     # redirects are refused: a misconfigured URL never heals
-            return "bad"
-        if 400 <= exc.code < 500 and exc.code not in TRANSIENT_HTTP:
-            return "bad"
-        return "retry"
-    if isinstance(exc, (ValueError, http.client.InvalidURL)):   # invalid header value or URL
-        return "bad"
-    return "retry"
 
 
 def valid_message(msg: Any) -> bool:
@@ -326,35 +261,6 @@ class _QueueChannel:
                 return True
             self._enqueue(msg, ".json" if verdict == "retry" else ".json.bad")
             return False
-
-
-class NtfyChannel(_QueueChannel):
-    def __init__(
-        self, url: str, topic: str, token: Optional[str], queue_dir: Path,
-        sender: Optional[Callable[[str, str, Dict[str, str], str], None]] = None,
-        clock: Callable[[], datetime] = fstate.utcnow,
-    ) -> None:
-        check_url(url, token)
-        super().__init__(queue_dir, clock)
-        self.url, self.topic, self.token = url, topic, token
-        self.sender = sender or http_sender
-
-    def _headers(self, msg: Dict[str, Any]) -> Dict[str, str]:
-        headers = {
-            "Title": str(msg["title"]), "Priority": str(int(msg.get("priority", 3))),
-            "Tags": ",".join(msg.get("tags") or []),
-        }
-        if self.token:
-            headers["Authorization"] = "Bearer " + self.token
-        return headers
-
-    def _deliver(self, msg: Dict[str, Any]) -> str:
-        """'ok', 'retry' (transient) or 'bad' (permanent for this message)."""
-        try:
-            self.sender(self.url, self.topic, self._headers(msg), msg["body"])
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            return classify_failure(exc)
-        return "ok"
 
 
 class TelegramError(Exception):
@@ -515,30 +421,13 @@ class TelegramChannel(_QueueChannel):
 
 
 class Notifier:
-    """Fan-out over channels. ``Notifier(channels)`` or, kept for compatibility until sprint 3,
-    the historical ntfy-only ``Notifier(url, topic, token, queue_dir, sender, clock)``."""
+    """Fan-out over channels: ``Notifier([TelegramChannel(...)])``."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        if len(args) == 1 and not kwargs and isinstance(args[0], (list, tuple)):
-            self.channels: List[Any] = list(args[0])
-            self._legacy = False
-        else:
-            self.channels = [NtfyChannel(*args, **kwargs)]
-            self._legacy = True
+    def __init__(self, channels: Sequence[Any]) -> None:
+        if not isinstance(channels, (list, tuple)):
+            raise TypeError("Notifier takes a list of channels")
+        self.channels: List[Any] = list(channels)
         self.errors: List[str] = []      # last ERRORS_MAX exception class names, never messages
-
-    # Legacy attribute access (``notifier.token``, ``notifier.sender = ...``) hits the first channel.
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("_") or name in ("channels", "errors") or not self.channels:
-            raise AttributeError(name)
-        return getattr(self.channels[0], name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name in ("sender", "clock") and self.__dict__.get("_legacy") and self.__dict__.get("channels"):
-            for channel in self.channels:
-                setattr(channel, name, value)
-            return
-        object.__setattr__(self, name, value)
 
     ERRORS_MAX = 50
 

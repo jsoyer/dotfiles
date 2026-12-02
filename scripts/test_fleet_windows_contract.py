@@ -231,17 +231,12 @@ class StaticAgent(unittest.TestCase):
         self.assertIn("guardian", function_body("Get-PullDeniedReason"))
         self.assertIn("pull-enabled", function_body("Get-PullDeniedReason"))
         self.assertIn("no-pull", function_body("Get-PullDeniedReason"))
+        # Telegram is the only channel; the priority-2 (silent) send is checked in
+        # test_pull_telegram_branch_contract. No push-server header or URL is left.
         notify = function_body("Send-PullNotification")
-        self.assertIn("Priority = '2'", notify)
-        self.assertIn("https://", notify)
-        # token: read from NTFY_TOKEN_FILE, only ever placed in the Authorization header
-        self.assertIn("Get-ConfValue -Key 'NTFY_TOKEN_FILE'", notify)
-        self.assertIn("$headers['Authorization'] = 'Bearer ' + $token", notify)
-        self.assertEqual(len(re.findall(r"\$token\b", notify)), 3)  # assigned, validated, header
-        for sink in ("-Uri ($url", "Write-AgentLog", "Start-Process", "-Body"):
-            for line in notify.splitlines():
-                if sink in line:
-                    self.assertNotIn("$token", line, line)
+        self.assertIn("Send-TelegramNotification", notify)
+        self.assertNotIn("Authorization", notify)
+        self.assertNotIn("_URL", notify)
         # the 7-day comparison reads the last-success stamp; a future stamp is stale
         self.assertIn("'last-success'", pull)
         self.assertIn("$age -ge 0", pull)
@@ -253,9 +248,13 @@ class StaticAgent(unittest.TestCase):
     def test_pull_telegram_branch_contract(self):
         pull = function_body("Send-PullNotification")
         tg = function_body("Send-TelegramNotification")
-        # independent of ntfy: called before the ntfy settings can return early
+        # the only channel: every reason an update goes unannounced is logged as an Error
         self.assertIn("Send-TelegramNotification", pull)
-        self.assertLess(pull.index("Send-TelegramNotification"), pull.index("NTFY_URL"))
+        self.assertIn("telegram not configured in pull.conf (TELEGRAM_*), update NOT notified", tg)
+        for line in (pull + tg).splitlines():
+            if "Write-AgentLog" in line and "pull notify:" in line:
+                self.assertIn("update NOT notified", line, line)
+                self.assertIn("-Level Error", line, line)
         for key in ("TELEGRAM_CHAT_ID", "TELEGRAM_THREAD_ID", "TELEGRAM_TOKEN_FILE"):
             self.assertIn("Get-ConfValue -Key '%s'" % key, tg)
         # anchored validation of the three values
@@ -280,7 +279,7 @@ class StaticAgent(unittest.TestCase):
         self.assertIn("ReparsePoint", tg)
         self.assertLess(tg.index("ReparsePoint"), tg.index("Get-Content"))
         self.assertIn("telegram token file is a reparse point, refused", tg)
-        # a Telegram failure can never break the pull nor skip ntfy
+        # a Telegram failure can never break the pull
         self.assertRegex(pull, r"try \{ Send-TelegramNotification \}\s*catch")
         # the token only reaches the URI: never a log line, a body or a process argument
         for line in tg.splitlines():

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fleet orchestrator: `up` by phases, `reboot --pending`, reports, holds, reminder.
 
-Master-side only. Every outside effect (Tailscale, SSH, rsync, ntfy, 1Password)
+Master-side only. Every outside effect (Tailscale, SSH, rsync, Telegram, 1Password)
 goes through an injectable seam so the whole thing is exercised with fakes:
 the ``transport`` object (peers/probe/call/local_call/list_vms/sync/run_on_master)
 and the ``Notifier`` sender. The default ``SshTransport`` only ever runs argument
@@ -325,10 +325,8 @@ class Orchestrator:
 
     # ------------------------------------------------------------ planning
     def plan(self, aliases: Sequence[str]) -> Plan:
-        gateway = (self.data.get("ntfy") or {}).get("gateway")
         p1: List[str] = []
         p2: List[str] = []
-        p3: List[str] = []
         crit: List[str] = []
         last = None
         wanted = set(aliases)
@@ -339,8 +337,6 @@ class Orchestrator:
                 crit.append(alias)
             elif alias == self.master:
                 last = alias
-            elif alias == gateway:
-                p3.append(alias)
             elif host["kind"] in PHASE2_KINDS or set(host.get("tags") or []) & set(PHASE2_TAGS):
                 p2.append(alias)
             elif host["kind"] in PHASE1_KINDS:
@@ -350,10 +346,10 @@ class Orchestrator:
         # critical order: OPNsense first, then the hypervisor (multibox)
         # (a critical current master goes last of all and is updated locally)
         crit.sort(key=lambda a: (1 if a == self.master else 0, 0 if self.hosts[a]["kind"] == "opnsense" else 1))
-        return Plan([p1, p2, p3], crit, last)
+        return Plan([p1, p2], crit, last)
 
     def describe_plan(self, plan: Plan) -> str:
-        names = ("phase 1 (parallel)", "phase 2 (serial)", "phase 3 (alone)")
+        names = ("phase 1 (parallel)", "phase 2 (serial)")
         lines = ["%s: %s" % (n, ", ".join(p)) for n, p in zip(names, plan.phases) if p]
         if plan.critical:
             lines.append("critical (needs --critical + confirmation): %s" % ", ".join(plan.critical))
@@ -644,7 +640,6 @@ class Orchestrator:
         self._log("run %s selector=%s targets=%d" % (rid, selector_text, len(aliases)))
         self._stage(plan.phases[0], True)
         self._stage(plan.phases[1], False)
-        self._stage(plan.phases[2], False)
         self._critical_stage(plan.critical)
         if plan.last:
             self._safe_process(plan.last, local=True)    # current master: last, local, no reboot
@@ -785,20 +780,11 @@ def _make_notifier(data: Dict[str, Any], st: "fstate.State", env: Dict[str, str]
                    err: Any) -> Optional["notify.Notifier"]:
     """Built only when a notification may actually be sent (never for --dry-run: no `op read`).
 
-    One channel per configured block (``ntfy:`` and/or ``telegram:``), each with its own queue so
-    an outage of one never blocks the other. A broken channel is reported (never with a value)
-    and skipped; no channel left means no notifier.
+    One channel per configured block (``telegram:``), with its own queue. A broken channel is
+    reported (never with a value) and skipped; no channel left means no notifier.
     """
     runner = lambda args: notify.default_op_runner(args, env)  # noqa: E731
     channels: List[Any] = []
-    cfg = data.get("ntfy")
-    if cfg:
-        token = notify.resolve_token(cfg.get("token_ref"), env, runner)
-        try:
-            channels.append(notify.NtfyChannel(cfg.get("url", ""), cfg.get("topic", "fleet"), token,
-                                               st.root / "ntfy-queue"))
-        except ValueError as exc:
-            err.write("fleet: notifications disabled: %s\n" % exc)
     tcfg = data.get("telegram")
     if tcfg:
         settings, reason = notify.resolve_telegram(tcfg, env, runner)

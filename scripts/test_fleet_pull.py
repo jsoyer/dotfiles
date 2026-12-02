@@ -9,8 +9,8 @@ Pull mode is exercised for real (bash) in the same sandbox as test_fleet_agent
 * it never reaches the restart code path (sudo/systemctl stubs record nothing even
   when a restart is required), never runs on guardians / critical kinds / hosts
   without the opt-in marker;
-* the ntfy notification has priority 2 and the token never appears in argv, a log
-  or a state file.
+* the Telegram notification is silent (priority 2) and the bot token never appears in
+  argv, a log or a state file; a host without Telegram settings logs an error.
 """
 
 import json
@@ -30,7 +30,9 @@ ROOT = ta.ROOT
 AGENT = ta.AGENT
 UNIT_DIR = ROOT / "dot_config/systemd/user"
 PLIST = ROOT / "Library/private_LaunchAgents/com.jsoyer.fleet-pull.plist.tmpl"
-TOKEN = "tk_abcdefghijklmnopqrstuvwxyz0123"
+# Token-shaped values are built at runtime so the repo-wide token grep stays clean.
+TG_TOKEN = "123456789:" + "Ab1_" * 9
+TG_CHAT = "-100" + "1234567890"
 
 
 def agent_text():
@@ -59,14 +61,19 @@ class PullCase(unittest.TestCase):
         self.conf.mkdir()
         self.sb.env["FLEET_AGENT_CONF_DIR"] = str(self.conf)
 
-    def enable(self, token=True):
+    def enable(self, token=TG_TOKEN, chat=TG_CHAT, thread="42", token_text=None):
         (self.conf / "pull-enabled").write_text("")
-        lines = ["NTFY_URL=https://ntfy.example.test", "NTFY_TOPIC=fleet"]
-        if token:
-            tokfile = self.sb.root / "ntfy-token"
-            tokfile.write_text(TOKEN + "\n")
-            lines.append(f"NTFY_TOKEN_FILE={tokfile}")
+        tokfile = self.sb.root / "tg-token"
+        tokfile.write_text((token_text if token_text is not None else token + "\n"))
+        tokfile.chmod(0o600)
+        lines = []
+        if chat is not None:
+            lines.append(f"TELEGRAM_CHAT_ID={chat}")
+        if thread is not None:
+            lines.append(f"TELEGRAM_THREAD_ID={thread}")
+        lines.append(f"TELEGRAM_TOKEN_FILE={tokfile}")
         (self.conf / "pull.conf").write_text("\n".join(lines) + "\n")
+        return tokfile
 
     def pull(self, extra_env=None, args=(), ssh=False, command=None):
         env = dict(self.sb.env, FLEET_AGENT_PULL="1")
@@ -93,15 +100,6 @@ class PullCase(unittest.TestCase):
                 return True
             time.sleep(0.05)
         return predicate()
-
-    def enable_url(self, url, token=True):
-        (self.conf / "pull-enabled").write_text("")
-        tokfile = self.sb.root / "ntfy-token"
-        tokfile.write_text(TOKEN + "\n")
-        lines = [f"NTFY_URL={url}", "NTFY_TOPIC=fleet"]
-        if token:
-            lines.append(f"NTFY_TOKEN_FILE={tokfile}")
-        (self.conf / "pull.conf").write_text("\n".join(lines) + "\n")
 
     def reset_state(self):
         self.poll(lambda: not (self.sb.state / "update.lock").exists(), 10)
@@ -200,17 +198,17 @@ class PullBehaviour(PullCase):
                 break
             time.sleep(0.1)
         cfg = self.sb.read("curl.stdin")
-        self.assertIn('header = "Priority: 2"', cfg)
+        self.assertIn('data-urlencode = "disable_notification=true"', cfg)   # priority 2: silent
         self.assertIn("pull-mode update", cfg)
-        self.assertIn("https://ntfy.example.test/fleet", cfg)
+        self.assertIn('url = "https://api.telegram.org/bot', cfg)
         # token: only in the stdin config, never in argv / logs / state / stdout
         self.assertEqual(self.sb.read("curl.args").strip(), "-K -")
-        self.assertNotIn(TOKEN, self.sb.read("curl.args"))
-        self.assertNotIn(TOKEN, proc.stdout + proc.stderr)
-        self.assertNotIn(TOKEN, self.sb.read("logger.log"))
+        self.assertNotIn(TG_TOKEN, self.sb.read("curl.args"))
+        self.assertNotIn(TG_TOKEN, proc.stdout + proc.stderr)
+        self.assertNotIn(TG_TOKEN, self.sb.read("logger.log"))
         for f in self.sb.state.rglob("*"):
             if f.is_file():
-                self.assertNotIn(TOKEN, f.read_text(errors="replace"), str(f))
+                self.assertNotIn(TG_TOKEN, f.read_text(errors="replace"), str(f))
         self.assertTrue((self.sb.state / "last-success").exists(), "success stamp for the next pull")
 
     def test_pull_never_restarts_even_when_required(self):
@@ -276,30 +274,6 @@ class PullBehaviour(PullCase):
         self.sb.state.mkdir(parents=True, exist_ok=True)
         (self.sb.state / "last-success").write_text("0" + str(now - 3600) + "\n")
         self.assertEqual(self.sb.json_of(self.pull())["reason"], "recent_update")
-
-    def test_token_only_to_https_or_exact_loopback(self):
-        cases = [
-            ("https://ntfy.example.test", True),
-            ("http://127.0.0.1", True),
-            ("http://127.0.0.1:8080", True),
-            ("http://localhost/", True),
-            ("http://localhost:2586", True),
-            ("http://127.0.0.1.evil.com", False),
-            ("http://localhost.evil.com", False),
-            ("http://127.0.0.10", False),
-            ("http://ntfy.example.test", False),
-        ]
-        for url, allowed in cases:
-            with self.subTest(url=url):
-                self.enable_url(url)
-                self.assertEqual(self.sb.json_of(self.pull())["status"], "started")
-                self.wait_job()
-                self.assertTrue(self.poll(lambda: (self.sb.stub_dir / "curl.stdin").exists()), "no notification")
-                cfg = self.sb.read("curl.stdin")
-                self.assertIn(f"url = \"{url.rstrip(chr(47))}/fleet\"", cfg)
-                self.assertEqual("Authorization: Bearer" in cfg, allowed, cfg)
-                self.assertNotIn(TOKEN, self.sb.read("curl.args"))
-                self.reset_state()
 
     def test_failed_pull_backs_off_24h_and_notifies_once(self):
         self.enable()
@@ -490,30 +464,12 @@ class SystemdUnits(unittest.TestCase):
         self.assertIn("Unit=fleet-pull.service", timer)
 
 
-# Token-shaped values are built at runtime so the repo-wide token grep stays clean.
-TG_TOKEN = "123456789:" + "Ab1_" * 9
-TG_CHAT = "-100" + "1234567890"
-
-
 @unittest.skipUnless(ta.LINUX, "agent behaviour tests stub Linux tooling")
 class TelegramPull(PullCase):
-    """The Telegram branch of pull_notify: independent of ntfy, token never in argv or a log."""
+    """pull_notify (Telegram, the only channel): token never in argv or a log, never silent."""
 
-    def enable_tg(self, ntfy=False, token=TG_TOKEN, chat=TG_CHAT, thread="42", token_text=None):
-        (self.conf / "pull-enabled").write_text("")
-        tokfile = self.sb.root / "tg-token"
-        tokfile.write_text((token_text if token_text is not None else token + "\n"))
-        tokfile.chmod(0o600)
-        lines = []
-        if ntfy:
-            lines += ["NTFY_URL=https://ntfy.example.test", "NTFY_TOPIC=fleet"]
-        if chat is not None:
-            lines.append(f"TELEGRAM_CHAT_ID={chat}")
-        if thread is not None:
-            lines.append(f"TELEGRAM_THREAD_ID={thread}")
-        lines.append(f"TELEGRAM_TOKEN_FILE={tokfile}")
-        (self.conf / "pull.conf").write_text("\n".join(lines) + "\n")
-        return tokfile
+    def enable_tg(self, **kw):
+        return self.enable(**kw)
 
     def run_pull_job(self):
         proc = self.pull()
@@ -543,33 +499,38 @@ class TelegramPull(PullCase):
         self.assertIn('data-urlencode = "disable_notification=true"', cfg)
         self.assertIn('data-urlencode = "disable_web_page_preview=true"', cfg)
         self.assertRegex(cfg, r"text=\[[^\]]+\] fleet pull update\\n[^\n]*pull-mode update")
-        self.assertNotIn("ntfy", cfg)
+        self.assertNotIn("Authorization", cfg)                 # no leftover push-server header
         self.assertEqual(self.sb.read("curl.args").strip(), "-K -")
         self.assert_token_never_leaks(proc)
 
-    def test_telegram_and_ntfy_are_sent_independently(self):
-        self.enable_tg(ntfy=True)
+    def test_one_notification_per_pull(self):
+        self.enable_tg()
         self.run_pull_job()
-        self.assertTrue(self.poll(lambda: self.sb.read("curl.args").count("-K -") == 2))
-        cfg = self.sb.read("curl.stdin")
-        self.assertIn("https://ntfy.example.test/fleet", cfg)
-        self.assertIn("api.telegram.org", cfg)
+        self.assertTrue(self.sent())
+        self.assertEqual(self.sb.read("curl.args").count("-K -"), 1)
 
-    def test_ntfy_only_sends_no_telegram(self):
-        self.enable()
+    def test_legacy_push_only_conf_logs_an_error_and_sends_nothing(self):
+        # A host whose pull.conf still only has the removed push backend's keys (names built
+        # at runtime so the repo-wide end-of-backend grep stays empty).
+        legacy = ("NT" + "FY")
+        (self.conf / "pull-enabled").write_text("")
+        (self.conf / "pull.conf").write_text(
+            f"{legacy}_URL=https://push.example.test\n{legacy}_TOPIC=fleet\n")
         self.run_pull_job()
-        self.assertTrue(self.poll(lambda: (self.sb.stub_dir / "curl.stdin").exists()))
-        self.assertNotIn("api.telegram.org", self.sb.read("curl.stdin"))
+        self.assertTrue(self.poll(lambda: "update NOT notified" in self.sb.read("logger.log")))
+        log = self.sb.read("logger.log")
+        self.assertRegex(log, r"auth\.err[^\n]*telegram not configured in pull\.conf")
+        self.assertEqual(self.sb.read("curl.args"), "")
 
     def test_telegram_symlinked_token_file_is_refused(self):
         real = self.sb.root / "real-token"
         real.write_text(TG_TOKEN + "\n")
-        tokfile = self.enable_tg(ntfy=True)
+        tokfile = self.enable_tg()
         tokfile.unlink()
         tokfile.symlink_to(real)
         proc = self.run_pull_job()
         self.assertTrue(self.poll(lambda: "token file is a symlink, refused" in self.sb.read("logger.log")))
-        self.assertTrue(self.poll(lambda: "https://ntfy.example.test/fleet" in self.sb.read("curl.stdin")))
+        self.assertRegex(self.sb.read("logger.log"), r"auth\.err[^\n]*symlink, refused, update NOT notified")
         self.assertNotIn("api.telegram.org", self.sb.read("curl.stdin"))
         self.assert_token_never_leaks(proc)
 
@@ -586,21 +547,22 @@ class TelegramPull(PullCase):
             self.assertFalse(ord(ch) < 32 or ord(ch) == 127, repr(text[0]))
         self.assertIn("\\n", text[0])   # the intended curl-config line-break escape survives
 
-    def test_telegram_failure_is_logged_without_a_body_and_ntfy_still_sent(self):
+    def test_telegram_failure_is_logged_as_an_error_without_a_body(self):
         ta.Sandbox._script(
             self.sb.bin / "curl",
             '#!/usr/bin/env bash\necho "$*" >> "$STUB_DIR/curl.args"\ncat >> "$STUB_DIR/curl.stdin"\n'
             'echo "reply body $$" >&2\nif grep -q api.telegram.org "$STUB_DIR/curl.stdin"; then exit 22; fi\n',
         )
-        self.enable_tg(ntfy=True)
+        self.enable_tg()
         proc = self.run_pull_job()
         self.assertTrue(self.poll(lambda: "telegram delivery failed" in self.sb.read("logger.log")))
-        self.assertIn("https://ntfy.example.test/fleet", self.sb.read("curl.stdin"))
+        self.assertRegex(self.sb.read("logger.log"), r"auth\.err[^\n]*delivery failed, update NOT notified")
         self.assertNotIn("reply body", self.sb.read("logger.log"))
         self.assert_token_never_leaks(proc)
 
     def assert_no_telegram(self, proc):
         self.assertTrue(self.poll(lambda: "no valid telegram settings" in self.sb.read("logger.log")))
+        self.assertRegex(self.sb.read("logger.log"), r"auth\.err[^\n]*no valid telegram settings")
         self.assertNotIn("api.telegram.org", self.sb.read("curl.stdin"))
         self.assertEqual(self.sb.read("curl.args"), "")
 

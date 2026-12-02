@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Agent-output schema, secret masking, state files, reports, ntfy queue, reminder.
+"""Agent-output schema, secret masking, state files, reports, Telegram queue, reminder.
 
 Nothing here talks to a network, a real home directory or 1Password: state lives
-in a tmp dir and the ntfy sender is a fake.
+in a tmp dir and the Telegram sender is a fake (or a local http.server on 127.0.0.1).
 """
 
 import json
@@ -32,6 +32,35 @@ FAKE_JWT = "eyJ" + "hbGciOiJIUzI1NiJ9" + "xx.payloadpayloadpayload.sigsigsig"
 PEM_BEGIN = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"  # split: keeps scanners quiet
 PEM_END = "-----END OPENSSH " + "PRIVATE KEY-----"
 PEM_TRUNC = PEM_BEGIN + "\nb3BlbnNzaC1rZXktdjEAAAAA\nAAAAB3NzaC1lZDI1NTE5"
+# Built at runtime so no token-shaped literal lives in the repo (INVARIANTS: op:// refs only).
+TG_TOKEN = "123456789" + ":" + "AAH" + "x" * 32
+TG_CHAT = "-1001234567890"
+OK = {"ok": True}
+
+
+def tg_http_error(code, description="", retry_after=None):
+    """A urllib HTTPError carrying a Telegram JSON body (as the real API sends it)."""
+    import io
+    import urllib.error
+    body = {"ok": False, "error_code": code, "description": description}
+    if retry_after is not None:
+        body["parameters"] = {"retry_after": retry_after}
+    return urllib.error.HTTPError(
+        "https://api.telegram.org/bot%s/sendMessage" % TG_TOKEN, code, "x", {},
+        io.BytesIO(json.dumps(body).encode()))
+
+
+def tg_notifier(qdir, sender):
+    """A one-channel Telegram notifier; ``sender(url, form)`` fakes the HTTPS call."""
+    return notify.Notifier([notify.TelegramChannel(TG_TOKEN, TG_CHAT, None, qdir, sender=sender)])
+
+
+def tg_title(form):
+    return form["text"].split("\n", 1)[0].replace("[URGENT] ", "", 1)
+
+
+def tg_body(form):
+    return form["text"].split("\n", 1)[1]
 
 
 def agent(**over):
@@ -326,21 +355,23 @@ class NotifyTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.qdir = Path(self._tmp.name) / "ntfy-queue"
+        self.qdir = Path(self._tmp.name) / "telegram-queue"
         self.sent = []
         self.up = True
 
-        def sender(url, topic, headers, body):
+        def sender(url, form):
             if not self.up:
-                raise OSError("ntfy down")
-            self.sent.append((url, topic, dict(headers), body))
+                raise OSError("telegram down")
+            self.sent.append((url, dict(form)))
+            return OK
 
-        self.n = notify.Notifier("https://ntfy.invalid", "fleet", FAKE_TOKEN, self.qdir, sender=sender)
+        self.n = tg_notifier(self.qdir, sender)
 
     def test_send_ok(self):
         self.n.send(notify.message("fleet diabolo : ok", 2, ["ok"], "body"))
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.sent[0][2]["Priority"], "2")
+        self.assertEqual(self.sent[0][1]["disable_notification"], "true")   # priority 2: silent
+        self.assertEqual(self.sent[0][1]["text"], "fleet diabolo : ok\nbody")
         self.assertEqual(self.n.pending(), [])
 
     def test_queue_when_down_then_flushed_in_order_after_recovery(self):
@@ -353,7 +384,7 @@ class NotifyTest(unittest.TestCase):
             self.assertNotRegex(p.read_text(), SECRET_GREP)  # token never persisted
         self.up = True
         self.n.send(notify.message("t3", 2, ["ok"], "b3"))
-        self.assertEqual([s[2]["Title"] for s in self.sent], ["t0", "t1", "t2", "t3"])
+        self.assertEqual([tg_title(s[1]) for s in self.sent], ["t0", "t1", "t2", "t3"])
         self.assertEqual(self.n.pending(), [])
 
     def test_still_down_keeps_queue(self):
@@ -362,9 +393,10 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(self.n.flush(), 0)
         self.assertEqual(len(self.n.pending()), 1)
 
-    def test_token_is_sent_as_header_only(self):
+    def test_token_is_only_in_the_request_url(self):
         self.n.send(notify.message("a", 2, ["ok"], "b"))
-        self.assertEqual(self.sent[0][2]["Authorization"], "Bearer " + FAKE_TOKEN)
+        self.assertEqual(self.sent[0][0], "https://api.telegram.org/bot%s/sendMessage" % TG_TOKEN)
+        self.assertNotIn(TG_TOKEN.split(":")[1], json.dumps(self.sent[0][1]))
 
     def test_six_event_types_priorities_and_tags(self):
         ok = [schema.parse_agent_output(line(agent()), "alpha", "update")[0]]
@@ -405,21 +437,10 @@ class NotifyTest(unittest.TestCase):
         es = [schema.failed_entry("h%d" % i, "update", "x", "2026-10-30T21:00:00Z") for i in range(50)]
         self.assertLessEqual(len(notify.summary_message("d", es)["body"].splitlines()), 20)
 
-    def test_token_resolution_env_first_then_op_runner(self):
-        self.assertEqual(notify.resolve_token("op://x", {"FLEET_NTFY_TOKEN": "envtok"}, None), "envtok")
-        calls = []
-
-        def runner(args):
-            calls.append(args)
-            return "optok\n"
-
-        self.assertEqual(notify.resolve_token("op://V/I/f", {}, runner), "optok")
-        self.assertEqual(calls, [["op", "read", "op://V/I/f"]])
-        self.assertIsNone(notify.resolve_token("", {}, runner))
-
-    def test_non_latin1_title_is_header_safe(self):
-        enc = notify.encode_header("fleet diabolo : 24 ✅ · 1 ❌")
-        enc.encode("latin-1")  # must not raise
+    def test_non_latin1_title_is_sent_verbatim(self):
+        title = "fleet diabolo : 24 ✅ · 1 ❌"
+        self.assertTrue(self.n.send(notify.message(title, 3, ["ok"], "b")))
+        self.assertEqual(tg_title(self.sent[0][1]), title)
 
 
 class ReminderTest(unittest.TestCase):
@@ -429,8 +450,7 @@ class ReminderTest(unittest.TestCase):
         self.root = Path(self._tmp.name) / "fleet"
         self.st = fstate.State(self.root, "diabolo")
         self.sent = []
-        self.n = notify.Notifier("https://ntfy.invalid", "fleet", None, self.root / "q",
-                                 sender=lambda *a: self.sent.append(a))
+        self.n = tg_notifier(self.root / "q", lambda url, form: (self.sent.append(form), OK)[1])
 
     def _hist(self, days_ago):
         t = NOW - timedelta(days=days_ago)
@@ -441,7 +461,10 @@ class ReminderTest(unittest.TestCase):
     def test_reminder_after_14_days(self):
         self._hist(20)
         self.assertTrue(notify.reminder_check(self.st, self.n, NOW))
-        self.assertEqual(self.sent[0][2]["Priority"], "3")
+        # priority 3: notifies (not silent), not urgent
+        self.assertNotIn("disable_notification", self.sent[0])
+        self.assertIn("no fleet up for", tg_title(self.sent[0]))
+        self.assertFalse(self.sent[0]["text"].startswith("[URGENT]"))
 
     def test_no_reminder_when_recent(self):
         self._hist(5)
@@ -554,13 +577,13 @@ class ReviewSchemaTest(unittest.TestCase):
         self._assert_masked(PEM_TRUNC, ["b3BlbnNzaC1", "AAAAB3NzaC1lZDI1"])
 
     def test_tokens_and_jwt_still_masked(self):
-        for text in ("tk_" + "a1B2c3D4e5F6g7H8i9J0k1L2", "NTFY_tk_" + "a1B2c3D4e5F6g7H8i9J0k1L2",
+        for text in ("tk_" + "a1B2c3D4e5F6g7H8i9J0k1L2", ("NT" + "FY_tk_") + "a1B2c3D4e5F6g7H8i9J0k1L2",
                      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk"):
             self.assertNotRegex(schema.mask_secrets(text), SECRET_GREP, msg=text)
             self.assertIn(schema.MASK, schema.mask_secrets(text))
 
-    def test_ntfy_token_masked_when_embedded(self):
-        for text in ("NTFY_" + FAKE_TOKEN, "x" + FAKE_TOKEN, "a_b" + FAKE_TOKEN + "z", FAKE_TOKEN):
+    def test_legacy_tk_token_masked_when_embedded(self):
+        for text in (("NT" + "FY_") + FAKE_TOKEN, "x" + FAKE_TOKEN, "a_b" + FAKE_TOKEN + "z", FAKE_TOKEN):
             out = schema.mask_secrets(text)
             self.assertNotRegex(out, SECRET_GREP, msg=text)
             self.assertNotIn("a1B2c3D4", out)
@@ -723,7 +746,7 @@ class ReviewReportTest(unittest.TestCase):
         def down(*a):
             raise OSError("down")
 
-        n = notify.Notifier("https://ntfy.invalid", "fleet", None, st.root / "ntfy-queue", sender=down)
+        n = tg_notifier(st.root / "telegram-queue", down)
         n.send(notify.message("t", 2, [], "b"))
         seen = 0
         for p in [st.root] + list(st.root.rglob("*")):
@@ -741,16 +764,16 @@ class ReviewNotifyTest(unittest.TestCase):
         self.sent = []
         self.fail = None
 
-        def sender(url, topic, headers, body):
+        def sender(url, form):
             if self.fail is not None:
                 raise self.fail
-            self.sent.append(body)
+            self.sent.append(tg_body(form))
+            return OK
 
-        self.n = notify.Notifier("https://ntfy.invalid", "fleet", FAKE_TOKEN, self.qdir, sender=sender)
+        self.n = tg_notifier(self.qdir, sender)
 
     def _http(self, code):
-        import urllib.error
-        return urllib.error.HTTPError("https://ntfy.invalid/fleet", code, "x", {}, None)
+        return tg_http_error(code, "Bad Request: x" if code == 400 else "")
 
     def test_permanent_http_4xx_is_quarantined_and_does_not_block_the_queue(self):
         for code in (400, 413, 422):
@@ -769,12 +792,13 @@ class ReviewNotifyTest(unittest.TestCase):
         calls = []
         outer = self
 
-        def sender(url, topic, headers, body):
-            calls.append(body)
-            if body == "b1":
+        def sender(url, form):
+            calls.append(tg_body(form))
+            if tg_body(form) == "b1":
                 raise outer._http(413)
+            return OK
 
-        self.n.sender = sender
+        self.n.channels[0].sender = sender
         self.assertEqual(self.n.flush(), 1)
         self.assertEqual(calls, ["b1", "b2"])
         self.assertEqual(self.n.pending(), [])
@@ -782,8 +806,10 @@ class ReviewNotifyTest(unittest.TestCase):
 
     def test_transient_http_statuses_and_http_exceptions_keep_the_queue(self):
         import http.client
-        for exc in (self._http(500), self._http(503), self._http(401), self._http(403), self._http(429),
-                    OSError("down"), http.client.BadStatusLine("x"), http.client.IncompleteRead(b"")):
+        # 429 also keeps the queue but pauses sending: covered by TelegramChannelTest.
+        for exc in (self._http(500), self._http(503), self._http(401), self._http(403), self._http(404),
+                    self._http(408), OSError("down"), http.client.BadStatusLine("x"),
+                    http.client.IncompleteRead(b"")):
             self.fail = exc
             self.assertFalse(self.n.send(notify.message("t", 2, [], "b")), msg=repr(exc))
             self.fail = None
@@ -801,15 +827,13 @@ class ReviewNotifyTest(unittest.TestCase):
         self.assertEqual(len(list(self.qdir.glob("*.bad"))), 4)
         self.assertEqual(self.n.pending(), [])
 
-    def test_http_url_with_token_is_refused_except_for_loopback(self):
-        with self.assertRaises(ValueError):
-            notify.Notifier("http://ntfy.example.org", "fleet", FAKE_TOKEN, self.qdir)
-        with self.assertRaises(ValueError):
-            notify.Notifier("ftp://ntfy.example.org", "fleet", FAKE_TOKEN, self.qdir)
-        notify.Notifier("http://localhost:8080", "fleet", FAKE_TOKEN, self.qdir)
-        notify.Notifier("http://127.0.0.1:8080", "fleet", FAKE_TOKEN, self.qdir)
-        notify.Notifier("http://ntfy.example.org", "fleet", None, self.qdir)
-        notify.Notifier("https://ntfy.example.org", "fleet", FAKE_TOKEN, self.qdir)
+    def test_the_removed_url_constructor_is_refused(self):
+        # Notifier(url, topic, token, queue) built the removed push channel: it must fail loud.
+        with self.assertRaises(TypeError):
+            notify.Notifier("https://push.invalid")
+        with self.assertRaises(TypeError):
+            notify.Notifier("https://push.invalid", "fleet", FAKE_TOKEN, self.qdir)
+        self.assertFalse(self.qdir.exists())
 
 
 class Review3Test(unittest.TestCase):
@@ -837,7 +861,7 @@ class Review3Test(unittest.TestCase):
 
         class Target(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                seen.append(self.headers.get("Authorization"))
+                seen.append(self.path)
                 self.send_response(200)
                 self.end_headers()
 
@@ -849,7 +873,7 @@ class Review3Test(unittest.TestCase):
         class Redirector(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.send_response(302)
-                self.send_header("Location", "http://127.0.0.1:%d/fleet" % tport)
+                self.send_header("Location", "http://127.0.0.1:%d%s" % (tport, self.path))
                 self.end_headers()
 
             def log_message(self, *a):
@@ -857,19 +881,28 @@ class Review3Test(unittest.TestCase):
 
         return self._serve(Redirector), seen
 
-    def test_redirect_is_refused_and_authorization_never_follows_it(self):
+    def test_redirect_is_refused_and_the_token_url_never_follows_it(self):
         rport, seen = self._servers()
-        n = notify.Notifier("http://127.0.0.1:%d" % rport, "fleet", FAKE_TOKEN, self.qdir)
+
+        def real_sender_to_local_redirector(url, form):
+            # The real sender (no-redirect opener), pointed at a local server that answers 302.
+            local = "http://127.0.0.1:%d/bot%s/sendMessage" % (rport, TG_TOKEN)
+            return notify.telegram_sender(local, form)
+
+        n = tg_notifier(self.qdir, real_sender_to_local_redirector)
         self.assertFalse(n.send(notify.message("t", 2, [], "b")))
-        self.assertEqual(seen, [])
+        self.assertEqual(seen, [])                                  # the redirect target never saw it
         self.assertEqual(n.pending(), [])
         self.assertEqual(len(list(self.qdir.glob("*.bad"))), 1)
 
-    def test_classify_3xx_is_permanent(self):
-        import urllib.error
+    def test_3xx_is_permanent(self):
         for code in (301, 302, 303, 307, 308):
-            exc = urllib.error.HTTPError("http://x/", code, "r", {}, None)
-            self.assertEqual(notify.classify_failure(exc), "bad")
+            def sender(url, form, _c=code):
+                raise tg_http_error(_c)
+            n = tg_notifier(self.qdir, sender)
+            self.assertFalse(n.send(notify.message("t", 2, [], "b")), msg=code)
+            self.assertEqual(n.pending(), [], msg=code)
+        self.assertEqual(len(list(self.qdir.glob("*.bad"))), 5)
 
     def test_mask_data_masks_values_of_secret_keys(self):
         item = {"password": "hunter2", "token": "x", "detail": "ok", "db_password": "p",
@@ -921,32 +954,30 @@ class Review3Test(unittest.TestCase):
         self.assertNotIn("p/w@x", schema.mask_secrets("postgres://u:p/w@x@db/x"))
         self.assertNotIn("AAAA", schema.mask_secrets(PEM_TRUNC))
 
-    def test_invalid_header_and_invalid_url_are_permanent(self):
-        import http.client
-        for exc in (ValueError("Invalid header value"), http.client.InvalidURL("bad")):
-            def sender(*a, _e=exc):
-                raise _e
-            n = notify.Notifier("https://ntfy.invalid", "fleet", FAKE_TOKEN, self.qdir, sender=sender)
-            self.assertFalse(n.send(notify.message("t", 2, [], "b")))
-            self.assertEqual(n.pending(), [], msg=repr(exc))
-        self.assertEqual(len(list(self.qdir.glob("*.bad"))), 2)
-
-    def test_newline_in_title_with_real_sender_is_quarantined(self):
+    def test_newline_in_title_travels_in_the_form_body_with_the_real_sender(self):
+        # No header is built from the title any more: the text is a urlencoded form field.
         import http.server
+        import urllib.parse
+        got = []
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                got.append(urllib.parse.parse_qs(raw.decode()))
                 self.send_response(200)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
+                self.wfile.write(b'{"ok": true}')
 
             def log_message(self, *a):
                 pass
 
         port = self._serve(H)
-        n = notify.Notifier("http://127.0.0.1:%d" % port, "fleet", None, self.qdir)
-        self.assertFalse(n.send({"title": "a\nb", "priority": 3, "tags": [], "body": "x"}))
+        local = "http://127.0.0.1:%d/bot%s/sendMessage" % (port, TG_TOKEN)
+        n = tg_notifier(self.qdir, lambda url, form: notify.telegram_sender(local, form))
+        self.assertTrue(n.send({"title": "a\nb", "priority": 3, "tags": [], "body": "x"}))
+        self.assertEqual(got[0]["text"], ["a\nb\nx"])
         self.assertEqual(n.pending(), [])
-        self.assertEqual(len(list(self.qdir.glob("*.bad"))), 1)
 
     def test_valid_message_rejects_infinite_priority(self):
         self.assertFalse(notify.valid_message({"title": "t", "body": "b", "priority": float("inf")}))
@@ -956,7 +987,7 @@ class Review3Test(unittest.TestCase):
     def test_infinity_priority_in_queue_file_is_quarantined(self):
         self.qdir.mkdir(parents=True)
         (self.qdir / "0001.json").write_text('{"title": "t", "body": "b", "priority": Infinity}')
-        n = notify.Notifier("https://ntfy.invalid", "fleet", FAKE_TOKEN, self.qdir, sender=lambda *a: None)
+        n = tg_notifier(self.qdir, lambda url, form: OK)
         self.assertEqual(n.flush(), 0)
         self.assertEqual(len(list(self.qdir.glob("*.bad"))), 1)
 
@@ -970,7 +1001,7 @@ class Review3Test(unittest.TestCase):
 
         def down(*a):
             raise OSError("down")
-        n = notify.Notifier("https://ntfy.invalid", "fleet", None, self.qdir, sender=down)
+        n = tg_notifier(self.qdir, down)
         n.send(msg)
         queued = json.loads(n.pending()[0].read_text())
         self.assertIn("secret-nas: failed", queued["body"])
@@ -1018,15 +1049,16 @@ class Review3Test(unittest.TestCase):
             sent = []
             lock = threading.Lock()
 
-            def sender(url, topic, headers, body):
+            def sender(url, form):
                 time.sleep(0.002)
                 with lock:
-                    sent.append(body)
+                    sent.append(tg_body(form))
+                return OK
 
             def down(*a):
                 raise OSError("down")
 
-            seed = notify.Notifier("https://ntfy.invalid", "fleet", None, qdir, sender=down)
+            seed = tg_notifier(qdir, down)
             for i in range(5):
                 seed.send(notify.message("t%d" % i, 2, [], "m%d" % i))
             self.assertEqual(len(seed.pending()), 5)
@@ -1039,7 +1071,7 @@ class Review3Test(unittest.TestCase):
                     errors.append(exc)
 
             threads = [threading.Thread(target=run, args=(
-                notify.Notifier("https://ntfy.invalid", "fleet", None, qdir, sender=sender),))
+                tg_notifier(qdir, sender),))
                 for _ in range(2)]
             for t in threads:
                 t.start()
@@ -1051,21 +1083,6 @@ class Review3Test(unittest.TestCase):
 
 # ------------------------------------------------------------------ Telegram transport
 
-# Built at runtime so no token-shaped literal lives in the repo (INVARIANTS: op:// refs only).
-TG_TOKEN = "123456789" + ":" + "AAH" + "x" * 32
-TG_CHAT = "-1001234567890"
-
-
-def tg_http_error(code, description="", retry_after=None):
-    """A urllib HTTPError carrying a Telegram JSON body (as the real API sends it)."""
-    import io
-    import urllib.error
-    body = {"ok": False, "error_code": code, "description": description}
-    if retry_after is not None:
-        body["parameters"] = {"retry_after": retry_after}
-    return urllib.error.HTTPError(
-        "https://api.telegram.org/bot%s/sendMessage" % TG_TOKEN, code, "x", {},
-        io.BytesIO(json.dumps(body).encode()))
 
 
 class TelegramChannelTest(unittest.TestCase):
@@ -1254,38 +1271,41 @@ class NotifierMultiChannelTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.ntfy_calls, self.tg_calls = [], []
-        self.ntfy_up = True
+        # The Notifier stays backend-agnostic: two independent channels (here two Telegram
+        # channels with their own queues, e.g. two chats) are fanned out to separately.
+        self.other_calls, self.tg_calls = [], []
+        self.other_up = True
 
-        def ntfy_sender(url, topic, headers, body):
-            if not self.ntfy_up:
-                raise OSError("ntfy down")
-            self.ntfy_calls.append(body)
+        def other_sender(url, form):
+            if not self.other_up:
+                raise OSError("down")
+            self.other_calls.append(form["text"])
+            return OK
 
         def tg_sender(url, form):
             self.tg_calls.append(form["text"])
-            return {"ok": True}
+            return OK
 
-        self.ntfy = notify.NtfyChannel("https://ntfy.invalid", "fleet", FAKE_TOKEN,
-                                       self.root / "ntfy-queue", sender=ntfy_sender)
+        self.other = notify.TelegramChannel(TG_TOKEN, TG_CHAT, None, self.root / "other-queue",
+                                            sender=other_sender)
         self.tg = notify.TelegramChannel(TG_TOKEN, TG_CHAT, None, self.root / "telegram-queue",
                                          sender=tg_sender)
 
     def test_broadcasts_to_every_channel(self):
-        n = notify.Notifier([self.ntfy, self.tg])
+        n = notify.Notifier([self.other, self.tg])
         self.assertTrue(n.send(notify.message("t", 3, [], "b")))
-        self.assertEqual(self.ntfy_calls, ["b"])
+        self.assertEqual(self.other_calls, ["t\nb"])
         self.assertEqual(self.tg_calls, ["t\nb"])
 
     def test_a_failing_channel_does_not_block_the_other_and_result_is_false(self):
-        self.ntfy_up = False
-        n = notify.Notifier([self.ntfy, self.tg])
+        self.other_up = False
+        n = notify.Notifier([self.other, self.tg])
         self.assertFalse(n.send(notify.message("t", 3, [], "b")))
         self.assertEqual(self.tg_calls, ["t\nb"])
-        self.assertEqual(len(self.ntfy.pending()), 1)
+        self.assertEqual(len(self.other.pending()), 1)
         self.assertEqual(self.tg.pending(), [])
         self.assertEqual(len(n.pending()), 1)
-        self.ntfy_up = True
+        self.other_up = True
         self.assertEqual(n.flush(), 1)
         self.assertEqual(n.pending(), [])
 
@@ -1307,21 +1327,9 @@ class NotifierMultiChannelTest(unittest.TestCase):
         self.assertNotIn(TG_TOKEN, repr(n.errors) + str(n.errors))
         self.assertEqual(n.errors[0], "RuntimeError")
 
-    def test_legacy_constructor_still_builds_a_single_ntfy_channel(self):
-        sent = []
-        n = notify.Notifier("https://ntfy.invalid", "fleet", FAKE_TOKEN, self.root / "legacy",
-                            sender=lambda u, t, h, b: sent.append(b))
-        self.assertTrue(n.send(notify.message("t", 3, [], "b")))
-        self.assertEqual(sent, ["b"])
-        self.assertTrue(n.token.startswith("tk_"))
-        n.sender = lambda u, t, h, b: sent.append("new:" + b)
-        n.send(notify.message("t", 3, [], "c"))
-        self.assertEqual(sent, ["b", "new:c"])
-        self.assertEqual((self.root / "legacy").name, "legacy")
-
     def test_reminder_check_accepts_a_multi_channel_notifier(self):
         st = fstate.State(self.root / "st", "diabolo")
-        n = notify.Notifier([self.ntfy, self.tg])
+        n = notify.Notifier([self.other, self.tg])
         self.assertTrue(notify.reminder_check(st, n, now=NOW))
         self.assertEqual(len(self.tg_calls), 1)
 
@@ -1528,9 +1536,7 @@ class ReviewFixRound1Test(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             tg_sender = lambda url, form: {"ok": True}  # noqa: E731
             tg = notify.TelegramChannel(TG_TOKEN, TG_CHAT, None, Path(d) / "tq", sender=tg_sender)
-            ntfy = notify.NtfyChannel("https://ntfy.invalid", "fleet", None, Path(d) / "nq",
-                                      sender=lambda u, t, h, b: None)
-            n = notify.Notifier([ntfy, tg])
+            n = notify.Notifier([tg])
             n.sender = lambda *a: None
             self.assertIs(tg.sender, tg_sender)
 

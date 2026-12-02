@@ -19,10 +19,6 @@
 
 version: 1
 masters: [diabolo, penelope]
-# ntfy: server reached through the `gateway` host (phase 3, treated alone); the token
-# is only an op:// reference, read at run time, never stored here. The server runs
-# in a Docker container on bbh-network; url is its external address.
-ntfy: {url: "https://ntfy.bbhome.wf", topic: fleet, token_ref: "op://Private/Fleet/ntfy-token", gateway: bbh-network}
 # telegram: send-only bot, forum topic "fleet"; op:// references only, resolved at run time (never a value here).
 telegram: {token_ref: "op://Private/Telegram/bot-token", chat_ref: "op://Private/Telegram/chat-id", thread_ref: "op://Private/Telegram/thread-fleet"}
 # Console -> master choice per site of the targets (default: the first master, diabolo).
@@ -144,7 +140,7 @@ hosts:
     kind: chezmoi-linux
     critical: false
     ssh_user: jeromesoyer
-  # UNCERTAIN: site inferred; ntfy gateway, treated alone in phase 3
+  # UNCERTAIN: site inferred; infra host (tag infra), updated in phase 2 (serial)
   bbh-network:
     tailnet_name: bbh-network
     site: nice
