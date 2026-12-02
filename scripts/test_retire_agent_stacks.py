@@ -198,6 +198,7 @@ class Sandbox:
             "RETIRE_OS": self.os_name,
             "RETIRE_SYSROOT": str(self.sys),
             "RETIRE_EUID": "1000",
+            "RETIRE_KEEP_ORCA_GUI": "0",
         }
         env.update(extra)
         return env
@@ -398,6 +399,31 @@ class RemovalMacOS(unittest.TestCase):
         self.assertFalse((sb.bin / "cursor-agent").is_symlink())
         sb.log.write_text("")
         self.assertIn("nothing left", sb.run().stdout)
+
+    def test_work_mac_keeps_orca_gui_and_skills(self):
+        # mac-pro (work MacBook Air) uses Orca daily: only cursor-cli goes.
+        sb = Sandbox(self, os_name="Darwin")
+        sb.with_casks(
+            casks=("cursor-cli", "stablyai/orca/orca", "cursor"),
+            taps=("stablyai/orca",),
+        )
+        skill = sb.home / ".claude/skills/orca-cli"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("Orca CLI skill\n")
+        r = sb.run(RETIRE_KEEP_ORCA_GUI="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = sb.calls()
+        self.assertIn("brew uninstall --cask cursor-cli", calls)
+        self.assertFalse(any("orca" in c for c in calls), calls)
+        self.assertTrue((skill / "SKILL.md").exists())
+        self.assertEqual(sb.run("--check", RETIRE_KEEP_ORCA_GUI="1").returncode, 0)
+
+    def test_keep_orca_gui_ignored_on_linux(self):
+        sb = Sandbox(self)
+        sb.with_orca()
+        r = sb.run(RETIRE_KEEP_ORCA_GUI="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((sb.sys / "opt/orca").exists())
 
 
 class NoReinstall(unittest.TestCase):
