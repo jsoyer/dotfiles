@@ -39,7 +39,7 @@ tools including yq, GitHub CLI, lazygit, uv, just, k9s, Helm, lazydocker, SOPS,
 watchexec, xh, yazi, Zellij, Ruff, direnv, tealdeer, jj, OpenTofu, Hugo,
 Trivy, Kubescape, rclone, Syncthing, bottom, Nushell, doggo, dua, DuckDB, fx,
 Git LFS, rust-analyzer, LuaLS, StyLua, Tailwind CSS, sesh, worktrunk, OpenCode,
-Bun, CMake, Rancher CLI, virtctl, ktop, lazyjournal, ntfy, jjui, Teleport,
+Bun, CMake, Rancher CLI, virtctl, ktop, lazyjournal, jjui, Teleport,
 resvg, and Beads. `eza`, Ruby, atuin, and git-delta come from prebuilt
 conda-forge packages on Intel.
 
