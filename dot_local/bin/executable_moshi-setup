@@ -7,7 +7,7 @@
 # (xbps), macOS (Homebrew + tap rjyo/moshi). Falls back to Homebrew/Linuxbrew.
 #
 # Nothing is enabled automatically by chezmoi: this script is the ONLY entry
-# point (alias `moshi-install`). Idempotent — safe to re-run.
+# point (`agentctl install moshi`). Idempotent — safe to re-run.
 #
 # Usage:
 #   moshi-setup                  full install + enable the service

@@ -492,6 +492,7 @@ priority in interactive shells. Activation runs before the direnv hook.
 
 `sysup` runs `mise upgrade` on macOS and Linux (guarded on mise being present),
 so toolchains owned by mise stay current the same way Homebrew packages do.
+For the complete managed-tool inventory and workflows, see [MISE.md](MISE.md).
 
 ### Toolchains mise owns on Tier 3 hosts
 

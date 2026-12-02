@@ -1,7 +1,7 @@
 # Fleet Updates (`fleet`)
 
 Update every machine of the tailnet from one command, by phases, with a canary,
-holds, reports and ntfy notifications. Source of truth: the code in
+holds, reports and Telegram notifications. Source of truth: the code in
 `dot_local/bin/executable_fleet` (wrapper), `dot_local/share/fleet/lib/*.py`
 (orchestrator, bootstrap, API clients), `dot_local/share/fleet/agent/fleet-agent.sh`
 (agent) and `dot_local/share/fleet/fleet.yml` (inventory). Spec and sprint notes:
@@ -31,7 +31,7 @@ Everything is tested in simulation; first real runs are still pending (see
 
 Everywhere: Tailscale up, `python3` (3.9+ is enough, stdlib only), `ssh`, `bash`.
 On masters additionally: `tailscale` CLI, `rsync` (state sync to the other master),
-1Password CLI `op` (ntfy token, API credentials, public keys).
+1Password CLI `op` (Telegram settings, API credentials, public keys).
 
 | Kind | Agent install | Prerequisites on the host |
 |------|---------------|---------------------------|
@@ -109,7 +109,8 @@ Targets are handled one after the other for `ping`/`check`.
 | `hold HOST... --reason R --until D` | Skip these hosts (status `held`) until the date. Both options mandatory; date is `YYYY-MM-DD` or ISO8601. Synced to the other master; a failed sync prints a warning and exits 1. |
 | `unhold HOST...` | Lift a hold. |
 | `holds` | List active holds. |
-| `reminder` | ntfy reminder if no `fleet up` ran for 14 days (reads history only, opens no connection). Masters only. Run daily by `fleet-reminder.timer`. |
+| `notify-test [--event E]` | Sends a `[TEST]`-prefixed notification, built by the real builder from dummy data, to every configured channel. `E` is `summary` (default), `stale`, `not-back`, `refused`, `pull` or `reminder`. Prints one line per channel (`channel=telegram result=sent`; results are `sent`, `queued` or `bad`); exit 1 if a channel did not deliver. Masters only. |
+| `reminder` | Notification reminder if no `fleet up` ran for 14 days (reads history only, opens no connection). Masters only. Run daily by `fleet-reminder.timer`. |
 | `bootstrap HOST` | Install the agent on an `omv` or `pikvm` host outside chezmoi. See below. |
 
 ### `up` details
@@ -120,8 +121,8 @@ Targets are handled one after the other for `ping`/`check`.
   `--no-canary` (do not run canaries first and do not block on a failed canary).
 - Phases: **1** `chezmoi-linux chezmoi-macos omv pikvm windows` in parallel (global
   cap `parallel.total` = 10, per site `parallel.per_site` = 4); **2** Home Assistant,
-  guardians and hosts tagged `infra`/`site-router`, serially; **3** the ntfy gateway
-  (`ntfy.gateway`, `REDACTED-HOST`) alone. Then **critical** hosts (OPNsense first, then
+  guardians and hosts tagged `infra`/`site-router` (`REDACTED-HOST` included), serially.
+  Then **critical** hosts (OPNsense first, then
   the hypervisor) only with `--critical` and a typed `y`; the **current master** is
   always last, updated locally.
 - Canary: hosts with `canary: true` run first inside a stage. If a canary ends
@@ -133,7 +134,7 @@ Targets are handled one after the other for `ping`/`check`.
   the per-kind timeout (`timeouts:` in `fleet.yml`, host override `timeout_min`).
 - Exit codes: 0 all good, 1 if any host is `failed`/`degraded`/`unreachable`/`timeout`,
   2 usage/selector/inventory error, 3 another run in progress (a lock per master).
-- Notifications: one summary per run (ntfy priority 2, or 4 if something failed),
+- Notifications (every configured channel): one summary per run (priority 2, or 4 if something failed),
   a "refused" alert when an agent refused a call (5), "stale" when a host has had no
   success for more than 30 days (4).
 
@@ -319,10 +320,12 @@ hung pull update is not retried (and not notified again) for 24 h (`last-attempt
 (`RuntimeMaxSec=7200` under systemd, a watchdog subshell on macOS that runs the job in its own process group and kills the whole
 group, TERM then KILL after 5 s; the job traps TERM and records a final `failed` state with reason
 `timeout`); `busy` exits 0 in pull mode; updates only if the last successful update is older than 7 days (state file
-`last-success`); notifies ntfy with priority 2 when the job ends, and mentions that a restart
-is required but not done. Settings in `~/.config/fleet-agent/pull.conf` (never sourced):
-`NTFY_URL`, `NTFY_TOPIC`, `NTFY_TOKEN_FILE` (the token is read from that file, sent to curl on
-stdin / as an HTTPS header, never in argv or logs; sent over https only).
+`last-success`); notifies Telegram (silent, priority 2) when the job ends, and mentions that a restart
+is required but not done. Telegram is the only channel: a host without valid Telegram settings, or a
+failed delivery, logs an error (`auth.err` / Windows `Error`: "... update NOT notified"), never
+silently. Settings in `~/.config/fleet-agent/pull.conf` (never sourced):
+`TELEGRAM_CHAT_ID` (`-100...`, at least 5 digits after `-100`), `TELEGRAM_THREAD_ID` (1 to 10 digits, optional) and
+`TELEGRAM_TOKEN_FILE` (see below). Each agent posts straight to `api.telegram.org` (no relay by a master).
 
 | Platform | Mechanism |
 |----------|-----------|
@@ -334,8 +337,36 @@ Headless Linux hosts (no login session) need `loginctl enable-linger <user>` for
 to fire. The unit has no `network-online.target` ordering (it has no effect in the user
 manager); it runs at `Nice=19` / `IOSchedulingClass=idle`.
 
-Windows pull: the ntfy token is read from `NTFY_TOKEN_FILE` and only ever sent in an
-`Authorization` header (https only), never in a URL, argv or log; `last-success` future values count
+#### Telegram settings of a pull host (manual setup, per host)
+
+The bot token is part of the Telegram URL path, so it is handled like a secret everywhere:
+read from a file named by `TELEGRAM_TOKEN_FILE` (first line only; it must match the full
+anchored pattern `^[0-9]{6,}:[A-Za-z0-9_-]{30,}$`, otherwise nothing is sent and
+`pull notify: no valid telegram settings` is logged), sent to curl on stdin (`curl -K -`) on
+Unix, in the request URI of `Invoke-RestMethod` on Windows, never in argv, a log or a state
+file. A delivery failure logs only the fixed text `pull notify: telegram delivery failed`.
+Messages are plain text `[<host>] fleet pull update` + one line, silent
+(`disable_notification=true`), without link preview.
+
+Unix (the user that runs the pull timer; the token comes from `op://Private/Telegram/bot-token`):
+
+```bash
+umask 077
+install -d -m 700 ~/.config/fleet-agent
+op read op://Private/Telegram/bot-token > ~/.config/fleet-agent/telegram-token && chmod 600 ~/.config/fleet-agent/telegram-token
+# append to ~/.config/fleet-agent/pull.conf (chat-id and thread-fleet come from the same 1Password item):
+#   TELEGRAM_CHAT_ID=-100...
+#   TELEGRAM_THREAD_ID=<thread-fleet>
+#   TELEGRAM_TOKEN_FILE=/home/<user>/.config/fleet-agent/telegram-token
+```
+
+Windows: place the same three keys in `C:\ProgramData\fleet-agent\pull.conf` and the token on the first
+line of a file in that state folder (for example `telegram-token`). Keep the folder's existing ACL
+(SYSTEM and Administrators only): this is a secret store, do not loosen it, and do not run
+`icacls` changes beyond what `fleet-bootstrap.ps1` already set up.
+
+Windows pull: the Telegram token is read from `TELEGRAM_TOKEN_FILE` and only ever placed in the
+request URI, never in a log, a body or a process argument; `last-success` future values count
 as stale. A job that exceeds 120 min is stopped (`taskkill /T`) and reported as `failed` with
 reason `timeout` (`timeout` itself is a master-only status). Test overrides
 (`FLEET_AGENT_TEST`, `FLEET_AGENT_STATE_DIR`, `FLEET_AGENT_CONF_DIR`) are honoured only with
@@ -346,7 +377,7 @@ reason `timeout` (`timeout` itself is a master-only status). Test overrides
 | What | Where |
 |------|-------|
 | Wrapper / library / inventory | `~/.local/bin/fleet`, `~/.local/share/fleet/` (`FLEET_DIR`, `FLEET_YML`) |
-| Master state | `~/.local/state/fleet/` (`FLEET_STATE_DIR`, `XDG_STATE_HOME`), 0600/0700: `runs/<id>/{report.json,report.md,run.log,raw/}`, `history-<master>.jsonl` (31 days), `last-success-<master>.json` (never purged), `holds-<master>.json`, `ntfy-queue/` |
+| Master state | `~/.local/state/fleet/` (`FLEET_STATE_DIR`, `XDG_STATE_HOME`), 0600/0700: `runs/<id>/{report.json,report.md,run.log,raw/}`, `history-<master>.jsonl` (31 days), `last-success-<master>.json` (never purged), `holds-<master>.json`, `telegram-queue/` |
 | Run id | `YYYYMMDDTHHMMZ-<master>` |
 | Agent on target | `/usr/local/libexec/fleet-agent`; state `~/.local/state/fleet-agent/` (jobs, lock, `cloudflared.old`); logs in journald (`fleet-agent` tag), `/var/log/fleet-agent.log` on macOS |
 | Sudoers | `/etc/sudoers.d/sysup` (chezmoi, Linux), `/etc/sudoers.d/fleet-agent` (bootstrap, OMV/PiKVM) |
@@ -357,18 +388,49 @@ rsync (`FLEET_SYNC=0` disables); the other master's copies are merged at read ti
 
 Environment variables: `FLEET_DIR`, `FLEET_YML`, `FLEET_PYTHON`, `FLEET_SSH`,
 `FLEET_SSH_IDENTITY`, `FLEET_STATE_DIR`, `FLEET_MASTER`, `FLEET_HOSTNAME`,
-`FLEET_SYNC`, `FLEET_RSYNC`, `FLEET_LOCAL_AGENT`, `FLEET_OP`, `FLEET_NTFY_TOKEN`
-(overrides the 1Password reference), `FLEET_VISUDO`, `FLEET_KNOWN_HOSTS`.
+`FLEET_SYNC`, `FLEET_RSYNC`, `FLEET_LOCAL_AGENT`, `FLEET_OP`, `FLEET_TELEGRAM_TOKEN`,
+`FLEET_TELEGRAM_CHAT_ID`, `FLEET_TELEGRAM_THREAD_ID` (override the 1Password references),
+`FLEET_VISUDO`, `FLEET_KNOWN_HOSTS`.
 
-## Notifications (ntfy)
+## Notifications (Telegram)
 
-Configured in `fleet.yml` (`ntfy: {url, topic, token_ref, gateway}`). The token is
-read at run time from `FLEET_NTFY_TOKEN` or `op read <token_ref>`, sent only in the
-`Authorization` header and only over https (or loopback). Messages are masked, at most
-20 lines, never a raw log. Undelivered messages are queued under `ntfy-queue/` and
-resent in order. Events: run summary, host stale over 30 days, reboot not back,
-command refused by an agent, 14-day reminder (`fleet reminder`).
-`--dry-run` never reads the token.
+Configured in `fleet.yml` by a `telegram:` block that holds only `op://` references (never a
+value). The settings are read at run time (`op read`, or the overrides below), the token only
+ever goes into the request URL. Messages are masked, at most 20 lines, never a raw log.
+Undelivered messages are queued under `telegram-queue/` (state directory) and resent in order.
+Events: run summary, host stale over 30 days, reboot not back, command refused by an agent,
+14-day reminder (`fleet reminder`). `--dry-run` never reads a secret. The previous push backend
+is gone: an inventory that still has its top-level block is rejected ("removed, use telegram").
+The `Notifier` stays a fan-out over a list of channels, so another channel can be added later.
+
+```yaml
+telegram: {token_ref: "op://Private/Telegram/bot-token", chat_ref: "op://Private/Telegram/chat-id", thread_ref: "op://Private/Telegram/thread-fleet"}
+```
+
+Overrides: `FLEET_TELEGRAM_TOKEN`, `FLEET_TELEGRAM_CHAT_ID`, `FLEET_TELEGRAM_THREAD_ID`
+(for example in `~/.config/fleet/env`). A Telegram setting that is missing or malformed disables
+notifications, with `fleet: telegram notifications disabled: <reason>` (the reason never contains a
+value). Delivery rules of the Telegram channel: network errors, 5xx, 401,
+403, 404 and 408 keep the message queued; `429` pauses sending until `retry_after`
+(capped at one hour) and queues meanwhile; a "message thread not found" 400 is resent once
+without the topic, prefixed `[sujet fleet introuvable]`; any other 4xx is permanent for that message
+(`*.json.bad`). Messages of priority 2 or lower are silent (no phone alert).
+`fleet notify-test` (above) checks the whole chain; F2/F3/F4 events can be rehearsed with
+`fleet notify-test --event stale|not-back|refused`.
+
+### Telegram token rotation / revocation
+
+The token lives on every host that notifies. Compromised host or exposed token:
+
+1. `/revoke` with @BotFather: the old token stops working everywhere at once.
+2. Store the new token in `op://Private/Telegram/bot-token`.
+3. Hosts with `op`: regenerate (`dotfiles-generated-config alert`); other hosts:
+   `agent-alert --configure` (`--system` for root); each pull host: rewrite
+   `TELEGRAM_TOKEN_FILE` (command above / Windows state folder).
+4. Check with `fleet notify-test`.
+
+Until step 3 is done, sends fail with 401: fleet messages stay in `telegram-queue/` (transient,
+resent in order once the token is valid), shell alerts go to the journal.
 
 ## Key revocation
 
@@ -391,7 +453,7 @@ the key marker is the comment `fleet-master-<master>` on each `authorized_keys` 
    line first).
 4. Retiring a master completely: remove it from `MASTERS` in the install script (and
    `masters:` in `fleet.yml`); the next run deletes its line from `authorized_keys`.
-5. Also revoke the ntfy token, API keys and Home Assistant tokens if the master was
+5. Also revoke the Telegram bot token, API keys and Home Assistant tokens if the master was
    compromised: the masters hold them (accepted risk).
 
 ## Manual procedure (fleet unavailable)
@@ -415,13 +477,17 @@ Nothing below has been done by the code.
 - [ ] 1Password: create the item **`Fleet` in the vault `Private`** (the code reads
       `op://Private/Fleet/...`; not a vault named Fleet). Fields:
       `public-key-REDACTED-HOST`, `public-key-REDACTED-HOST` (ssh-ed25519 public keys),
-      `ntfy-token`, `opnsense-api-key`, `opnsense-api-secret`,
+      `opnsense-api-key`, `opnsense-api-secret`,
       `REDACTED-HOST-token`, `REDACTED-HOST-token`, `REDACTED-HOST-token`.
 - [ ] 1Password service account (or desktop integration) usable by `op` on both masters,
       non-interactively (timer and `fleet up`).
 - [ ] Generate the two master ed25519 key pairs and set `FLEET_SSH_IDENTITY` on the masters.
-- [ ] ntfy: `ntfy.url` is `https://ntfy.bbhome.wf` (Docker container on `REDACTED-HOST`);
-      create the topic `fleet` and an access token.
+- [ ] 1Password: item **`Telegram`** in the vault `Private` with `bot-token`, `chat-id`,
+      `user-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`
+      (the `telegram:` block of `fleet.yml` references `bot-token`, `chat-id`, `thread-fleet`).
+- [ ] Each pull host: token file + `TELEGRAM_*` keys in `pull.conf` (see "Telegram settings of a pull host").
+- [ ] Review the diffs of `fleet-agent.sh` / `fleet-agent.ps1` before merging (the agent is reinstalled as root on every host).
+- [ ] After merge: `fleet notify-test`, then `--event stale|not-back|refused`, a real pull run on one Linux and one Windows host, and a forced `fleet reminder`.
 - [ ] OPNsense: create user `fleet` with the single privilege **System: Firmware**,
       generate an API key/secret.
 - [ ] Home Assistant (x3): dedicated non-owner user + long-lived token.
@@ -436,7 +502,7 @@ Nothing below has been done by the code.
       on each target (nothing deploys it from `fleet.yml` yet; PiKVM wants `kvmd`, `cloudflared`).
 - [ ] Bootstrap OMV (x3) and PiKVM, then set their `ssh_user` in `fleet.yml`.
 - [ ] Enable the reminder timer: `systemctl --user enable --now fleet-reminder.timer`
-      (and `~/.config/fleet/env` if the token is not read through `op`).
+      (and `~/.config/fleet/env` with `FLEET_TELEGRAM_*` if the secrets are not read through `op`).
 - [ ] First live runs: `fleet ping`, `fleet check <canary>`, `fleet up --dry-run`,
       then `fleet up -l <canary>`.
 
@@ -469,7 +535,7 @@ Nothing below has been done by the code.
   `chezmoi state delete-bucket --bucket=scriptState && chezmoi apply` (replays other
   one-shot scripts too).
 - Masking limits: `basic`/`bearer` prose can be over-masked, `user@host` with dotted
-  users is over-masked, and the ntfy queue is unbounded.
+  users is over-masked, and the Telegram queue is unbounded.
 - Port 22 is open to the whole tailnet until the ACL is applied (accepted risk,
   2026-10-27); API tokens live on the masters, outside the forced command (accepted risk).
 - Workstations (Windows, macOS, WSL, pull mode) are implemented but only tested in

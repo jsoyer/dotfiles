@@ -350,11 +350,10 @@ Runs periodically (every 1 hour on Linux/macOS) via systemd timer or launchd. Pe
 
 1. **Auto-update**: `git pull --rebase` in chezmoi source, `chezmoi apply`
 2. **Auto-heal**: Git conflict resolution, stale cache cleanup, SSH permissions fix, deprecated brew removal, TPM plugin sync
-3. **Notifications**: Desktop (osascript/notify-send), ntfy.sh, Telegram, Discord (on error only)
+3. **Notifications** (on error only): desktop (osascript/notify-send) and `agent-alert --category chezmoi` (Telegram), at most one message per error signature per 24 h
 4. **Post-apply validation**: Test zsh/bash startup, starship version, tmux launch
 5. **Auto-rollback**: If validation fails, revert to previous commit
 6. **Status tracking**: Save result JSON to `~/.cache/chezmoi-autoupdate/status.json`
-7. **Heartbeat**: Silent POST to ntfy.sh with hostname + timestamp (fleet tracking)
 
 **Usage:**
 ```bash
@@ -630,25 +629,51 @@ runs it on every change of the script.
 
 ## Self-hosted Agent Stacks
 
-Seven independent stacks, each with an installer, an updater and systemd units.
-**Moshi / orca / cursor / t3 / paseo / happy are not enabled automatically**: `chezmoi apply` only
-drops the files on disk, and activation is an explicit command (the aliases
-below). **herdr is the exception**:
+Seven independent agent tools with different runtime scopes and service managers.
+**Moshi / Orca / Cursor / T3 / Paseo / Happy are not enabled automatically**:
+`chezmoi apply` only drops the files on disk. Run `agentctl install <tool>` and
+then `agentctl configure <tool>` on machines that should host them. **herdr is
+the exception**:
 - **macOS** — Homebrew formula on the hostname Brewfile overlays (`bup` upgrades it)
 - **Linux** — official `https://herdr.dev/install.sh` via `run_once_after_14-install-herdr`
   (never Linuxbrew). The systemd update timer stays Linux-only (`herdr-install`).
 
-| Stack | Scope | Installer | Updater | Units |
-|-------|-------|-----------|---------|-------|
-| **Moshi** (mobile terminal) | `--user` (+ launchd on macOS) | `moshi-setup` | `update-moshi` | `moshi-hook.service`, `moshi-update.{service,timer}` |
-| **Orca** (headless runtime) | **system** (root) | `orca-setup` | `update-orca` | `orca-serve.service` + drop-ins, `orca-update.{service,timer}`, `orca-health.{service,timer}`, `orca-alert@.service` |
-| **Cursor** (private worker) | `--user` | `cursor-setup` | `update-cursor-agent` | `cursor-worker.service`, `cursor-update.{service,timer}` |
-| **herdr** (multiplexer) | `--user` (binary on every Unix host) | `herdr-setup` | `update-herdr` | `herdr-update.{service,timer}` (Linux) |
-| **T3 Code** (headless server) | `--user` (+ linger), Linux only | `t3-setup` | `update-t3` | `t3code.service` (upstream `t3 service`), `t3-update.{service,timer}`, `t3-health.{service,timer}`, `t3-alert@.service` |
-| **Paseo** (agent server) | **system** (root), Linux only | `paseo-setup` (see *Paseo server*) | `agents-update` (`update-paseo` wraps it) | `paseo.service`, `paseo-firewall.service`, `paseo-health.{service,timer}` |
-| **Happy Agent** (agent server) | **system** (root), Linux only | `happy-setup` (see *Happy Agent server*) | `happy-setup --upgrade` (drain + rollback) | `happy-agent.service`, `happy-health.{service,timer}` |
+| Stack | Runtime scope | Install | Configure | Native service |
+|-------|---------------|---------|-----------|----------------|
+| **Moshi** (mobile terminal) | `--user` (+ launchd on macOS) | `agentctl install moshi` | `agentctl configure moshi` | `moshi-hook.service`, `moshi-update.{service,timer}` |
+| **Orca** (headless runtime) | **system** (root) | `agentctl install orca` | `agentctl configure orca` | `orca-serve.service` + drop-ins, update and health timers |
+| **Cursor** (private worker) | `--user` | `agentctl install cursor` | `agentctl configure cursor` | `cursor-worker.service`, `cursor-update.{service,timer}` |
+| **herdr** (multiplexer) | `--user` | `agentctl install herdr` | `agentctl configure herdr` | `herdr-update.{service,timer}` (Linux) |
+| **T3 Code** (headless server) | `--user` (+ linger), Linux only | `agentctl install t3` | `agentctl configure t3`; `agentctl connect t3` | `t3code.service`, update and health timers |
+| **Paseo** (agent server) | **system** (root), Linux only | `agentctl install paseo` (mise) | `agentctl configure paseo` | `paseo.service`, firewall, health timer |
+| **Happy Agent** (agent server) | **system** (root), Linux only | `agentctl install happy` | `agentctl configure happy` | `happy-agent.service`, `happy-health.timer` |
 
-`agentsvc` is the umbrella over all seven: `agentsvc status|update|restart|logs|reload` (targets `moshi|orca|cursor|herdr|t3|paseo|happy`).
+`agentctl` is the user-facing lifecycle entry point for all seven. It keeps
+software installation separate from configuring a machine as a server:
+
+```bash
+agentctl install t3             # install the CLI only
+agentctl configure t3           # create/enable the local background service
+agentctl connect t3             # link this host to T3 Connect
+agentctl pair t3                # direct pairing link; separate from T3 Connect
+agentctl status t3
+agentctl update t3
+agentctl uninstall t3           # remove the CLI/service; keep data by default
+agentctl purge t3               # uninstall and erase local T3 data
+```
+
+Targets are `t3`, `paseo`, `orca`, `happy`, `cursor`, `moshi` and `herdr`.
+For Paseo, `agentctl install paseo` installs the tool already declared in mise;
+run `agent-host-setup --paseo` first if that declaration is missing.
+`agentctl configure <tool>` requires that tool to be installed first. It never
+installs a missing binary implicitly. `install` does not enable the server or
+worker service. `pair` exists only for tools that offer client pairing; use
+`connect t3` for the T3 Connect account link. Each native command remains
+available for advanced options. `agentctl purge` removes local state but never
+edits chezmoi or mise manifests. Paseo's CLI remains managed by mise and is not
+removed by `paseo-uninstall`; remove it from the mise config explicitly if you
+no longer want it installed. `agentsvc status|update|restart|logs|reload` remains
+available for service-level operations.
 
 ### moshi-setup
 
@@ -666,7 +691,7 @@ Installs `mosh`, `tmux` and `moshi-hook`, then enables the daemon.
   on the host.
 
 ```bash
-moshi-install                  # alias for moshi-setup
+moshi-install                  # alias for agentctl install moshi (binary/packages only)
 moshi-setup --dry-run          # show every command without running it
 moshi-setup --status
 moshi-setup --no-service       # binaries only
@@ -718,7 +743,7 @@ back into `override.conf` — it would be silently lost on the next `orca-setup`
 | `zz-tmp-fix.conf` | orca-update | `PrivateTmp` for the script's `mktemp -d` calls |
 
 ```bash
-orca-install                   # alias for orca-setup (self-elevating)
+orca-install                   # alias for agentctl install orca (AppImage only)
 orca-setup --pairing-address 100.x.y.z --port 6768
 orca-version                   # installed vs latest GitHub release
 orca-gui                       # stop headless → open GUI → restore headless
@@ -771,60 +796,83 @@ orca-pair --status             # server state + how to revoke a client
   interface but `lo` and `tailscale0`, in its own nftables table
   (`orca-firewall.service`, ordered before `orca-serve`).
 - **Alerts.** `orca-health` and `agents-update` push through `agent-alert` (see
-  *Alerting* below). `orca-setup` writes `/etc/agent-alert.conf` (0600) and
-  migrates an existing `/etc/orca-alert.conf` to the new key names; the legacy
-  file is left in place and is still honored.
+  *Alerting* below). `orca-setup` writes a Telegram template to
+  `/etc/agent-alert.conf` (0600) when it is missing. The legacy
+  `/etc/orca-alert.conf` is no longer read: `orca-setup` and `agent-alert` only
+  report it (run `sudo agent-alert --configure --system`, then remove it).
 
 ### Alerting (agent-alert)
 
-`agent-alert [--title T] [--priority low|default|high] [--tags a,b] [--strict] "msg"`
-is the single push channel of `orca-health`, `agents-update`, `t3-health` and
-`paseo-health`; changing backend is a config change. Linux only.
+`agent-alert [--category C] [--title T] [--priority low|default|high] [--tags a,b] [--strict] "msg"`
+is the single push channel of `orca-health`, `agents-update`, `t3-health`,
+`paseo-health` and `chezmoi-autoupdate`; changing backend is a config change.
+Categories select the Telegram topic: `fleet`, `agents`, `chezmoi`, `media`.
 
 | File (first readable, safe one wins) | Used by |
 |------|------|
 | `$AGENT_ALERT_CONF` | tests / overrides |
-| `~/.config/agent-alert.conf` | user units (t3), `agents-update` |
-| `/etc/agent-alert.conf` | root units (`orca-health`, `paseo-health`) |
-| `/etc/orca-alert.conf` | legacy, still honored |
+| `~/.config/agent-alert.conf` | user contexts: `chezmoi-autoupdate`, user units (t3), `agents-update`; generated by `dotfiles-generated-config alert` (1Password) or `agent-alert --configure` |
+| `/etc/agent-alert.conf` | root contexts (`orca-health`, `paseo-health`); `sudo agent-alert --configure --system`, never generated by chezmoi |
+| `/etc/orca-alert.conf` | legacy, no longer read: only reported as an error when no usable config exists |
 
 | Key | Meaning |
 |-----|---------|
-| `ALERT_BACKEND` | `ntfy`, `telegram` or `none`; default `ntfy` if a URL is set, else `none` (stderr/journal only) |
-| `ALERT_NTFY_URL`, `ALERT_NTFY_TOKEN` | ntfy topic URL and optional bearer token (legacy `ORCA_ALERT_URL` / `ORCA_ALERT_TOKEN` accepted) |
+| `ALERT_BACKEND` | `telegram` or `none` (a comma list stays accepted so another backend can be added later); default: telegram if token and chat are set, else none. A removed or unknown entry warns |
 | `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Telegram Bot API `sendMessage` (text truncated to 3900 chars) |
+| `ALERT_TELEGRAM_THREAD_FLEET`, `_AGENTS`, `_CHEZMOI`, `_MEDIA` | topic (`message_thread_id`) per category |
 
-Secrets are sent to curl through `--config -` on stdin, so they never show in
-`ps`, and are never printed. A config file that holds a token and is group/world
+Secrets are never printed. A config file that holds a token and is group/world
 accessible is skipped with a warning (`chmod 600`). A failed send warns and exits
 0 so an alert never breaks its caller (`--strict` exits 1; `--test` is strict).
+A config that still only holds keys of the removed push backend (an `*_URL` key) or
+an unknown backend is never silent: the alert goes to stderr (journal) with
+`ERROR: no usable alert backend ..., alert NOT delivered`.
+A user caller that finds only the root-only `/etc/agent-alert.conf` (mode 0600)
+also logs `ERROR: /etc/agent-alert.conf not readable by <user>, alert NOT delivered`:
+user contexts need their own `~/.config/agent-alert.conf`, generated 0600 from
+1Password by `dotfiles-generated-config alert` or written by `agent-alert --configure`.
+Until a host has both configs (system for `orca-health` / `paseo-health`, user for
+`agents-update`, `chezmoi-autoupdate` and the T3 units), its alerts are journal only.
+No config at all stays a quiet, explicit journal-only choice.
 
 ```bash
 agent-alert --configure            # user file, prompts (token via read -s)
 sudo agent-alert --configure --system
 agent-alert --test                 # reports backend + config file, exits 1 on failure
+dotfiles-generated-config alert    # user file from 1Password (op://Private/Telegram)
 ```
 
-**ntfy -> Telegram:** set `ALERT_BACKEND="telegram"` plus the two Telegram keys
-(or run `--configure`), check with `agent-alert --test`, then delete the ntfy keys
-(and `/etc/orca-alert.conf` once nothing needs it).
+**Rotating the bot token:** revoke/regenerate it with @BotFather, update the
+`bot-token` field of the 1Password item `Telegram`, then run
+`dotfiles-generated-config alert` on hosts with `op` and
+`agent-alert --configure` (or `sudo agent-alert --configure --system` for root
+contexts) on the others; verify with `agent-alert --test`.
 
-### t3-setup / update-t3
+### T3 Code — install, configure, connect
 
 T3 Code is a thin wrapper over the upstream `t3` CLI: the service itself is
-`t3 service install` (systemd **user** unit `t3code.service`). The scripts add the
-CLI install (`https://t3.codes/install.sh`), `~/.t3/service.env` (0600), linger
-(`sudo loginctl enable-linger`, the only sudo), monitoring and the update timer.
+`t3 service install` (systemd **user** unit `t3code.service`). `agentctl install
+t3` installs the CLI; `agentctl configure t3` creates the service, writes
+`~/.t3/service.env` (0600) when options are given, enables linger
+(`sudo loginctl enable-linger`, the only sudo), and installs monitoring/update
+timers. `agentctl connect t3` separately runs `t3 up --connect` to register the
+host with T3 Connect. `t3-pair` creates a direct pairing offer and is not the
+T3 Connect enrollment flow.
 Linux only; macOS gets the `t3-code` cask (host overlay `Brewfile_<host>`, next to Orca; `Brewfile_personal`/`_pro` are frozen). There is **no `t3-gui`**: the desktop
 app is the cask / an AppImage, not a service. Headless browser support is
 upstream's (`sudo t3 browser setup`).
 
 ```bash
-t3-setup                       # CLI + service + linger + health + update timer
+agentctl install t3            # CLI only
+agentctl configure t3          # service + linger + health + update timer
+agentctl connect t3            # T3 Connect host enrollment
+t3-setup                       # native service configuration (CLI must exist)
 t3-setup --lan --port 3773     # T3CODE_LAN=true / T3CODE_PORT in ~/.t3/service.env
 t3-setup --host 100.x.y.z --update-at 04:30
 t3-setup --status | --dry-run | --uninstall
-t3-pair [--tailscale]          # wraps `t3 pair` (interactive: links are credentials)
+t3-pair [--tailscale]          # direct `t3 pair` (interactive: links are credentials)
+t3-connect --status            # inspect T3 Connect host link
+t3-connect --unlink            # unlink this host
 t3-version                     # installed / restart-pending
 update-t3                      # `t3 update --yes`, restart if needed, smoke via t3-health
 t3-uninstall [-y] [--purge]    # t3 service uninstall + t3 uninstall; --purge drops ~/.t3
@@ -861,9 +909,13 @@ t3-uninstall [-y] [--purge]    # t3 service uninstall + t3 uninstall; --purge dr
 Unattended update of the agent CLIs on such a host, with a smoke test and a
 rollback. Two channels:
 
+The full mise inventory and day-to-day usage is documented in
+[`docs/MISE.md`](../../docs/MISE.md). Paseo follows its `latest` request and
+is upgraded outside the pinned rollback group.
+
 | Channel | CLIs | Update | Rollback |
 |---------|------|--------|----------|
-| mise (`npm:` / `pipx:` / `aqua:`) | claude, codex, copilot, opencode, opencode2, pi, omp, cline, vibe, gemini, paseo, rtk (+ node, bun, uv) | `mise upgrade --bump --pin --no-prune` on every tool not in `AGENTS_UPDATE_HOLD` (default on a non-AVX2 CPU: rtk) | restore the config backup: the previous versions are still installed |
+| mise (`npm:` / `pipx:` / `aqua:`) | claude, codex, copilot, opencode, opencode2, pi, omp, cline, vibe, gemini, paseo, rtk (+ node, bun, uv) | Pinned set: `mise upgrade --bump --pin --no-prune`; Paseo: `mise upgrade --bump --no-prune npm:@getpaseo/cli` (unless held; default hold on non-AVX2 CPUs: rtk) | Pinned set: restore the config backup; Paseo failure is reported separately and does not roll back the set |
 | vendor updater | grok, agy, cursor-agent, devin | `<cli> update` (devin under `script`: it needs a terminal) | none — reported as broken |
 
 Every CLI must answer `--version` afterwards; a mise CLI that the upgrade broke
@@ -1160,7 +1212,7 @@ sudo ~/.local/bin/paseo-setup --user "$USER"              # then paseo daemon se
 #   updates (full path: sudo's secure_path skips ~/.local/bin):
 sudo ~/.local/bin/agents-update --install-timer --at 05:00 --user "$USER" \
      [--restart-on paseo=paseo.service]
-#   alerts (ONE backend: telegram or ntfy) — two files, two readers:
+#   alerts (Telegram) — two files, two readers:
 sudo agent-alert --configure --system   # /etc/agent-alert.conf: root units (paseo-health, orca-health)
 agent-alert --configure                 # ~/.config: user units (agents-update, t3-health)
 agent-alert --test
@@ -1231,7 +1283,7 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
   still read. `agents-update` runs as the user and cannot read that root-only
   file: also run `agent-alert --configure` (user file), then `agent-alert --test`.
 - **Helpers.** `paseo-pair` (wraps `paseo daemon pair`, interactive, run as the
-  service user, never logs a link), `paseo-version` (installed / pinned /
+  service user, never logs a link), `paseo-version` (installed / requested /
   latest), `update-paseo` (thin wrapper over `agents-update` with the restart hook
   set, then an `/api/health` check; no rollback logic of its own),
   `paseo-uninstall [-y] [--purge]` (runs `sudo paseo-setup --uninstall`;

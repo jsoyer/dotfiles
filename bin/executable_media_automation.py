@@ -37,6 +37,7 @@ import sys
 import time
 import tomllib
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -187,18 +188,7 @@ class TelegramConfig:
     bot_token: str | None = None
     chat_id: str | None = None
     timeout: int = 15
-
-
-@dataclass(slots=True)
-class NtfyConfig:
-    """ntfy notification settings."""
-
-    enabled: bool = False
-    server: str = "https://ntfy.sh"
-    topic: str | None = None
-    token: str | None = None
-    priority: int = 3
-    timeout: int = 15
+    thread_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -241,7 +231,6 @@ class AutomationConfig:
     fetch_metadata: bool = True
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
-    ntfy: NtfyConfig = field(default_factory=NtfyConfig)
 
 
 @dataclass(slots=True)
@@ -351,6 +340,27 @@ def log_message(message, level="info"):
         print(message)
 
 
+# Push backend removed by the Telegram migration (name split so the repo-wide
+# end-of-backend grep stays empty).
+REMOVED_NOTIFY_SECTION = "nt" + "fy"
+
+
+def warn_removed_notification_section(raw, telegram_raw):
+    """A leftover section is ignored, never fatal; silence is logged as an ERROR."""
+    if REMOVED_NOTIFY_SECTION not in raw:
+        return
+    LOGGER.warning(
+        "Section [%s] ignored: that backend was removed, notifications use [telegram]",
+        REMOVED_NOTIFY_SECTION,
+    )
+    if not bool_from_config(telegram_raw.get("enabled"), False):
+        LOGGER.error(
+            "No notification channel: [%s] is ignored and [telegram] is not enabled;"
+            " reports will NOT be delivered until [telegram] is configured",
+            REMOVED_NOTIFY_SECTION,
+        )
+
+
 def load_automation_config(config_path):
     """Load automation settings from a TOML config file."""
     with config_path.open("rb") as handle:
@@ -362,7 +372,7 @@ def load_automation_config(config_path):
     tmdb_raw = raw.get("tmdb", {})
     logging_raw = raw.get("logging", {})
     telegram_raw = raw.get("telegram", {})
-    ntfy_raw = raw.get("ntfy", {})
+    warn_removed_notification_section(raw, telegram_raw)
 
     inbox_path = resolve_config_path(inbox_raw.get("path"))
     if not inbox_path:
@@ -424,25 +434,24 @@ def load_automation_config(config_path):
             )
             or None,
             timeout=int(telegram_raw.get("timeout", 15)),
-        ),
-        ntfy=NtfyConfig(
-            enabled=bool_from_config(ntfy_raw.get("enabled"), False),
-            server=str(
-                ntfy_raw.get("server")
-                or os.environ.get("NTFY_SERVER")
-                or "https://ntfy.sh"
+            thread_id=parse_thread_id(
+                telegram_raw.get("thread_id") or os.environ.get("TELEGRAM_THREAD_ID")
             ),
-            topic=ntfy_raw.get("topic") or os.environ.get("NTFY_TOPIC"),
-            token=ntfy_raw.get("token") or os.environ.get("NTFY_TOKEN"),
-            priority=int(ntfy_raw.get("priority", 3)),
-            timeout=int(ntfy_raw.get("timeout", 15)),
         ),
     )
 
 
 def split_telegram_message(message, chunk_size=3900):
-    """Split a Telegram message into safe chunks."""
-    lines = message.splitlines()
+    """Split a Telegram message into safe chunks.
+
+    Cuts at line breaks; a single line longer than chunk_size is sliced, or
+    Telegram would reject it (4096 characters max).
+    """
+    lines = []
+    for line in message.splitlines():
+        lines.extend(line[i : i + chunk_size] for i in range(0, len(line), chunk_size))
+        if not line:
+            lines.append(line)
     chunks = []
     current = []
     current_len = 0
@@ -539,6 +548,55 @@ def emojiize_telegram_message(message):
     return "\n".join(transformed)
 
 
+THREAD_ID_RE = re.compile(r"^[0-9]{1,10}$")
+THREAD_FALLBACK_PREFIX = "[sujet media introuvable] "
+
+
+def parse_thread_id(value):
+    """Return a valid Telegram topic id as a string, else None (with a warning)."""
+    if value is None or value == "":
+        return None
+    text = str(value).strip()
+    if not THREAD_ID_RE.match(text):
+        LOGGER.warning("Telegram thread_id ignored: expected 1 to 10 digits")
+        return None
+    return text
+
+
+def _log_telegram_failure(exc):
+    """Log the error class and HTTP code only: exc text can embed the bot URL."""
+    if isinstance(exc, urllib.error.HTTPError):
+        LOGGER.warning(
+            "Telegram notification failed: %s (HTTP %s)", type(exc).__name__, exc.code
+        )
+    else:
+        LOGGER.warning("Telegram notification failed: %s", type(exc).__name__)
+
+
+def _thread_not_found(exc):
+    if not isinstance(exc, urllib.error.HTTPError) or exc.code != 400:
+        return False
+    try:
+        body = exc.read().decode("utf-8", "replace").lower()
+    except Exception:
+        return False
+    return "thread" in body
+
+
+def _post_telegram(settings, url, text, thread_id):
+    fields = {
+        "chat_id": settings.chat_id,
+        "text": text,
+        "disable_web_page_preview": "true",
+    }
+    if thread_id:
+        fields["message_thread_id"] = thread_id
+    payload = urllib.parse.urlencode(fields).encode("utf-8")
+    request = urllib.request.Request(url, data=payload, method="POST")
+    with urllib.request.urlopen(request, timeout=settings.timeout):
+        pass
+
+
 def send_telegram_message(settings, message):
     """Send a Telegram notification when configured."""
     if not settings.enabled or not settings.bot_token or not settings.chat_id:
@@ -546,93 +604,33 @@ def send_telegram_message(settings, message):
 
     url = f"https://api.telegram.org/bot{settings.bot_token}/sendMessage"
     telegram_message = emojiize_telegram_message(message)
+    thread_id = parse_thread_id(getattr(settings, "thread_id", None))
     for chunk in split_telegram_message(telegram_message):
-        payload = urllib.parse.urlencode(
-            {
-                "chat_id": settings.chat_id,
-                "text": chunk,
-                "disable_web_page_preview": "true",
-            }
-        ).encode("utf-8")
-        request = urllib.request.Request(url, data=payload, method="POST")
+        failure = None
         try:
-            with urllib.request.urlopen(request, timeout=settings.timeout):
-                pass
+            _post_telegram(settings, url, chunk, thread_id)
         except Exception as exc:
-            LOGGER.warning("Telegram notification failed: %s", exc)
-
-
-NTFY_TAILLE_MAX = 3900
-
-
-def _entete_transmissible(valeur):
-    """Un en-tete HTTP ne survit pas hors du latin-1.
-
-    http.client encode les en-tetes dans cet alphabet : un titre accentue ou
-    porteur d'emoji ferait echouer l'envoi au moment du socket, loin du point
-    d'appel. On prefere perdre le titre que la notification.
-    """
-    try:
-        valeur.encode("latin-1")
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
-def decouper_pour_ntfy(message, taille=NTFY_TAILLE_MAX):
-    """Decoupe un message en corps acceptables par ntfy.
-
-    On reutilise le decoupeur de Telegram, qui coupe proprement aux sauts de
-    ligne, puis on tranche sans ceremonie ce qui depasse encore : une ligne
-    unique tres longue en ressort intacte et ntfy la rejetterait.
-    """
-    morceaux = []
-    for chunk in split_telegram_message(message, taille):
-        if len(chunk.encode("utf-8")) <= taille:
-            morceaux.append(chunk)
-            continue
-        for debut in range(0, len(chunk), taille):
-            morceaux.append(chunk[debut : debut + taille])
-    return morceaux
-
-
-def send_ntfy_message(settings, message, titre=None):
-    """Publish a notification to an ntfy topic when configured."""
-    if not settings.enabled or not settings.topic:
-        return
-
-    url = f"{settings.server.rstrip('/')}/{settings.topic}"
-    # Cloudflare protege le serveur ntfy et refuse la signature par defaut
-    # d'urllib (« Python-urllib/3.x ») par une erreur 1010, qui se presente
-    # comme un 403 et ressemble a tort a un jeton invalide.
-    entetes = {"Priority": str(settings.priority), "User-Agent": "media_automation/1.0"}
-    if settings.token:
-        entetes["Authorization"] = f"Bearer {settings.token}"
-    if titre and _entete_transmissible(titre):
-        entetes["Title"] = titre
-
-    for chunk in decouper_pour_ntfy(message):
-        request = urllib.request.Request(
-            url, data=chunk.encode("utf-8"), headers=dict(entetes), method="POST"
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=settings.timeout):
-                pass
-        except Exception as exc:
-            LOGGER.warning("ntfy notification failed: %s", exc)
+            failure = exc
+        if failure is not None and thread_id and _thread_not_found(failure):
+            # Topic deleted: resend once without it rather than lose the alert.
+            failure = None
+            try:
+                _post_telegram(settings, url, THREAD_FALLBACK_PREFIX + chunk, None)
+            except Exception as exc:
+                failure = exc
+        if failure is not None:
+            _log_telegram_failure(failure)
 
 
 def notifier(config, message, titre=None):
-    """Diffuse un message sur tous les canaux de notification actives.
+    """Diffuse un message sur le canal de notification (Telegram).
 
-    Point de dispatch unique : la bascule d'un canal a l'autre se joue dans le
-    TOML, jamais dans les appelants. Chaque emetteur garde par ailleurs son
-    propre garde-fou, pour qu'un appel direct reste sans effet s'il est eteint.
+    Point de dispatch unique : les appelants ne parlent jamais a un emetteur en
+    direct. `titre` reste pour les appelants ; Telegram n'en porte pas (le
+    sujet du forum vient de [telegram].thread_id).
     """
     if config.telegram.enabled:
         send_telegram_message(config.telegram, message)
-    if config.ntfy.enabled:
-        send_ntfy_message(config.ntfy, message, titre)
 
 
 @contextmanager

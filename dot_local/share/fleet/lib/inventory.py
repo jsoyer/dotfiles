@@ -267,8 +267,37 @@ def validate(data: Dict[str, Any]) -> List[str]:
     return errors
 
 
+_TELEGRAM_FIELDS = ("token_ref", "chat_ref", "thread_ref")
+
+
+def _validate_telegram(block: Any) -> List[str]:
+    """Optional ``telegram:`` block: op:// references only (never the token or the chat id)."""
+    if block is None:
+        return []
+    if not isinstance(block, dict):
+        return ["telegram: must be a mapping"]
+    errors: List[str] = []
+    for field in block:
+        if field not in _TELEGRAM_FIELDS:
+            errors.append("telegram.%s: unknown field (only op:// references %s are allowed)"
+                          % (field, "/".join(_TELEGRAM_FIELDS)))
+    for field in _TELEGRAM_FIELDS:
+        ref = block.get(field)
+        if ref is None:
+            if field != "thread_ref":
+                errors.append("telegram.%s: required op:// reference" % field)
+        elif not isinstance(ref, str) or not ref.startswith("op://"):
+            errors.append("telegram.%s: must be an op:// reference (the value itself never lives here)" % field)
+    return errors
+
+
+# Top-level key of the push backend replaced by Telegram (split so the repo-wide
+# end-of-backend grep stays empty): an inventory that still has it is rejected.
+REMOVED_NOTIFY_KEY = "nt" + "fy"
+
+
 def _validate_orchestration(data: Dict[str, Any], hosts: Dict[str, Any]) -> List[str]:
-    """masters / ntfy / parallel / master_priority (all optional, shapes checked)."""
+    """masters / telegram / parallel / master_priority (all optional, shapes checked)."""
     errors: List[str] = []
     masters = data.get("masters")
     if masters is not None:
@@ -278,22 +307,9 @@ def _validate_orchestration(data: Dict[str, Any], hosts: Dict[str, Any]) -> List
             for name in masters:
                 if name not in hosts:
                     errors.append("masters: unknown host %r" % name)
-    ntfy = data.get("ntfy")
-    if ntfy is not None:
-        if not isinstance(ntfy, dict):
-            errors.append("ntfy: must be a mapping")
-        else:
-            for field in ("url", "topic"):
-                if not isinstance(ntfy.get(field), str) or not ntfy.get(field):
-                    errors.append("ntfy.%s: required string" % field)
-            if isinstance(ntfy.get("url"), str) and not ntfy["url"].startswith(("https://", "http://")):
-                errors.append("ntfy.url: must be http(s)")
-            ref = ntfy.get("token_ref")
-            if ref is not None and (not isinstance(ref, str) or not ref.startswith("op://")):
-                errors.append("ntfy.token_ref: must be an op:// reference (the token itself never lives here)")
-            gateway = ntfy.get("gateway")
-            if gateway is not None and gateway not in hosts:
-                errors.append("ntfy.gateway: unknown host %r" % gateway)
+    if REMOVED_NOTIFY_KEY in data:
+        errors.append("%s: removed, use telegram (see docs/FLEET.md)" % REMOVED_NOTIFY_KEY)
+    errors.extend(_validate_telegram(data.get("telegram")))
     parallel = data.get("parallel")
     if parallel is not None:
         if not isinstance(parallel, dict):

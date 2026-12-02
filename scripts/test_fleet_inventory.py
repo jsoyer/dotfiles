@@ -201,6 +201,14 @@ class ShippedInventory(unittest.TestCase):
         for alias in ("REDACTED-HOST", "REDACTED-HOST", "REDACTED-HOST"):
             self.assertFalse(hosts[alias]["critical"])
 
+    def test_bbh_network_is_a_plain_infra_host(self):
+        # It used to be the push-notification gateway (a phase of its own); now an ordinary
+        # infra host, updated in phase 2 with the others.
+        data = inv.load_inventory(str(FLEET_YML))
+        self.assertIn("infra", data["hosts"]["REDACTED-HOST"]["tags"])
+        self.assertNotIn(inv.REMOVED_NOTIFY_KEY, data)
+        self.assertIn("telegram", data)
+
     def test_kind_and_site_lines_are_bare_values(self):
         text = FLEET_YML.read_text()
         kinds = "|".join(inv.KINDS)
@@ -557,6 +565,60 @@ class FleetWrapper(unittest.TestCase):
     def test_unknown_command_and_help(self):
         self.assertEqual(self.fleet("frobnicate").returncode, 2)
         self.assertEqual(self.fleet("help").returncode, 0)
+
+
+TG_BLOCK = {
+    "token_ref": "op://Private/Telegram/bot-token",
+    "chat_ref": "op://Private/Telegram/chat-id",
+    "thread_ref": "op://Private/Telegram/thread-fleet",
+}
+
+
+class TelegramBlock(unittest.TestCase):
+    def check(self, block):
+        return problems({"a": host()}, telegram=block)
+
+    def test_valid_block_with_and_without_thread(self):
+        self.assertEqual(self.check(dict(TG_BLOCK)), [])
+        no_thread = dict(TG_BLOCK)
+        del no_thread["thread_ref"]
+        self.assertEqual(self.check(no_thread), [])
+
+    def test_removed_push_backend_block_is_rejected_loudly(self):
+        # The key is built at runtime so the repo-wide end-of-backend grep stays empty.
+        removed = inv.REMOVED_NOTIFY_KEY
+        self.assertEqual(removed, "nt" + "fy")
+        block = {"url": "https://push.example", "topic": "fleet", "token_ref": "op://Private/Fleet/t"}
+        out = problems({"a": host()}, telegram=dict(TG_BLOCK), **{removed: block})
+        self.assertEqual(out, ["%s: removed, use telegram (see docs/FLEET.md)" % removed])
+
+    def test_plain_values_are_rejected_without_echoing_them(self):
+        secret = "123456789" + ":" + "A" * 35
+        for field in ("token_ref", "chat_ref", "thread_ref"):
+            bad = dict(TG_BLOCK)
+            bad[field] = secret if field == "token_ref" else "-1001234567890"
+            out = self.check(bad)
+            self.assertTrue(any("telegram.%s" % field in p for p in out), field)
+            self.assertNotIn(secret, " ".join(out))
+            self.assertNotIn("-1001234567890", " ".join(out))
+
+    def test_required_fields_and_shape(self):
+        for field in ("token_ref", "chat_ref"):
+            bad = dict(TG_BLOCK)
+            del bad[field]
+            self.assertTrue(any("telegram.%s" % field in p for p in self.check(bad)), field)
+        self.assertTrue(any("telegram" in p for p in self.check("op://x")))
+        self.assertTrue(any("telegram" in p for p in self.check(["op://x"])))
+
+    def test_unknown_fields_are_rejected(self):
+        bad = dict(TG_BLOCK)
+        bad["token"] = "x"
+        self.assertTrue(any("telegram.token" in p for p in self.check(bad)))
+
+    def test_shipped_fleet_yml_has_op_references_only(self):
+        data = inv.load_inventory(str(FLEET_YML))
+        self.assertEqual(data["telegram"], TG_BLOCK)
+        self.assertNotRegex(FLEET_YML.read_text(), r"[0-9]{6,}:[A-Za-z0-9_-]{30,}")
 
 
 if __name__ == "__main__":

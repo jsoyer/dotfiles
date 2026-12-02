@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fleet orchestrator: `up` by phases, `reboot --pending`, reports, holds, reminder.
 
-Master-side only. Every outside effect (Tailscale, SSH, rsync, ntfy, 1Password)
+Master-side only. Every outside effect (Tailscale, SSH, rsync, Telegram, 1Password)
 goes through an injectable seam so the whole thing is exercised with fakes:
 the ``transport`` object (peers/probe/call/local_call/list_vms/sync/run_on_master)
 and the ``Notifier`` sender. The default ``SshTransport`` only ever runs argument
@@ -27,6 +27,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 _LIB = os.path.dirname(os.path.abspath(__file__))
@@ -324,10 +325,8 @@ class Orchestrator:
 
     # ------------------------------------------------------------ planning
     def plan(self, aliases: Sequence[str]) -> Plan:
-        gateway = (self.data.get("ntfy") or {}).get("gateway")
         p1: List[str] = []
         p2: List[str] = []
-        p3: List[str] = []
         crit: List[str] = []
         last = None
         wanted = set(aliases)
@@ -338,8 +337,6 @@ class Orchestrator:
                 crit.append(alias)
             elif alias == self.master:
                 last = alias
-            elif alias == gateway:
-                p3.append(alias)
             elif host["kind"] in PHASE2_KINDS or set(host.get("tags") or []) & set(PHASE2_TAGS):
                 p2.append(alias)
             elif host["kind"] in PHASE1_KINDS:
@@ -349,10 +346,10 @@ class Orchestrator:
         # critical order: OPNsense first, then the hypervisor (REDACTED-HOST)
         # (a critical current master goes last of all and is updated locally)
         crit.sort(key=lambda a: (1 if a == self.master else 0, 0 if self.hosts[a]["kind"] == "opnsense" else 1))
-        return Plan([p1, p2, p3], crit, last)
+        return Plan([p1, p2], crit, last)
 
     def describe_plan(self, plan: Plan) -> str:
-        names = ("phase 1 (parallel)", "phase 2 (serial)", "phase 3 (alone)")
+        names = ("phase 1 (parallel)", "phase 2 (serial)")
         lines = ["%s: %s" % (n, ", ".join(p)) for n, p in zip(names, plan.phases) if p]
         if plan.critical:
             lines.append("critical (needs --critical + confirmation): %s" % ", ".join(plan.critical))
@@ -643,7 +640,6 @@ class Orchestrator:
         self._log("run %s selector=%s targets=%d" % (rid, selector_text, len(aliases)))
         self._stage(plan.phases[0], True)
         self._stage(plan.phases[1], False)
-        self._stage(plan.phases[2], False)
         self._critical_stage(plan.critical)
         if plan.last:
             self._safe_process(plan.last, local=True)    # current master: last, local, no reboot
@@ -769,6 +765,8 @@ def build_parser() -> argparse.ArgumentParser:
     uh.add_argument("hosts", nargs="+")
     sub.add_parser("holds")
     sub.add_parser("reminder")
+    nt = sub.add_parser("notify-test", help="send a [TEST] notification to every channel")
+    nt.add_argument("--event", choices=NOTIFY_TEST_EVENTS, default="summary")
     return ap
 
 
@@ -780,14 +778,75 @@ def _tokens(args: argparse.Namespace) -> Optional[List[str]]:
 
 def _make_notifier(data: Dict[str, Any], st: "fstate.State", env: Dict[str, str],
                    err: Any) -> Optional["notify.Notifier"]:
-    """Built only when a notification may actually be sent (never for --dry-run: no `op read`)."""
-    cfg = data.get("ntfy") or {}
-    token = notify.resolve_token(cfg.get("token_ref"), env, lambda args: notify.default_op_runner(args, env))
-    try:
-        return notify.Notifier(cfg.get("url", ""), cfg.get("topic", "fleet"), token, st.root / "ntfy-queue")
-    except ValueError as exc:
-        err.write("fleet: notifications disabled: %s\n" % exc)
-        return None
+    """Built only when a notification may actually be sent (never for --dry-run: no `op read`).
+
+    One channel per configured block (``telegram:``), with its own queue. A broken channel is
+    reported (never with a value) and skipped; no channel left means no notifier.
+    """
+    runner = lambda args: notify.default_op_runner(args, env)  # noqa: E731
+    channels: List[Any] = []
+    tcfg = data.get("telegram")
+    if tcfg:
+        settings, reason = notify.resolve_telegram(tcfg, env, runner)
+        if settings is None:
+            err.write("fleet: telegram notifications disabled: %s\n" % reason)
+        else:
+            channels.append(notify.TelegramChannel(
+                settings["token"], settings["chat_id"], settings["thread_id"],
+                st.root / "telegram-queue"))
+    return notify.Notifier(channels) if channels else None
+
+
+NOTIFY_TEST_EVENTS = ("summary", "stale", "not-back", "refused", "pull", "reminder")
+
+
+def _test_message(event: str, master: str) -> Dict[str, Any]:
+    """The real builder fed with dummy data; the title is marked [TEST]."""
+    if event == "summary":
+        msg = notify.summary_message(master, [
+            {"host": "test-ok", "status": "updated", "reason": None},
+            {"host": "test-bad", "status": "failed", "reason": "notify-test"}])
+    elif event == "stale":
+        msg = notify.stale_message(master, [("test-host", "2000-01-01", 31)])
+    elif event == "not-back":
+        msg = notify.not_back_message(master, "test-host")
+    elif event == "refused":
+        msg = notify.refused_message(master, "test-host")
+    elif event == "pull":
+        msg = notify.pull_message(master, "test-host", "notify-test")
+    else:
+        msg = notify.reminder_message(master, notify.REMINDER_DAYS)
+    return dict(msg, title="[TEST] " + str(msg["title"]))
+
+
+def _channel_name(channel: Any) -> str:
+    return type(channel).__name__.replace("Channel", "").lower()
+
+
+def _bad_count(channel: Any) -> int:
+    qdir = getattr(channel, "queue_dir", None)
+    return len(list(Path(qdir).glob("*.bad"))) if qdir and Path(qdir).is_dir() else 0
+
+
+def _notify_test(event: str, master: str, notifier: Optional["notify.Notifier"],
+                 out: Any, err: Any) -> int:
+    if notifier is None:
+        err.write("fleet: notify-test: no notification channel configured\n")
+        return 1
+    msg = _test_message(event, master)
+    rc = 0
+    for channel in notifier.channels:
+        before = _bad_count(channel)
+        try:
+            delivered = bool(channel.send(msg))
+        except Exception as exc:  # noqa: BLE001 (only the class name is shown)
+            notifier.errors.append(type(exc).__name__)
+            delivered = False
+        result = "sent" if delivered else ("bad" if _bad_count(channel) > before else "queued")
+        out.write("channel=%s result=%s\n" % (_channel_name(channel), result))
+        if not delivered:
+            rc = 1
+    return rc
 
 
 def main(
@@ -803,7 +862,7 @@ def main(
     except SystemExit as exc:
         return int(exc.code or 0) if isinstance(exc.code, int) else 2
     if not args.cmd:
-        err.write("usage: fleet up|reboot|report|logs|changes|hold|unhold|holds ...\n")
+        err.write("usage: fleet up|reboot|report|logs|changes|hold|unhold|holds|reminder|notify-test ...\n")
         return 2
     yml = env.get("FLEET_YML") or os.path.join(
         env.get("FLEET_DIR") or os.path.join(env.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "fleet"),
@@ -842,8 +901,8 @@ def main(
     if args.cmd == "hold" and fstate.parse_iso(args.until) is None:
         err.write("fleet: unreadable --until date (use YYYY-MM-DD or ISO8601)\n")
         return 2
-    if args.cmd == "reminder" and master is None:
-        err.write("fleet: reminder runs on a master only\n")
+    if args.cmd in ("reminder", "notify-test") and master is None:
+        err.write("fleet: %s runs on a master only\n" % args.cmd)
         return 2
 
     transport = transport or SshTransport(data, env)
@@ -941,6 +1000,8 @@ def _run_command(args, data, st, master, aliases, selector_text, transport, noti
         out.write(report.host_changes(st, args.host, since))
         return 0
 
+    if args.cmd == "notify-test":
+        return _notify_test(args.event, master, notifier or _make_notifier(data, st, env, err), out, err)
     if args.cmd == "reminder":
         notifier = notifier or _make_notifier(data, st, env, err)
         if notifier is None:

@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -202,11 +203,15 @@ class T3Setup(SandboxCase):
         self.assertFalse((sb.home / ".t3").exists())
         self.assertFalse((sb.home / ".config").exists())
 
-    def test_dry_run_installs_cli_when_missing(self):
+    def test_missing_cli_points_to_agentctl_install(self):
+        # The CLI install moved out of t3-setup into t3-install / `agentctl
+        # install t3` (0617438f): setup only configures an installed CLI.
         sb = self.sandbox(omit=("t3",))
         r = sb.run("t3-setup", "--dry-run")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("curl -fsSL https://t3.codes/install.sh | sh", r.stdout)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("agentctl install t3", r.stderr)
+        self.assertNotIn("curl", sb.calls())  # never runs an installer itself
+        self.assertFalse((sb.home / ".t3").exists())
 
     def test_real_run_writes_env_0600_and_units(self):
         sb = self.sandbox()
@@ -314,6 +319,23 @@ class T3Setup(SandboxCase):
         r = sb.run("t3-setup", "--uninstall", "-y")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("t3 service uninstall", sb.calls())
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "t3-install is Linux-only")
+class T3Install(SandboxCase):
+    def test_dry_run_prints_installer_when_missing(self):
+        sb = self.sandbox(omit=("t3",))
+        r = sb.run("t3-install", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("curl -fsSL https://t3.codes/install.sh | sh", r.stdout)
+        self.assertNotIn("curl", sb.calls())  # printed, not executed
+
+    def test_already_installed_is_a_no_op(self):
+        sb = self.sandbox()
+        r = sb.run("t3-install")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already installed", r.stdout)
+        self.assertNotIn("curl", sb.calls())
 
 
 class T3Wrappers(SandboxCase):

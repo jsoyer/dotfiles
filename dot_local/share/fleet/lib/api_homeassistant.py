@@ -3,7 +3,7 @@
 
 Order: a FULL BACKUP first (any failure => ``skipped``, nothing is updated at all), then
 add-ons, Core and finally the OS. Major versions ARE included. The OS update reboots the
-device: the API must be back within 15 minutes, otherwise an ntfy priority-5 notification
+device: the API must be back within 15 minutes, otherwise a priority-5 (urgent) Telegram notification
 is sent (notify.not_back_message) and the host is ``failed``.
 
 Authentication: a long-lived token of a dedicated NON-owner user, read from 1Password at

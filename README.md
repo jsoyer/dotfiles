@@ -384,6 +384,10 @@ breww install ripgrep
 
 [mise](https://mise.jdx.dev) is the declarative manager for language toolchains and per-project versions; it replaces pyenv, rbenv, jenv and nvm. Where the global languages come from depends on the machine:
 
+See [docs/MISE.md](docs/MISE.md) for the full inventory of mise-managed tools,
+how to install/update/remove them, project usage, agent-host behavior, and
+Paseo's rolling `latest` channel.
+
 | Machine | Global `node`/`python`/`go`/`rust`/`ruby`/`java` from | mise config |
 |---------|------|------|
 | Work Mac (`mac-pro`) | mise | languages (java: Temurin LTS plus the newest feature release with macOS builds) |
@@ -492,8 +496,7 @@ The dotfiles include an autonomous background daemon that:
 - **Runs every 1 hour** (systemd timer on Linux, launchd on macOS, Task Scheduler on Windows)
 - **Auto-heals**: Fixes git conflicts, stale caches, SSH permissions, deprecated packages, missing plugins
 - **Post-validation**: Tests shell/starship/tmux after apply, auto-rollback if broken
-- **Notifications**: Desktop alerts and webhooks on errors (ntfy.sh, Telegram, Discord)
-- **Fleet tracking**: Silent heartbeat to ntfy.sh for fleet monitoring (deadman-switch)
+- **Notifications**: Desktop alerts and Telegram (via `agent-alert`, once per error per 24 h) on errors
 - **Starship integration**: Red ✗ in prompt if last update failed
 
 **Manual Triggers:**
@@ -536,8 +539,8 @@ journalctl --user -u chezmoi-autoupdate -f  # Linux
 **Fleet updates (`fleet`):**
 
 Separate from the per-machine auto-update above, `fleet` updates every machine of the
-tailnet from one of the two masters: by phases, with a canary, holds, reports and ntfy
-notifications (self-hosted `https://ntfy.bbhome.wf`). It covers Linux hosts, appliances
+tailnet from one of the two masters: by phases, with a canary, holds, reports and Telegram
+notifications. It covers Linux hosts, appliances
 (OMV, PiKVM, Proxmox, OPNsense, Home Assistant) and workstations (Windows, macOS, WSL,
 with an opt-in pull mode for machines that are often off).
 

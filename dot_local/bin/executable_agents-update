@@ -9,8 +9,10 @@
 #               opencode, opencode2, pi, omp, cline, vibe, gemini, paseo, rtk,
 #               node, bun, uv). Updated with
 #               `mise upgrade --bump --pin --no-prune`: the global config holds
-#               EXACT versions and the previous ones stay installed, so a
-#               rollback is just restoring the config backup — instant, offline.
+#               exact versions and the previous ones stay installed, so a
+#               rollback is just restoring the config backup. Paseo is the
+#               exception: it requests `latest` and is upgraded separately
+#               without `--pin`, so it keeps following the stable release.
 #   self        vendor binaries with their own updater and no package feed
 #               (grok, agy, cursor-agent, devin). Updated in place; no rollback
 #               is possible, so a broken one is reported, not hidden.
@@ -37,7 +39,7 @@
 # changed version and the run kept the new set (no rollback). The agents' user
 # needs passwordless sudo for that (pct-bootstrap sets it up).
 #
-# Alerts go through agent-alert (ntfy or Telegram, config in
+# Alerts go through agent-alert (Telegram, config in
 # /etc/agent-alert.conf or ~/.config/agent-alert.conf; journal only when unset).
 #
 # Usage:
@@ -198,26 +200,33 @@ uninstall_timer() {
 }
 
 # --- Upgrade targets ----------------------------------------------------------
-# Print the global config's tools minus $HOLD, one per line. Empty output with
-# no hold means "everything" (plain `mise upgrade`).
+# Print the global config's tools minus $HOLD and Paseo, one per line. The
+# pinned rollback set is always explicit; Paseo follows its own latest request.
 upgrade_targets() {
-  [[ -n "${HOLD// /}" ]] || return 0
   local tools t
   tools="$(mise ls --global --current --json 2>/dev/null | jq -r 'keys[]' 2>/dev/null)" \
-    || die "Cannot list the mise tools (needs jq) to apply AGENTS_UPDATE_HOLD."
+    || die "Cannot list the mise tools (needs jq) to separate Paseo / AGENTS_UPDATE_HOLD."
   for t in $tools; do
+    [[ "$t" == "npm:@getpaseo/cli" ]] && continue
     [[ " $HOLD " == *" $t "* ]] || printf '%s\n' "$t"
   done
 }
 # mise upgrade with the holds applied; extra flags in "$@".
 mise_upgrade() {
   local targets=()
+  mapfile -t targets < <(upgrade_targets)
+  if (( ${#targets[@]} == 0 )); then
+    log "mise: no pinned agent tools to upgrade (held or not configured)."
+    return 0
+  fi
   if [[ -n "${HOLD// /}" ]]; then
-    mapfile -t targets < <(upgrade_targets)
-    (( ${#targets[@]} > 0 )) || { log "mise: every tool is held, nothing to upgrade."; return 0; }
     log "mise: held (not bumped): ${HOLD}"
   fi
   mise upgrade --bump --pin "$@" "${targets[@]}"
+}
+
+paseo_held() {
+  [[ " $HOLD " == *" paseo "* || " $HOLD " == *" npm:@getpaseo/cli "* ]]
 }
 
 # --- Smoke test ---------------------------------------------------------------
@@ -261,8 +270,13 @@ if [[ "$MODE" == "check" ]]; then
   exit "$rc"
 fi
 if [[ "$MODE" == "dry-run" ]]; then
-  mise_upgrade --dry-run
-  exit $?
+  dry_rc=0
+  mise_upgrade --dry-run || dry_rc=$?
+  if ! paseo_held && grep -q '^"npm:@getpaseo/cli"' "$MISE_CONFIG" 2>/dev/null; then
+    log "Paseo (latest request, no pin):"
+    mise upgrade --bump --dry-run "npm:@getpaseo/cli" || dry_rc=$?
+  fi
+  exit "$dry_rc"
 fi
 
 # One run at a time (a manual run racing the timer would fight over the config).
@@ -318,6 +332,33 @@ elif (( mise_rc != 0 )); then
   warn "mise upgrade reported errors but every CLI still answers — kept."
 fi
 
+# Paseo stays on the rolling stable channel. Keep it outside the pinned set so
+# `--pin` cannot rewrite `latest`; its independent failure never rolls back the
+# other, already smoke-tested agent tools.
+paseo_failed=0
+if (( rolled_back == 0 )) && ! paseo_held \
+  && grep -q '^"npm:@getpaseo/cli"' "$MISE_CONFIG" 2>/dev/null \
+  && command -v paseo >/dev/null 2>&1; then
+  paseo_before="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
+  if [[ "$paseo_before" == BROKEN ]]; then
+    warn "Paseo was already broken before its rolling update; left alone."
+  else
+    log "mise: upgrading Paseo on its latest request (config remains unchanged)…"
+    paseo_out="$(mise upgrade --bump --no-prune --yes 'npm:@getpaseo/cli' 2>&1)"; paseo_rc=$?
+    printf '%s\n' "$paseo_out" | grep -E '✓|✗|ERROR|WARN' | sed 's/^/  /' || true
+    paseo_after="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
+    if [[ "$paseo_after" == BROKEN ]]; then
+      paseo_failed=1
+      err "Paseo failed its smoke test after the rolling update; the other CLIs remain updated."
+      notify urgent "Agents: Paseo update failed on $(hostname)" \
+        "Paseo did not answer --version after updating on its latest channel. Other agent CLIs were not rolled back. Inspect mise output and paseo.service."
+    elif [[ "$paseo_before" != "$paseo_after" ]]; then
+      changes+=$'\n'"paseo ${paseo_before} → ${paseo_after}"
+    fi
+    (( paseo_rc == 0 )) || warn "mise reported an error while updating Paseo (smoke result: ${paseo_after})."
+  fi
+fi
+
 # --- 1b. restart the daemons whose CLI moved -----------------------------------
 if (( rolled_back == 0 )) && [[ -n "$RESTART_ON" ]]; then
   for pair in $RESTART_ON; do
@@ -369,5 +410,5 @@ else
   log "Nothing changed."
 fi
 
-(( rolled_back == 0 && ${#self_broken[@]} == 0 )) || exit 1
+(( rolled_back == 0 && ${#self_broken[@]} == 0 && paseo_failed == 0 )) || exit 1
 exit 0

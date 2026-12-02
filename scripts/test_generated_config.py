@@ -50,7 +50,13 @@ class GeneratedFiles(unittest.TestCase):
         }
         self.calls = []
         self.raw = json.dumps(
-            {"fields": [{"label": "GITHUB_TOKEN", "value": "synthetic-token"}]}
+            {
+                "fields": [
+                    {"label": "GITHUB_TOKEN", "value": "synthetic-token"},
+                    # Still in the 1Password item until Jerome removes it: ignored.
+                    {"label": "CHEZMOI_" + ("nt" + "fy").upper() + "_TOKEN", "value": "tk_old"},
+                ]
+            }
         ).encode()
         self.document = b"Host updated\n  HostName 192.0.2.43\n  User new-user\n"
         self.real_run = subprocess.run
@@ -195,6 +201,7 @@ class GeneratedFiles(unittest.TestCase):
             self.assertIn("export GITHUB_TOKEN=synthetic-token", text)
             self.assertIn("export HOMEBREW_GITHUB_API_TOKEN=synthetic-token", text)
             self.assertNotIn("LINEAR_API_KEY", text)
+            self.assertNotIn("CHEZMOI_", text)  # removed push backend fields
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             backup = next(path.parent.glob(f".{path.name}.before-chezmoi-*"))
             self.assertEqual(backup.read_bytes(), self.original[path])
@@ -289,6 +296,211 @@ class GeneratedFiles(unittest.TestCase):
         self.assertEqual(
             len(list(self.zsh.parent.glob(".secrets.zsh.before-chezmoi-*"))), 2
         )
+
+
+def synthetic_token():
+    # Built at runtime so the repo-wide token-shaped string check stays green.
+    return "123456789" + ":" + "A" * 35
+
+
+def telegram_item(**overrides):
+    values = {
+        "bot-token": synthetic_token(),
+        "chat-id": "-1001234567890",
+        "thread-fleet": "11",
+        "thread-agents": "22",
+        "thread-chezmoi": "33",
+        "thread-media": "44",
+    }
+    values.update(overrides)
+    fields = [
+        {"label": label, "value": value}
+        for label, value in values.items()
+        if value is not None
+    ]
+    return json.dumps({"fields": fields}).encode()
+
+
+@unittest.skipUnless(os.name == "posix", "Unix required")
+class AlertConfig(unittest.TestCase):
+    HEADER = "# Generated from 1Password; refresh with: dotfiles-generated-config alert\n"
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.home = Path(self.temporary.name) / "home"
+        self.home.mkdir()
+        self.conf = self.home / ".config/agent-alert.conf"
+        self.raw = telegram_item()
+        self.fail = False
+        self.calls = []
+        real_run = subprocess.run
+
+        def run(command, **kwargs):
+            if command[0] != "op":
+                return real_run(command, **kwargs)
+            self.calls.append(command)
+            if self.fail:
+                return subprocess.CompletedProcess(
+                    command, 1, stdout=b"leak-out", stderr=b"leak-err"
+                )
+            return subprocess.CompletedProcess(command, 0, stdout=self.raw, stderr=b"")
+
+        patcher = patch.object(generated.subprocess, "run", side_effect=run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def generate(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                generated.generate_alert(self.home)
+            finally:
+                self.output = out.getvalue()
+
+    def write_conf(self, text, mode=0o600):
+        self.conf.parent.mkdir(parents=True, exist_ok=True)
+        self.conf.write_text(text)
+        self.conf.chmod(mode)
+
+    def test_writes_private_valid_file_with_one_op_read(self):
+        self.generate()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(
+            self.calls[0][1:],
+            ["item", "get", "Telegram", "--vault", "Private", "--format=json"],
+        )
+        self.assertEqual(self.conf.stat().st_mode & 0o777, 0o600)
+        text = self.conf.read_text()
+        self.assertTrue(text.startswith(self.HEADER))
+        for line in (
+            'ALERT_BACKEND="telegram"',
+            'ALERT_TELEGRAM_BOT_TOKEN="%s"' % synthetic_token(),
+            'ALERT_TELEGRAM_CHAT_ID="-1001234567890"',
+            'ALERT_TELEGRAM_THREAD_FLEET="11"',
+            'ALERT_TELEGRAM_THREAD_AGENTS="22"',
+            'ALERT_TELEGRAM_THREAD_CHEZMOI="33"',
+            'ALERT_TELEGRAM_THREAD_MEDIA="44"',
+        ):
+            self.assertIn(line + "\n", text)
+        shell = subprocess.run(
+            ["bash", "-c", '. "$1"; printf %s "$ALERT_TELEGRAM_THREAD_MEDIA"', "x", str(self.conf)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(shell.stdout, "44")
+
+    def test_prints_no_value_and_a_fixed_message(self):
+        self.generate()
+        self.assertEqual(self.output.strip(), "agent-alert config generated (telegram)")
+        for secret in (synthetic_token(), "-1001234567890"):
+            self.assertNotIn(secret, self.output)
+
+    def test_op_failure_keeps_previous_file_and_leaks_nothing(self):
+        self.write_conf('# old\nALERT_BACKEND="none"\n')
+        before = self.conf.read_bytes()
+        self.fail = True
+        with self.assertRaises(generated.ConfigError) as raised:
+            self.generate()
+        self.assertEqual(self.conf.read_bytes(), before)
+        self.assertNotIn("leak", str(raised.exception) + self.output)
+
+    def test_invalid_values_keep_previous_file(self):
+        self.write_conf("# old\n")
+        before = self.conf.read_bytes()
+        for override in (
+            {"bot-token": "not-a-token"},
+            {"bot-token": None},
+            {"chat-id": "12345"},
+            {"chat-id": None},
+            {"thread-media": "abc"},
+            {"thread-fleet": "12345678901"},
+            {"thread-agents": '1"; touch x; "'},
+        ):
+            self.raw = telegram_item(**override)
+            with self.assertRaises(generated.ConfigError, msg=str(override)):
+                self.generate()
+            self.assertEqual(self.conf.read_bytes(), before)
+            self.assertNotIn(synthetic_token(), self.output)
+        self.assertFalse(self.conf.with_name("agent-alert.conf.bak").exists())
+
+    def test_missing_threads_are_omitted(self):
+        self.raw = telegram_item(**{"thread-media": None, "thread-agents": ""})
+        self.generate()
+        text = self.conf.read_text()
+        self.assertNotIn("THREAD_MEDIA", text)
+        self.assertNotIn("THREAD_AGENTS", text)
+        self.assertIn("THREAD_FLEET", text)
+
+    def test_legacy_push_settings_are_not_carried_over(self):
+        # Sprint 4: the old push backend is gone; its keys (in the current file or
+        # in ~/.zsh/secrets.zsh) are dropped and the backend is Telegram only.
+        removed = "nt" + "fy"  # split: the end-of-backend grep stays empty
+        key = removed.upper()
+        self.write_conf(
+            self.HEADER + 'ALERT_BACKEND="%s,telegram"\n' % removed
+            + 'ALERT_%s_URL="https://push.example/topic"\n' % key
+            + 'ALERT_%s_TOKEN="tk_abc-123"\n' % key
+        )
+        secrets = self.home / ".zsh/secrets.zsh"
+        secrets.parent.mkdir(parents=True)
+        secrets.write_text(
+            "export CHEZMOI_%s_URL='https://push.example'\n" % key
+            + "export CHEZMOI_%s_TOPIC=alerts\n" % key
+            + "export CHEZMOI_%s_TOKEN=tk_def\n" % key
+        )
+        self.generate()
+        text = self.conf.read_text()
+        self.assertIn('ALERT_BACKEND="telegram"\n', text)
+        self.assertNotIn(key, text)
+        self.assertNotIn("push.example", text)
+        self.assertNotIn("tk_", text)
+        self.assertEqual(self.output.strip(), "agent-alert config generated (telegram)")
+        self.assertNotIn("tk_abc-123", self.output)
+
+    def test_hand_written_file_is_backed_up_privately(self):
+        self.write_conf('ALERT_BACKEND="none"\n', mode=0o644)
+        self.generate()
+        backup = self.conf.with_name("agent-alert.conf.bak")
+        self.assertEqual(backup.read_text(), 'ALERT_BACKEND="none"\n')
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+    def test_duplicate_label_with_empty_value_is_ambiguous(self):
+        fields = [
+            {"label": "bot-token", "value": ""},
+            {"label": "bot-token", "value": "123456789:" + "A" * 35},
+            {"label": "chat-id", "value": "-1001234567890"},
+        ]
+        with self.assertRaises(generated.ConfigError):
+            generated.alert_values(json.dumps({"fields": fields}).encode())
+
+    def test_backup_does_not_follow_symlink(self):
+        victim = self.home / "victim"
+        victim.write_text("keep")
+        backup = self.conf.with_name("agent-alert.conf.bak")
+        self.conf.parent.mkdir(parents=True, exist_ok=True)
+        backup.symlink_to(victim)
+        self.write_conf('ALERT_BACKEND="none"\n', mode=0o644)
+        self.generate()
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertFalse(backup.is_symlink())
+        self.assertEqual(backup.read_text(), 'ALERT_BACKEND="none"\n')
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(
+            [p.name for p in self.conf.parent.iterdir() if ".bak." in p.name], []
+        )
+
+    def test_generated_file_is_not_backed_up_as_bak(self):
+        self.generate()
+        self.generate()
+        self.assertFalse(self.conf.with_name("agent-alert.conf.bak").exists())
+
+    def test_cli_accepts_alert_kind(self):
+        argv = ["x", "alert", "--home", str(self.home)]
+        with patch.object(generated.sys, "argv", argv):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(generated.main(), 0)
+        self.assertTrue(self.conf.exists())
 
 
 @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi required")

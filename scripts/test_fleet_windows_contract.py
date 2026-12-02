@@ -231,23 +231,64 @@ class StaticAgent(unittest.TestCase):
         self.assertIn("guardian", function_body("Get-PullDeniedReason"))
         self.assertIn("pull-enabled", function_body("Get-PullDeniedReason"))
         self.assertIn("no-pull", function_body("Get-PullDeniedReason"))
+        # Telegram is the only channel; the priority-2 (silent) send is checked in
+        # test_pull_telegram_branch_contract. No push-server header or URL is left.
         notify = function_body("Send-PullNotification")
-        self.assertIn("Priority = '2'", notify)
-        self.assertIn("https://", notify)
-        # token: read from NTFY_TOKEN_FILE, only ever placed in the Authorization header
-        self.assertIn("Get-ConfValue -Key 'NTFY_TOKEN_FILE'", notify)
-        self.assertIn("$headers['Authorization'] = 'Bearer ' + $token", notify)
-        self.assertEqual(len(re.findall(r"\$token\b", notify)), 3)  # assigned, validated, header
-        for sink in ("-Uri ($url", "Write-AgentLog", "Start-Process", "-Body"):
-            for line in notify.splitlines():
-                if sink in line:
-                    self.assertNotIn("$token", line, line)
+        self.assertIn("Send-TelegramNotification", notify)
+        self.assertNotIn("Authorization", notify)
+        self.assertNotIn("_URL", notify)
         # the 7-day comparison reads the last-success stamp; a future stamp is stale
         self.assertIn("'last-success'", pull)
         self.assertIn("$age -ge 0", pull)
         self.assertIn("{1,11}", pull)
         self.assertEqual(len(re.findall(r"\bnot_enabled\b", function_body("Get-PullDeniedReason"))), 1)
         self.assertNotIn("pull_pull", AGENT)
+
+
+    def test_pull_telegram_branch_contract(self):
+        pull = function_body("Send-PullNotification")
+        tg = function_body("Send-TelegramNotification")
+        # the only channel: every reason an update goes unannounced is logged as an Error
+        self.assertIn("Send-TelegramNotification", pull)
+        self.assertIn("telegram not configured in pull.conf (TELEGRAM_*), update NOT notified", tg)
+        for line in (pull + tg).splitlines():
+            if "Write-AgentLog" in line and "pull notify:" in line:
+                self.assertIn("update NOT notified", line, line)
+                self.assertIn("-Level Error", line, line)
+        for key in ("TELEGRAM_CHAT_ID", "TELEGRAM_THREAD_ID", "TELEGRAM_TOKEN_FILE"):
+            self.assertIn("Get-ConfValue -Key '%s'" % key, tg)
+        # anchored validation of the three values
+        self.assertIn("'^[0-9]{6,}:[A-Za-z0-9_-]{30,}$'", tg)
+        self.assertIn("'^-100[0-9]{5,}$'", tg)
+        self.assertIn("'^[0-9]{1,10}$'", tg)
+        self.assertIn("no valid telegram settings", tg)
+        # request: TLS 1.2, POST, form body with chat_id/text, silent, bounded, fixed error message
+        self.assertIn("Tls12", tg)
+        self.assertIn("Invoke-RestMethod -Method Post -Uri ('https://api.telegram.org/bot' + $bot + '/sendMessage')", tg)
+        for needle in ("chat_id = $chat", "text = $text", "disable_notification = 'true'",
+                       "disable_web_page_preview = 'true'", "-TimeoutSec 15", "-UseBasicParsing"):
+            self.assertIn(needle, tg)
+        self.assertIn("message_thread_id", tg)
+        catch = tg[tg.index("catch {"):]
+        catch = catch[:catch.index("\n    }") + 6]
+        self.assertNotIn("$_", catch)
+        self.assertNotIn("$bot", catch)
+        self.assertNotIn("$Error", tg)
+        self.assertIn("pull notify: telegram delivery failed", tg)
+        # a token file that is a symlink / reparse point is refused before it is read
+        self.assertIn("ReparsePoint", tg)
+        self.assertLess(tg.index("ReparsePoint"), tg.index("Get-Content"))
+        self.assertIn("telegram token file is a reparse point, refused", tg)
+        # a Telegram failure can never break the pull
+        self.assertRegex(pull, r"try \{ Send-TelegramNotification \}\s*catch")
+        # the token only reaches the URI: never a log line, a body or a process argument
+        for line in tg.splitlines():
+            if "$bot" in line and "-Uri" not in line:
+                self.assertTrue(line.strip().startswith(("$bot", "if ($bot", "if ($first")), line)
+            if any(sink in line for sink in ("Write-AgentLog", "Start-Process", "$body = ", "$text = ")):
+                self.assertNotIn("$bot", line, line)
+        for word in ("shutdown", "Restart-Computer", "Invoke-VerbReboot", "/r "):
+            self.assertNotIn(word, tg)
 
     def test_serialization_depth_compress_arrays_int(self):
         build = function_body("Get-ResultJson")

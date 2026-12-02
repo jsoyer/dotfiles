@@ -12,7 +12,7 @@
 #   - NRestarts did not climb by RESTART_DELTA_MAX since the previous pass
 #
 # Notification: always the journal (priority err/warning); plus a push through
-# agent-alert (ntfy or Telegram) — configure with `agent-alert --configure`
+# agent-alert (Telegram) — configure with `agent-alert --configure`
 # (user units read ~/.config/agent-alert.conf).
 #
 # Usage:

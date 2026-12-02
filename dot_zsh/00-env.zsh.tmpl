@@ -254,10 +254,10 @@ fi
 # ============================================================================
 # chezmoi-autoupdate notifications (in secrets.zsh)
 # ============================================================================
-# CHEZMOI_NTFY_TOPIC      — ntfy topic name (e.g., chezmoi-fleet-xxxx)
-# CHEZMOI_NTFY_URL        — ntfy server URL (default: https://ntfy.sh)
-#                            Use Tailscale IP for self-hosted: http://100.x.x.x:8080
-# CHEZMOI_NTFY_TOKEN      — ntfy auth token (for self-hosted with auth-default-access: deny-all)
+# Remote alerts (Telegram) go through `agent-alert --category chezmoi`, configured
+# in ~/.config/agent-alert.conf (generated from 1Password: dotfiles-generated-config
+# alert, or `agent-alert --configure`). No variable is needed here.
+# The variables below stay for other tools:
 # TELEGRAM_BOT_TOKEN      — Telegram bot token
 # TELEGRAM_CHAT_ID        — Telegram chat/channel ID
 # DISCORD_WEBHOOK_URL     — Discord incoming webhook URL
