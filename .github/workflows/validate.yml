@@ -143,6 +143,10 @@ jobs:
           python3 -m json.tool dot_config/zellij/plugins/plugins.lock.json >/dev/null
           python3 -m py_compile dot_local/bin/executable_update-zellij-plugins
           python3 dot_local/bin/executable_update-zellij-plugins
+      - name: Validate proxmox-mcp-add
+        run: |
+          python3 -m py_compile dot_local/bin/executable_proxmox-mcp-add
+          python3 dot_local/bin/executable_proxmox-mcp-add --help >/dev/null
 
       - name: Package layer selection and machine isolation
         run: python3 scripts/test_package_layers.py
