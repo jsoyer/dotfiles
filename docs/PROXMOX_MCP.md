@@ -59,7 +59,7 @@ Behaviour:
 | Grok | `~/.grok/config.toml` → `[mcp_servers.proxmox]` (`url`, `headers`) |
 | vibe | `~/.vibe/config.toml` → `[[mcp_servers]]` with static auth headers |
 | Hermes | `~/.hermes/config.yaml` → `mcp_servers.proxmox` |
-| Devin | `devin mcp add -s user -t http proxmox <url> -H ...` |
+| Devin | not written: its CLI only takes the header in argv (key visible in `ps`); add it by hand in devin's MCP settings |
 
 Not covered: **pi** (no MCP support), **cline** (interactive wizard only), Claude
 Desktop on Windows (its connectors are called from Anthropic's cloud, which cannot
