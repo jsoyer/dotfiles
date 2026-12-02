@@ -73,6 +73,19 @@ def backup(p: Path):
         shutil.copy2(p, b)
 
 
+def write_private(p: Path, text: str):
+    """Write text to p as 0600 from the first byte: temp file in the same dir, then atomic replace."""
+    tmp = p.with_name(f".{p.name}.tmp-{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def which(cmd):
     extra = [H / ".local/share/mise/shims", H / ".local/bin", H / ".grok/bin"]
     path = os.pathsep.join([str(d) for d in extra] + [os.environ.get("PATH", "")])
@@ -109,8 +122,7 @@ def json_entry(agent, rel, keypath, value, create=True):
         return report(agent, f"MISSING ({rel})")
     backup(p)
     node[keypath[-1]] = value
-    p.write_text(json.dumps(data, indent=2) + "\n")
-    os.chmod(p, 0o600)
+    write_private(p, json.dumps(data, indent=2) + "\n")
     report(agent, f"added ({rel})")
 
 
@@ -137,13 +149,13 @@ def toml_append(agent, rel, test, block, create=False):
     text = p.read_text() if p.exists() else ""
     new = text.rstrip("\n") + ("\n\n" if text.strip() else "") + block
     tomllib.loads(new)  # never write an invalid file
-    p.write_text(new)
-    os.chmod(p, 0o600)
+    write_private(p, new)
     report(agent, f"added ({rel})")
 
 
 def main():
     global URL
+    os.umask(0o077)
     URL = os.environ.get("PROXMOX_MCP_URL") or default_url()
     key = ""
     if not CHECK:
@@ -210,9 +222,8 @@ def main():
             report("hermes", "MISSING (.hermes/config.yaml)")
         else:
             backup(hy)
-            hy.write_text(txt.rstrip("\n") + f'\n\nmcp_servers:\n  {NAME}:\n    url: "{URL}"\n'
+            write_private(hy, txt.rstrip("\n") + f'\n\nmcp_servers:\n  {NAME}:\n    url: "{URL}"\n'
                           f'    headers:\n      Authorization: "{auth}"\n')
-            os.chmod(hy, 0o600)
             report("hermes", "added (.hermes/config.yaml)")
 
     devin = which("devin")
@@ -225,9 +236,10 @@ def main():
         elif CHECK:
             report("devin", "MISSING")
         else:
-            rc, out = run([devin, "mcp", "add", "-s", "user", "-t", "http", NAME, URL,
-                           "-H", f"Authorization: {auth}"])
-            report("devin", "added" if rc == 0 else "FAILED: " + out.replace(key, "<key>")[-200:])
+            # The devin CLI only takes headers in argv (visible in ps / shell history):
+            # never pass the key there. Add it by hand in devin's MCP settings.
+            report("devin", f"SKIP: add by hand ({NAME}, {URL}, Authorization header): "
+                            "the devin CLI would expose the key in argv")
 
     print("\n".join(results))
     if not CHECK:
