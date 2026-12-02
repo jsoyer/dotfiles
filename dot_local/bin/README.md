@@ -1121,6 +1121,13 @@ agentsvc status herdr
 One uniform scheme, tab-completable on the stack name. The earlier two-letter
 aliases (`mhs`, `cwl`, `hu`…) were dropped in favour of this.
 
+## Proxmox MCP (`proxmox-mcp-add`)
+
+`proxmox-mcp-add` registers the tailnet Proxmox MCP server (`proxmox`) in every agent
+config of the current user (claude, codex, opencode, gemini, cursor-agent, copilot, omp,
+grok, vibe, hermes, devin). The Bearer key is read from stdin, never stored in this
+repo; `--check` changes nothing. See [docs/PROXMOX_MCP.md](../../docs/PROXMOX_MCP.md).
+
 ## Agent host (shared base for Orca / T3 Code / Paseo / Happy Agent)
 
 One recipe for every headless agent host (Proxmox LXC). Only one or two of them
