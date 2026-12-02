@@ -20,7 +20,7 @@
 # There is no t3-gui wrapper: the desktop app is a cask / AppImage, not a service.
 # Optional headless browser support is upstream's: `sudo t3 browser setup`.
 #
-# Alerts go through agent-alert (ntfy or Telegram): `agent-alert --configure`, then
+# Alerts go through agent-alert (Telegram): `agent-alert --configure`, then
 # `agent-alert --test`; journal only until configured. See t3-health.
 #
 # Usage:

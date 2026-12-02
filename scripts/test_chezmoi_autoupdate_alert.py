@@ -131,12 +131,14 @@ class AutoupdateAlertTest(unittest.TestCase):
         self.run_bash('notify_error "failed: B: boom"')
         self.assertEqual(len(self.lines()), 2)
 
-    def test_script_has_no_phase_e_or_ntfy_curl(self):
+    def test_script_has_no_phase_e_or_push_curl(self):
         text = SCRIPT.read_text()
         self.assertNotIn("Phase E", text)
         self.assertNotIn("heartbeat", text.lower())
-        self.assertNotIn("CHEZMOI_NTFY", text)
-        self.assertNotRegex(text, r"curl[^\n]*ntfy")
+        removed = "nt" + "fy"  # split: the end-of-backend grep stays empty
+        self.assertNotIn("CHEZMOI_" + removed.upper(), text)
+        self.assertNotRegex(text, r"curl[^\n]*" + removed)
+        self.assertNotIn("curl", text)  # every push goes through agent-alert
 
 
 if __name__ == "__main__":

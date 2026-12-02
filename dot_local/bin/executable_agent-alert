@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
 #
 # agent-alert — Backend-agnostic push alert for the agent stacks (orca-health,
-# t3-health, paseo-health, agents-update, chezmoi-autoupdate). Sends to ntfy,
-# Telegram, or both (double send during the migration).
+# t3-health, paseo-health, agents-update, chezmoi-autoupdate). Sends to Telegram;
+# the backend list stays open so another channel can be added later.
 #
 # Usage:
 #   agent-alert [--category C] [--title T] [--priority low|default|high] [--tags a,b] [--strict] "message"
 #   echo "message" | agent-alert --title T      message from stdin when no argument
 #   agent-alert --configure [--system]          write the config (0600), prompts, secrets via read -s
 #   agent-alert --test [--category C]           send a test alert, one status line per backend (exit 1 on failure)
+#   agent-alert --configure --system            same, for /etc/agent-alert.conf (root:root 0600)
 #
 # Categories: fleet, agents, chezmoi, media (default: agents). Unknown -> exit 2.
 #   On Telegram a category maps to a forum topic of the supergroup.
 #
 # Config, first readable wins:
-#   $AGENT_ALERT_CONF, ~/.config/agent-alert.conf, /etc/agent-alert.conf,
-#   /etc/orca-alert.conf (legacy). A file that holds a token and is group/world
-#   accessible is skipped with a warning (fix: chmod 600).
+#   $AGENT_ALERT_CONF, ~/.config/agent-alert.conf, /etc/agent-alert.conf.
+#   A file that holds a token and is group/world accessible is skipped with a
+#   warning (fix: chmod 600). The legacy /etc/orca-alert.conf is no longer read.
 # Keys:
-#   ALERT_BACKEND=ntfy,telegram,none   comma list, each backend sent independently.
-#                                      default: ntfy when a URL is set, else telegram
-#                                      when token + chat are set, else none.
-#                                      none combined with another backend is ignored.
-#   ALERT_NTFY_URL / ALERT_NTFY_TOKEN  (legacy ORCA_ALERT_URL / ORCA_ALERT_TOKEN accepted)
+#   ALERT_BACKEND=telegram|none        comma list, each backend sent independently.
+#                                      default: telegram when token + chat are set,
+#                                      else none. none combined with another backend
+#                                      is ignored. A removed or unknown entry warns.
 #   ALERT_TELEGRAM_BOT_TOKEN           send-only bot token
 #   ALERT_TELEGRAM_CHAT_ID             supergroup id, -100 followed by digits (fallback: TG_CHAT_ID)
 #   ALERT_TELEGRAM_THREAD_FLEET|AGENTS|CHEZMOI|MEDIA   topic id per category
@@ -31,6 +31,9 @@
 # Telegram text is plain text: "[host] [URGENT] title" + newline + message, 3900 chars max.
 # Token-looking strings in title and message are replaced by [MASKED] before sending.
 # Backend none: message to stderr (journal) only, exit 0.
+# No usable backend while the config still holds legacy keys (an old *_URL push
+# endpoint, the removed backend) or an unknown entry: logged ERROR + message to
+# stderr, exit 0 (--strict -> 1). An alert is never dropped silently.
 # Secrets never reach argv (curl --config - on stdin) and are never printed.
 # A send failure warns and exits 0 so an alert never fails its caller; --strict -> 1.
 #
@@ -62,11 +65,14 @@ case "$PRIO" in low|default|high) : ;; *) warn "invalid priority: $PRIO"; exit 2
 case " $CATEGORIES " in *" $CATEGORY "*) : ;; *) warn "invalid category: $CATEGORY (one of: $CATEGORIES)"; exit 2 ;; esac
 CAT_UP="$(printf '%s' "$CATEGORY" | tr '[:lower:]' '[:upper:]')"
 
-TOKEN_RE='^[[:space:]]*(ALERT_NTFY_TOKEN|ALERT_TELEGRAM_BOT_TOKEN|ORCA_ALERT_TOKEN)='
+TOKEN_RE='^[[:space:]]*[A-Z_]*TOKEN='
+# Keys of the removed push backend (and its ORCA_ALERT_* ancestor): detected to fail loud.
+LEGACY_RE='^[[:space:]]*(ORCA_ALERT|ALERT_[A-Z]+)_URL='
+LEGACY_CONF="${AGENT_ALERT_LEGACY_CONF:-/etc/orca-alert.conf}"   # override: tests only, never sourced
 CHAT_RE='^-100[0-9]{5,}$'
 THREAD_RE='^[0-9]{1,10}$'
 TGTOKEN_RE='^[0-9]{6,}:[A-Za-z0-9_-]{30,}$'
-CONF_USED=""
+CONF_USED=""; LEGACY=0
 
 # Octal permission bits of a file: GNU stat first, BSD (macOS) stat as fallback.
 file_mode() {
@@ -80,43 +86,32 @@ file_mode() {
 load_conf() {
   local f mode
   for f in "${AGENT_ALERT_CONF:-}" "${HOME:-/nonexistent}/.config/agent-alert.conf" \
-           /etc/agent-alert.conf /etc/orca-alert.conf; do
+           /etc/agent-alert.conf; do
     [[ -n "$f" && -r "$f" ]] || continue
     mode="$(file_mode "$f")" || mode=777   # unknown permissions: treat as unsafe
     if (( (8#$mode & 8#077) != 0 )) && grep -Eq "$TOKEN_RE" "$f"; then
       warn "skipping ${f}: holds a token but is mode ${mode} (chmod 600)"
       continue
     fi
+    grep -Eq "$LEGACY_RE" "$f" && LEGACY=1
     # shellcheck source=/dev/null
     . "$f"; CONF_USED="$f"; return 0
   done
+  [[ -r "$LEGACY_CONF" ]] && LEGACY=1
   return 1
 }
 
 # Escape a value for a double-quoted curl --config string (no raw newlines).
 cesc() { printf '%s' "$1" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
-# Replace anything that looks like a Telegram bot token or a legacy tk_ token.
+# Replace anything that looks like a Telegram bot token or a legacy tk_ access token.
 mask_tokens() {
   printf '%s' "$1" | sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{30,}/[MASKED]/g; s/tk_[A-Za-z0-9_-]{6,}/[MASKED]/g'
 }
 
-BODYFILE=""; TGFILE=""; TGFILE2=""; RESPFILE=""
-cleanup() { rm -f "$BODYFILE" "$TGFILE" "$TGFILE2" "$RESPFILE"; }
+TGFILE=""; TGFILE2=""; RESPFILE=""
+cleanup() { rm -f "$TGFILE" "$TGFILE2" "$RESPFILE"; }
 trap cleanup EXIT
-
-send_ntfy() {
-  local url="${ALERT_NTFY_URL:-${ORCA_ALERT_URL:-}}" tok="${ALERT_NTFY_TOKEN:-${ORCA_ALERT_TOKEN:-}}" np="$PRIO"
-  [[ -n "$url" ]] || { warn "ntfy backend without ALERT_NTFY_URL"; return 1; }
-  [[ "$PRIO" == high ]] && np="urgent"
-  {
-    printf 'url = "%s"\n' "$(cesc "$url")"
-    [[ -z "$tok" ]] || printf 'header = "Authorization: Bearer %s"\n' "$(cesc "$tok")"
-    printf 'header = "Title: %s"\nheader = "Priority: %s"\n' "$(cesc "$TITLE")" "$np"
-    [[ -z "$TAGS" ]] || printf 'header = "Tags: %s"\n' "$(cesc "$TAGS")"
-    printf 'data-binary = "@%s"\n' "$BODYFILE"
-  } | curl -fsS --max-time 10 --config - >/dev/null
-}
 
 # Resolved once per run by resolve_telegram: TG_TOKEN TG_CHAT TG_THREAD.
 TG_TOKEN=""; TG_CHAT=""; TG_THREAD=""
@@ -186,14 +181,8 @@ send_telegram() {
 }
 
 # --- configure ----------------------------------------------------------------
-# Keep the ntfy keys already present in the target (verbatim, only safe lines).
-existing_ntfy_lines() {
-  [[ -f "$1" ]] || return 0
-  grep -E '^(ALERT_NTFY_URL|ALERT_NTFY_TOKEN|ORCA_ALERT_URL|ORCA_ALERT_TOKEN)="[^"$`\\]*"$' "$1" || true
-}
-
 configure() {
-  local target="${HOME}/.config/agent-alert.conf" backend url tok chat c th ntfy_keep="" lines=""
+  local target="${HOME}/.config/agent-alert.conf" backend tok chat c th lines=""
   if [[ "$SYSTEM" -eq 1 ]]; then
     target=/etc/agent-alert.conf
     if [[ "$EUID" -ne 0 ]]; then
@@ -206,10 +195,9 @@ configure() {
       exec sudo -E "$self" --configure --system
     fi
   fi
-  printf 'Backend [telegram/ntfy/none] (default telegram): '; read -r backend
+  printf 'Backend [telegram/none] (default telegram): '; read -r backend
   backend="${backend:-telegram}"
   mkdir -p "$(dirname "$target")"
-  ntfy_keep="$(existing_ntfy_lines "$target")"
   umask 077
   if [[ -f "$target" ]]; then
     cp "$target" "${target}.bak" && chmod 600 "${target}.bak"   # may hold a token: never 0644
@@ -226,17 +214,9 @@ configure() {
         [[ -z "$th" ]] || lines="${lines}ALERT_TELEGRAM_THREAD_$(printf '%s' "$c" | tr '[:lower:]' '[:upper:]')=\"${th}\""$'\n'
       done
       {
-        if [[ -n "$ntfy_keep" ]]; then printf 'ALERT_BACKEND="ntfy,telegram"\n%s\n' "$ntfy_keep"
-        else printf 'ALERT_BACKEND="telegram"\n'; fi
+        printf 'ALERT_BACKEND="telegram"\n'
         printf 'ALERT_TELEGRAM_BOT_TOKEN="%s"\nALERT_TELEGRAM_CHAT_ID="%s"\n%s' "$tok" "$chat" "$lines"
       } > "$target" ;;
-    ntfy)
-      printf 'ntfy topic URL: '; read -r url
-      printf 'Access token (hidden, empty for none): '; read -rs tok; echo
-      [[ "$url" =~ ^https?://[^[:space:]\"\'\\$\`]+$ ]] || { warn "invalid URL"; return 1; }
-      [[ -z "$tok" || "$tok" =~ ^[A-Za-z0-9_-]+$ ]] || { warn "invalid token format"; return 1; }
-      printf 'ALERT_BACKEND="ntfy"\nALERT_NTFY_URL="%s"\n' "$url" > "$target"
-      [[ -z "$tok" ]] || printf 'ALERT_NTFY_TOKEN="%s"\n' "$tok" >> "$target" ;;
     none) printf 'ALERT_BACKEND="none"\n' > "$target" ;;
     *) warn "unknown backend: $backend"; return 1 ;;
   esac
@@ -255,8 +235,7 @@ fi
 load_conf || true
 BACKEND="${ALERT_BACKEND:-}"
 if [[ -z "$BACKEND" ]]; then
-  if [[ -n "${ALERT_NTFY_URL:-${ORCA_ALERT_URL:-}}" ]]; then BACKEND=ntfy
-  elif [[ -n "${ALERT_TELEGRAM_BOT_TOKEN:-}" && -n "${ALERT_TELEGRAM_CHAT_ID:-${TG_CHAT_ID:-}}" ]]; then BACKEND=telegram
+  if [[ -n "${ALERT_TELEGRAM_BOT_TOKEN:-}" && -n "${ALERT_TELEGRAM_CHAT_ID:-${TG_CHAT_ID:-}}" ]]; then BACKEND=telegram
   else BACKEND=none; fi
 fi
 
@@ -265,9 +244,9 @@ BLIST=""; UNKNOWN=0
 set -f
 for b in $(printf '%s' "$BACKEND" | tr ',' ' '); do
   case "$b" in
-    ntfy|telegram) case " $BLIST " in *" $b "*) : ;; *) BLIST="${BLIST:+$BLIST }$b" ;; esac ;;
+    telegram) case " $BLIST " in *" $b "*) : ;; *) BLIST="${BLIST:+$BLIST }$b" ;; esac ;;
     none) : ;;
-    *) warn "unknown ALERT_BACKEND entry: ${b}"; UNKNOWN=1 ;;
+    *) warn "unknown ALERT_BACKEND entry: ${b} (removed or unsupported, use telegram)"; UNKNOWN=1 ;;
   esac
 done
 set +f
@@ -277,24 +256,25 @@ MSG="$(mask_tokens "$MSG")"
 MSG="${MSG:0:3900}"
 
 if [[ -z "$BLIST" ]]; then
-  if [[ "$UNKNOWN" -eq 1 ]]; then
+  printf '[agent-alert] %s: %s\n' "$TITLE" "$MSG" >&2
+  # Never lose an alert quietly: a host still configured for the removed backend
+  # (or for nothing usable) gets a loud ERROR in the journal.
+  if [[ "$UNKNOWN" -eq 1 || "$LEGACY" -eq 1 ]]; then
+    warn "ERROR: no usable alert backend (config=${CONF_USED:-$LEGACY_CONF}), alert NOT delivered; run: agent-alert --configure (or sudo agent-alert --configure --system)"
     [[ "$STRICT" -eq 1 ]] && exit 1
     exit 0
   fi
-  printf '[agent-alert] %s: %s\n' "$TITLE" "$MSG" >&2
   [[ "$ACTION" == "test" ]] && warn "backend=none config=${CONF_USED:-none} nothing was sent"
   exit 0
 fi
 
 command -v curl >/dev/null 2>&1 || { warn "curl not found"; [[ "$STRICT" -eq 1 ]] && exit 1; exit 0; }
-BODYFILE="$(mktemp)"; chmod 600 "$BODYFILE"
 TGFILE="$(mktemp)"; chmod 600 "$TGFILE"
 TGFILE2="$(mktemp)"; chmod 600 "$TGFILE2"
 RESPFILE="$(mktemp)"; chmod 600 "$RESPFILE"
-printf '%s' "$MSG" > "$BODYFILE"
 resolve_telegram
 
-send_one() { case "$1" in ntfy) send_ntfy ;; telegram) send_telegram ;; *) return 1 ;; esac; }
+send_one() { case "$1" in telegram) send_telegram ;; *) return 1 ;; esac; }
 
 FAILED=0
 for b in $BLIST; do

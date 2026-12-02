@@ -447,7 +447,7 @@ if [[ "${STATUS}" == "error" ]]; then
             2>>"${LOG_FILE}" || true
     fi
 
-    # D2. Remote alert (Telegram/ntfy via agent-alert, rate limited)
+    # D2. Remote alert (Telegram via agent-alert, rate limited)
     notify_error "${_error_summary}"
 else
     clear_alert_state

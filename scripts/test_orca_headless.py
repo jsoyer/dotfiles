@@ -160,13 +160,18 @@ class OrcaServerHardening(unittest.TestCase):
         # Own table only: never flush someone else's ruleset.
         self.assertNotIn("flush ruleset", SETUP)
 
-    def test_alerts_support_a_protected_ntfy(self):
-        # The bearer header now lives in the shared agent-alert (token passed on
-        # stdin to curl, never argv); callers must route through it.
+    def test_alerts_go_through_telegram_agent_alert(self):
+        # Sprint 4 of the Telegram migration (changed established expectation):
+        # the shared agent-alert sends to Telegram only (token on curl's stdin,
+        # never argv); the legacy root file is no longer read, only reported, and
+        # its ORCA_ALERT_* keys make agent-alert fail loud instead of sending.
         alert = (ROOT / "dot_local/bin/executable_agent-alert").read_text()
-        self.assertIn("Authorization: Bearer", alert)
-        self.assertIn("ORCA_ALERT_TOKEN", alert)  # legacy key still honored
-        self.assertIn("/etc/orca-alert.conf", alert)  # legacy file still read
+        self.assertIn("api.telegram.org/bot%s/sendMessage", alert)
+        self.assertIn("--config -", alert)
+        self.assertNotIn("Authorization: Bearer", alert)
+        self.assertIn("ORCA_ALERT", alert)  # detected to fail loud, never sent
+        self.assertIn("/etc/orca-alert.conf", alert)
+        self.assertIn("/etc/agent-alert.conf; do", alert)  # last config read
         self.assertIn('"$ALERT_BIN"', HEALTH)
         self.assertIn('"$ALERT_BIN"', AGENTS)
         self.assertNotIn("curl", HEALTH)
@@ -174,7 +179,11 @@ class OrcaServerHardening(unittest.TestCase):
     def test_setup_writes_agent_alert_conf_and_keeps_legacy(self):
         self.assertIn('ALERT_CONF="/etc/agent-alert.conf"', SETUP)
         self.assertIn('LEGACY_ALERT_CONF="/etc/orca-alert.conf"', SETUP)
-        self.assertIn("legacy file kept", SETUP)
+        # No migration of the legacy keys any more: a Telegram template (0600)
+        # plus a loud pointer to `agent-alert --configure --system`.
+        self.assertNotIn('. "$LEGACY_ALERT_CONF"', SETUP)
+        self.assertIn("is no longer read: run 'sudo agent-alert --configure --system'", SETUP)
+        self.assertIn('chmod 600 "$ALERT_CONF"', SETUP)
         self.assertIn("install_helper \"$SRC_ALERT\" \"$ALERT_SCRIPT\"", SETUP)
         self.assertNotIn("rm -f \"$LEGACY_ALERT_CONF\"", SETUP)
 

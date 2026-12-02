@@ -39,7 +39,7 @@
 # changed version and the run kept the new set (no rollback). The agents' user
 # needs passwordless sudo for that (pct-bootstrap sets it up).
 #
-# Alerts go through agent-alert (ntfy or Telegram, config in
+# Alerts go through agent-alert (Telegram, config in
 # /etc/agent-alert.conf or ~/.config/agent-alert.conf; journal only when unset).
 #
 # Usage:

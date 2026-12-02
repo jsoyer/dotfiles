@@ -18,7 +18,7 @@
 #                             firewall (fails closed), After= tailscaled
 #   4. paseo-health.timer     every 10 min: /api/health must answer; two misses
 #                             in a row restart the daemon (journal + agent-alert:
-#                             ntfy or Telegram, see `agent-alert --help`)
+#                             Telegram, see `agent-alert --help`)
 #   5. agent providers        agents Paseo has no built-in entry for are added
 #                             as ACP providers when installed (cursor-agent acp,
 #                             gemini --acp, grok agent stdio, devin acp); omp is enabled
@@ -253,8 +253,8 @@ WantedBy=multi-user.target
 EOF
 
 # --- 4. Health check ------------------------------------------------------------
-# Alerts go through agent-alert (root: /etc/agent-alert.conf, legacy
-# /etc/orca-alert.conf still read). Same install rule as orca-setup: a system
+# Alerts go through agent-alert (root: /etc/agent-alert.conf; the legacy
+# /etc/orca-alert.conf is no longer read). Same install rule as orca-setup: a system
 # location, because a unit cannot run a script under /home.
 #
 # TRUST: agent-alert runs as ROOT from the health unit, so it is taken only
