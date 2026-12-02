@@ -142,7 +142,7 @@ de démantèlement hors dépôt.
 
 **Démantèlement manuel (Jérôme, hors dépôt)**
 
-- [ ] Après fusion et un cycle `chezmoi-autoupdate` : relancer `orca-setup` / `paseo-setup` sur les hôtes agents (copie root `/usr/local/bin/agent-alert`), puis `sudo agent-alert --configure --system` (Telegram seul).
+- [ ] Après fusion et un cycle `chezmoi-autoupdate` : relancer `orca-setup` / `paseo-setup` sur les hôtes agents (copie root `/usr/local/bin/agent-alert`), puis `sudo agent-alert --configure --system` (Telegram seul). Puis, comme utilisateur, `dotfiles-generated-config alert` (ou `agent-alert --configure`) pour `~/.config/agent-alert.conf` (agents-update, chezmoi-autoupdate, unités T3). **Jusque-là les alertes de l’hôte restent dans le journal seulement** (ERROR journalisée) : les champs Telegram ne se déduisent pas de l’ancienne config, aucune traduction automatique.
 - [ ] Hôtes pull : retirer `NTFY_*` de `pull.conf` et supprimer le fichier jeton ntfy.
 - [ ] Dépendances externes (`../spec.md` §20) : Watchtower, Diun, Vigil, CI `unifi-network-server`, émetteurs `infra-*` / `proxmox` / `pyload` / `fork-keeper` migrés vers Telegram.
 - [ ] TOML `media_automation` : retirer `[ntfy]`.
