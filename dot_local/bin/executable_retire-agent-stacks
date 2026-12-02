@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+#
+# retire-agent-stacks — take cursor-agent (+ cursor-worker), Orca and Happy off
+# this machine for good. Decision of 2026-12-02: only Paseo and T3 Code (plus
+# moshi) stay as agent stacks. Run by chezmoi on every Linux and macOS host
+# (run_onchange_after_20-retire-agent-stacks), safe to run by hand any time.
+#
+# What it does, only for what is actually present:
+#   cursor  cursor-uninstall -y (stops/disables cursor-worker + cursor-update,
+#           removes the units, ~/.local/bin/cursor-agent, the version store);
+#           macOS: also `brew uninstall --cask cursor-cli`.
+#   orca    Linux: orca-uninstall -y as root (stops orca-serve/-update/-health/
+#           -firewall, removes units, /opt/orca, /etc/orca, update-orca,
+#           orca-health). Keeps agent-alert and /etc/agent-alert.conf (Paseo).
+#           macOS: orca-uninstall -y (cask + tap, no --zap).
+#   happy   Linux: happy-uninstall -y as root (happy-agent + happy-health units,
+#           /usr/local/bin/happy-agent, happy-setup).
+#   leftovers  the wrappers chezmoi no longer ships (~/.local/bin/orca-setup,
+#           update-orca, cursor-setup, happy-setup, ...) are deleted; Orca's own
+#           agent skills (orca-cli, orca-per-workspace-env, computer-use) are
+#           MOVED to ~/.local/state/retire-agent-stacks/backup/, not deleted.
+#   markers ~/.local/state/install-ai/opt-out/{cursor,orca,happy}: nothing
+#           reinstalls them unless asked explicitly.
+#
+# Root steps use `sudo -n` (or run directly as root). Without passwordless sudo
+# nothing fails: the exact command to run by hand is printed and sent through
+# agent-alert. User data is never deleted (~/.cursor, ~/.config/cursor, ~/.happy,
+# ~/happy, ~/.config/orca, ...): it is listed as manual cleanup instead.
+#
+# Usage:
+#   retire-agent-stacks              remove what is present
+#   retire-agent-stacks --dry-run    print what would run, change nothing
+#   retire-agent-stacks --check      exit 0 when nothing is left, 1 otherwise
+#
+# Exit: 0 done (or nothing to do), 1 a removal step failed, 3 root steps pending
+# (no passwordless sudo). bash 3.2 compatible (stock macOS).
+#
+# Test-only overrides: RETIRE_OS (uname -s), RETIRE_SYSROOT (prefix for system
+# paths), RETIRE_EUID (id -u).
+#
+set -u
+
+DRY_RUN=0
+CHECK=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --check)   CHECK=1 ;;
+    -h|--help) sed -n '2,/^set -u$/p' "$0" | sed 's/^# \{0,1\}//; $d'; exit 0 ;;
+    *) echo "retire-agent-stacks: unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+OS="${RETIRE_OS:-$(uname -s)}"
+SYS="${RETIRE_SYSROOT:-}"
+MY_EUID="${RETIRE_EUID:-$(id -u)}"
+ME="$(id -un 2>/dev/null || echo "${USER:-}")"
+BIN="${HOME}/.local/bin"
+DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
+CONF="${XDG_CONFIG_HOME:-${HOME}/.config}"
+STATE="${XDG_STATE_HOME:-${HOME}/.local/state}"
+OPT_OUT="${STATE}/install-ai/opt-out"
+BACKUP="${STATE}/retire-agent-stacks/backup"
+# chezmoi-autoupdate runs with a minimal PATH: append (never prepend) the usual
+# locations so brew and our own scripts are found.
+PATH="${PATH}:${BIN}:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 NONINTERACTIVE=1
+
+failures=""   # one line per failed step
+pending=""    # one line per root command to run by hand
+
+log()  { printf '[retire-agent-stacks] %s\n' "$*"; }
+warn() { printf '[retire-agent-stacks] %s\n' "$*" >&2; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+any_exists() { local p; for p in "$@"; do exists "$p" && return 0; done; return 1; }
+
+# Run a user-scope step; record a failure instead of stopping.
+step() {
+  local label="$1"; shift
+  if [ "$DRY_RUN" -eq 1 ]; then log "+ $*"; return 0; fi
+  log "${label}: $*"
+  "$@" </dev/null || { failures="${failures}${label}: '$*' failed (exit $?)
+"; return 1; }
+}
+
+# Run a root step: directly as root, else sudo -n, else leave the exact command.
+root_step() {
+  local label="$1"; shift
+  if [ "$MY_EUID" -eq 0 ]; then step "$label" "$@"; return; fi
+  if [ "$DRY_RUN" -eq 1 ]; then log "+ sudo -n $*"; return 0; fi
+  if sudo -n true </dev/null >/dev/null 2>&1; then
+    step "$label" sudo -n "$@"
+  else
+    warn "${label}: no passwordless sudo — run by hand: sudo $*"
+    pending="${pending}sudo $*
+"
+  fi
+}
+
+# --- Detection ----------------------------------------------------------------
+CURSOR_UNITS_DIR="${CONF}/systemd/user"
+cursor_user_present() {
+  any_exists "${BIN}/cursor-agent" "${DATA}/cursor-agent" \
+    "${CURSOR_UNITS_DIR}/cursor-worker.service" "${CURSOR_UNITS_DIR}/cursor-worker.service.d" \
+    "${CURSOR_UNITS_DIR}/cursor-update.service" "${CURSOR_UNITS_DIR}/cursor-update.timer"
+}
+have_brew() { [ "$OS" = Darwin ] && command -v brew >/dev/null 2>&1; }
+cursor_cask_present() { have_brew && brew list --cask cursor-cli >/dev/null 2>&1; }
+orca_cask_present() {
+  have_brew || return 1
+  brew list --cask stablyai/orca/orca >/dev/null 2>&1 && return 0
+  brew tap 2>/dev/null | grep -qx 'stablyai/orca'
+}
+U="${SYS}/etc/systemd/system"
+orca_system_present() {
+  [ "$OS" = Linux ] || return 1
+  any_exists "${SYS}/opt/orca" "${SYS}/etc/orca" "${SYS}/etc/orca-alert.conf" \
+    "${U}/orca-serve.service" "${U}/orca-update.service" "${U}/orca-update.timer" \
+    "${U}/orca-health.service" "${U}/orca-health.timer" "${U}/orca-firewall.service" \
+    "${SYS}/usr/local/bin/update-orca" "${SYS}/usr/local/bin/orca-health"
+}
+happy_system_present() {
+  [ "$OS" = Linux ] || return 1
+  any_exists "${SYS}/usr/local/bin/happy-agent" "${SYS}/usr/local/bin/happy-setup" \
+    "${U}/happy-agent.service" "${U}/happy-health.service" "${U}/happy-health.timer" \
+    "${SYS}/usr/local/sbin/happy-health"
+}
+# Wrappers chezmoi deployed before and no longer ships (chezmoi never deletes them).
+LEFTOVER_WRAPPERS="cursor-setup update-cursor-agent orca-setup orca-gui orca-health orca-pair orca-version update-orca happy-setup"
+leftover_wrappers() {
+  local w
+  for w in $LEFTOVER_WRAPPERS; do exists "${BIN}/${w}" && printf '%s\n' "${BIN}/${w}"; done
+}
+# Skills the Orca app drops into the agents' skill dirs. Only Orca's own copy:
+# a directory whose SKILL.md does not mention Orca is left alone.
+orca_skills() {
+  local d s
+  for d in "${HOME}/.claude/skills" "${HOME}/.codex/skills" "${HOME}/.agents/skills"; do
+    for s in orca-cli orca-per-workspace-env computer-use; do
+      [ -d "${d}/${s}" ] && [ ! -L "${d}/${s}" ] || continue
+      grep -qi 'orca' "${d}/${s}/SKILL.md" 2>/dev/null && printf '%s\n' "${d}/${s}"
+    done
+  done
+}
+
+anything_left() {
+  cursor_user_present || cursor_cask_present || orca_cask_present \
+    || orca_system_present || happy_system_present \
+    || [ -n "$(leftover_wrappers)" ] || [ -n "$(orca_skills)" ]
+}
+
+if [ "$CHECK" -eq 1 ]; then
+  if anything_left; then log "cursor/orca/happy leftovers present"; exit 1; fi
+  log "nothing left"; exit 0
+fi
+
+write_markers() {
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  mkdir -p "$OPT_OUT" && touch "${OPT_OUT}/cursor" "${OPT_OUT}/orca" "${OPT_OUT}/happy" \
+    || failures="${failures}opt-out markers: cannot write ${OPT_OUT}
+"
+}
+
+if ! anything_left; then
+  write_markers
+  log "cursor/orca/happy: nothing left on this machine."
+  exit 0
+fi
+
+# --- cursor (user scope; services stopped by cursor-uninstall first) -----------
+if cursor_user_present; then
+  if [ -x "${BIN}/cursor-uninstall" ]; then
+    step cursor "${BIN}/cursor-uninstall" -y
+  else
+    failures="${failures}cursor: ${BIN}/cursor-uninstall missing (run chezmoi apply)
+"
+  fi
+fi
+if cursor_cask_present; then
+  step cursor brew uninstall --cask cursor-cli
+fi
+
+# --- orca ------------------------------------------------------------------------
+if orca_system_present || orca_cask_present; then
+  if [ ! -x "${BIN}/orca-uninstall" ]; then
+    failures="${failures}orca: ${BIN}/orca-uninstall missing (run chezmoi apply)
+"
+  elif [ "$OS" = Darwin ]; then
+    step orca "${BIN}/orca-uninstall" -y
+  else
+    root_step orca "${BIN}/orca-uninstall" -y
+  fi
+fi
+
+# --- happy -----------------------------------------------------------------------
+if happy_system_present; then
+  if [ -x "${BIN}/happy-uninstall" ]; then
+    root_step happy "${BIN}/happy-uninstall" -y
+  else
+    failures="${failures}happy: ${BIN}/happy-uninstall missing (run chezmoi apply)
+"
+  fi
+fi
+
+# --- leftovers -------------------------------------------------------------------
+for w in $(leftover_wrappers); do
+  step leftovers rm -f "$w"
+done
+skills="$(orca_skills)"
+if [ -n "$skills" ]; then
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  for s in $skills; do
+    dest="${BACKUP}/${stamp}$(dirname "$s" | sed "s|^${HOME}||")"
+    if [ "$DRY_RUN" -eq 1 ]; then log "+ mv ${s} ${dest}/"; continue; fi
+    mkdir -p "$dest" && mv "$s" "${dest}/" && log "skill moved: ${s} -> ${dest}/" \
+      || failures="${failures}skills: cannot move ${s}
+"
+  done
+fi
+
+write_markers
+
+# --- report ----------------------------------------------------------------------
+kept=""
+for d in "${HOME}/.cursor" "${CONF}/cursor" "${HOME}/.happy" "${HOME}/happy" \
+         "${CONF}/happy-agent" "${STATE}/happy-agent" "${CONF}/orca" \
+         "${HOME}/Library/Application Support/orca" "${STATE}/retire-agent-stacks/backup"; do
+  [ -e "$d" ] && kept="${kept}  ${d}
+"
+done
+if [ -n "$kept" ]; then
+  log "User data kept (delete by hand once you no longer need it):"
+  printf '%s' "$kept"
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then exit 0; fi
+
+if [ -n "$failures" ] || [ -n "$pending" ]; then
+  host="$(hostname 2>/dev/null || echo unknown)"
+  msg="cursor/orca/happy removal on ${host}:"
+  [ -n "$failures" ] && msg="${msg}
+failed:
+${failures}"
+  [ -n "$pending" ] && msg="${msg}
+needs root, run by hand:
+${pending}"
+  warn "$msg"
+  alert="${BIN}/agent-alert"
+  [ -x "$alert" ] || alert="$(command -v agent-alert 2>/dev/null || true)"
+  if [ -n "$alert" ]; then
+    "$alert" --category chezmoi --title "retire-agent-stacks: ${host}" "$msg" </dev/null >/dev/null 2>&1 \
+      || warn "agent-alert failed: message above stays in the log only."
+  fi
+  [ -n "$failures" ] && exit 1
+  exit 3
+fi
+
+log "cursor/orca/happy removed."
+exit 0

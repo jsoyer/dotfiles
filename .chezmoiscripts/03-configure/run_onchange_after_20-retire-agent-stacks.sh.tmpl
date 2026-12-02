@@ -1,0 +1,31 @@
+{{- $mp := index . "machine_profile" | default "" -}}
+{{- if and (or (eq .chezmoi.os "linux") (eq .chezmoi.os "darwin")) (ne $mp "toolbox") -}}
+#!/usr/bin/env bash
+# =============================================================================
+# Retire cursor-agent/cursor-worker, Orca and Happy on this machine (decision
+# 2026-12-02: only Paseo and T3 Code stay, plus moshi). The work is done by
+# ~/.local/bin/retire-agent-stacks (deployed before this `after_` script runs);
+# see its header for what is removed and what is kept.
+#
+# NEVER fails `chezmoi apply` / chezmoi-autoupdate: problems are logged and sent
+# through agent-alert by the helper; root steps without passwordless sudo are
+# reported with the exact command to run by hand.
+#
+# Toolbox containers are skipped: they share $HOME with the host, which does it.
+#
+# Re-runs whenever the helper or an uninstaller changes:
+# helper: {{ include "dot_local/bin/executable_retire-agent-stacks" | sha256sum }}
+# cursor: {{ include "dot_local/bin/executable_cursor-uninstall" | sha256sum }}
+# orca:   {{ include "dot_local/bin/executable_orca-uninstall" | sha256sum }}
+# happy:  {{ include "dot_local/bin/executable_happy-uninstall" | sha256sum }}
+# =============================================================================
+set -u
+
+helper="${HOME}/.local/bin/retire-agent-stacks"
+if [ ! -x "$helper" ]; then
+    echo "retire-agent-stacks: ${helper} missing, skipped (run it by hand once deployed)." >&2
+    exit 0
+fi
+"$helper" </dev/null || echo "retire-agent-stacks: finished with exit $? (see above; retry: ${helper})" >&2
+exit 0
+{{- end -}}
