@@ -27,11 +27,12 @@ echo "  - All AI tools configs (.claude, .codex, .qwen, .vibe, etc.)"
 echo "  - All shell caches"
 echo "  - ALL dotfiles and configs in your home directory"
 {{- if eq .machine_profile "mac-pro" }}
-echo "  - EVERYTHING inside ~/Documents and ~/Downloads"
+echo "  - EVERYTHING inside ~/Documents, ~/Downloads and ~/Applications"
+echo "    (~/Applications holds the Homebrew casks on this Mac)"
 echo ""
 echo -e "${YELLOW}Preserved: ~/Desktop, ~/Pictures, ~/Music, ~/Videos,"
-echo -e "           ~/Public, ~/Templates, ~/Library, ~/Applications"
-echo -e "           (~/Documents and ~/Downloads survive as empty dirs)${NC}"
+echo -e "           ~/Public, ~/Templates, ~/Library"
+echo -e "           (~/Documents, ~/Downloads and ~/Applications survive as empty dirs)${NC}"
 {{- else }}
 echo ""
 echo -e "${YELLOW}Preserved: ~/Desktop, ~/Documents, ~/Downloads, ~/Pictures,"
@@ -108,18 +109,24 @@ rm -rf "${HOME}/.cache"
 # =============================================================================
 echo -e "${RED}[7/7] Cleaning home directory...${NC}"
 
-# Dirs to preserve (macOS + Linux system dirs)
-KEEP_DIRS="Desktop|Documents|Downloads|Pictures|Music|Videos|Public|Templates|Library|Applications"
-
-# Remove all dotfiles and dirs except preserved ones
-find "${HOME}" -maxdepth 1 -mindepth 1 \
-    -not -regex ".*/\(${KEEP_DIRS}\)" \
-    -exec rm -rf {} + 2>/dev/null || true
+# Remove every entry of $HOME (dotfiles included) except the preserved dirs.
+# A `case` match, not `find -regex`: `|` is a literal in find's default regex
+# (GNU emacs syntax, BSD basic syntax), so the old pattern preserved nothing
+# and wiped ~/Desktop, ~/Library, ~/Pictures... (bash 3.2 compatible).
+for _p in "${HOME}"/* "${HOME}"/.[!.]* "${HOME}"/..?*; do
+    [ -e "$_p" ] || [ -L "$_p" ] || continue
+    case "${_p##*/}" in
+        Desktop|Documents|Downloads|Pictures|Music|Videos|Public|Templates|Library|Applications) continue ;;
+    esac
+    rm -rf "$_p" 2>/dev/null || true
+done
 {{- if eq .machine_profile "mac-pro" }}
 
-# mac-pro: Documents and Downloads are work scratch space — empty them too.
+# mac-pro: Documents and Downloads are work scratch space, and Applications
+# holds the Homebrew casks (HOMEBREW_CASK_OPTS=--appdir=~/Applications) — empty
+# them too.
 # The dirs themselves stay (macOS expects them); only their contents go.
-for _d in Documents Downloads; do
+for _d in Documents Downloads Applications; do
     [ -d "${HOME}/${_d}" ] || continue
     echo -e "${RED}      emptying ~/${_d}...${NC}"
     find "${HOME}/${_d}" -maxdepth 1 -mindepth 1 \

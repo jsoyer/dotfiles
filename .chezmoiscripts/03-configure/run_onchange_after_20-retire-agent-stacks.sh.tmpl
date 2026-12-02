@@ -26,6 +26,10 @@ if [ ! -x "$helper" ]; then
     echo "retire-agent-stacks: ${helper} missing, skipped (run it by hand once deployed)." >&2
     exit 0
 fi
+{{- if eq $mp "mac-pro" }}
+# Work MacBook Air: Orca GUI stays (used daily); cursor-agent/Happy still go.
+export RETIRE_KEEP_ORCA_GUI=1
+{{- end }}
 "$helper" </dev/null || echo "retire-agent-stacks: finished with exit $? (see above; retry: ${helper})" >&2
 exit 0
 {{- end -}}

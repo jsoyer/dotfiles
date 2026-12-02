@@ -104,18 +104,28 @@ class HerdrIsEverywhere(unittest.TestCase):
 
     def test_no_brewfile_ships_retired_orca_or_cursor_cli(self):
         # Orca and cursor-agent retired 2026-12-02; the Cursor IDE cask stays.
+        # Exception: the work MacBook Air (Brewfile_pro) keeps the Orca GUI.
         offenders = []
         for path in sorted((ROOT / "dot_private").glob("Brewfile*")):
             if path.name == "Brewfile_blacklist":
                 continue
             text = path.read_text()
-            for needle in ("stablyai/orca", 'cask "cursor-cli"'):
+            needles = ['cask "cursor-cli"']
+            if path.name != "Brewfile_pro":
+                needles.append("stablyai/orca")
+            for needle in needles:
                 if needle in text:
                     offenders.append(f"{path.name}: {needle}")
         self.assertEqual(offenders, [], offenders)
         black = _read(BLACKLIST)
-        for name in ("stablyai/orca/orca", "stablyai/orca", "cursor-cli"):
-            self.assertIn("\n" + name + "\n", black, name)
+        self.assertIn("\ncursor-cli\n", black)
+        # Blacklisting the Orca tap would untap it on the work Mac too.
+        self.assertNotIn("\nstablyai/orca", black)
+
+    def test_work_mac_keeps_orca_gui(self):
+        text = (ROOT / "dot_private" / "Brewfile_pro").read_text()
+        self.assertIn('tap "stablyai/orca"', text)
+        self.assertIn('cask "stablyai/orca/orca"', text)
 
     def test_linux_brewfiles_do_not_ship_orca_cask(self):
         offenders = []

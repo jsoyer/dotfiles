@@ -12,7 +12,9 @@
 #   orca    Linux: orca-uninstall -y as root (stops orca-serve/-update/-health/
 #           -firewall, removes units, /opt/orca, /etc/orca, update-orca,
 #           orca-health). Keeps agent-alert and /etc/agent-alert.conf (Paseo).
-#           macOS: orca-uninstall -y (cask + tap, no --zap).
+#           macOS: orca-uninstall -y (cask + tap, no --zap), except on the work
+#           MacBook Air (profile mac-pro), which keeps the Orca GUI and its
+#           skills: chezmoi passes RETIRE_KEEP_ORCA_GUI=1 there.
 #   happy   Linux: happy-uninstall -y as root (happy-agent + happy-health units,
 #           /usr/local/bin/happy-agent, happy-setup).
 #   leftovers  the wrappers chezmoi no longer ships (~/.local/bin/orca-setup,
@@ -35,6 +37,9 @@
 # Exit: 0 done (or nothing to do), 1 a removal step failed, 3 root steps pending
 # (no passwordless sudo). bash 3.2 compatible (stock macOS).
 #
+# RETIRE_KEEP_ORCA_GUI=1 keeps the macOS Orca GUI (cask, tap, Orca's agent
+# skills). Unset: read from chezmoi's machine_profile (mac-pro keeps it).
+#
 # Test-only overrides: RETIRE_OS (uname -s), RETIRE_SYSROOT (prefix for system
 # paths), RETIRE_EUID (id -u).
 #
@@ -52,6 +57,7 @@ for arg in "$@"; do
 done
 
 OS="${RETIRE_OS:-$(uname -s)}"
+KEEP_ORCA_GUI="${RETIRE_KEEP_ORCA_GUI:-}"
 SYS="${RETIRE_SYSROOT:-}"
 MY_EUID="${RETIRE_EUID:-$(id -u)}"
 ME="$(id -un 2>/dev/null || echo "${USER:-}")"
@@ -65,6 +71,17 @@ BACKUP="${STATE}/retire-agent-stacks/backup"
 # locations so brew and our own scripts are found.
 PATH="${PATH}:${BIN}:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 NONINTERACTIVE=1
+
+# Work MacBook Air (mac-pro) keeps the Orca GUI. Manual runs have no env var:
+# ask chezmoi for the profile.
+if [ -z "$KEEP_ORCA_GUI" ]; then
+  KEEP_ORCA_GUI=0
+  if [ "$OS" = Darwin ] && command -v chezmoi >/dev/null 2>&1; then
+    _mp="$(chezmoi execute-template '{{ index . "machine_profile" | default "" }}' </dev/null 2>/dev/null || true)"
+    [ "$_mp" = mac-pro ] && KEEP_ORCA_GUI=1
+  fi
+fi
+[ "$OS" = Darwin ] || KEEP_ORCA_GUI=0
 
 failures=""   # one line per failed step
 pending=""    # one line per root command to run by hand
@@ -107,6 +124,7 @@ cursor_user_present() {
 have_brew() { [ "$OS" = Darwin ] && command -v brew >/dev/null 2>&1; }
 cursor_cask_present() { have_brew && brew list --cask cursor-cli >/dev/null 2>&1; }
 orca_cask_present() {
+  [ "$KEEP_ORCA_GUI" = 1 ] && return 1
   have_brew || return 1
   brew list --cask stablyai/orca/orca >/dev/null 2>&1 && return 0
   brew tap 2>/dev/null | grep -qx 'stablyai/orca'
@@ -134,6 +152,7 @@ leftover_wrappers() {
 # Skills the Orca app drops into the agents' skill dirs. Only Orca's own copy:
 # a directory whose SKILL.md does not mention Orca is left alone.
 orca_skills() {
+  [ "$KEEP_ORCA_GUI" = 1 ] && return 0
   local d s
   for d in "${HOME}/.claude/skills" "${HOME}/.codex/skills" "${HOME}/.agents/skills"; do
     for s in orca-cli orca-per-workspace-env computer-use; do
