@@ -8,8 +8,7 @@
 # see its header for what is removed and what is kept.
 #
 # NEVER fails `chezmoi apply` / chezmoi-autoupdate: problems are logged and sent
-# through agent-alert by the helper; root steps without passwordless sudo are
-# reported with the exact command to run by hand.
+# through agent-alert by the helper. Linux system cleanup is report-only.
 #
 # Toolbox containers are skipped: they share $HOME with the host, which does it.
 #
@@ -21,6 +20,11 @@
 # =============================================================================
 set -u
 
+# Do not invoke a home-directory helper from a privileged apply.
+if [ "$EUID" -eq 0 ]; then
+    echo "retire-agent-stacks: skipped under root; run chezmoi apply as the target user." >&2
+    exit 0
+fi
 helper="${HOME}/.local/bin/retire-agent-stacks"
 if [ ! -x "$helper" ]; then
     echo "retire-agent-stacks: ${helper} missing, skipped (run it by hand once deployed)." >&2
