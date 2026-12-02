@@ -34,6 +34,8 @@
 # No usable backend while the config still holds legacy keys (an old *_URL push
 # endpoint, the removed backend) or an unknown entry: logged ERROR + message to
 # stderr, exit 0 (--strict -> 1). An alert is never dropped silently.
+# Same when a config exists but is not readable by the caller (a user-level
+# caller next to the root-only /etc/agent-alert.conf): it needs ~/.config/agent-alert.conf.
 # Secrets never reach argv (curl --config - on stdin) and are never printed.
 # A send failure warns and exits 0 so an alert never fails its caller; --strict -> 1.
 #
@@ -72,7 +74,8 @@ LEGACY_CONF="${AGENT_ALERT_LEGACY_CONF:-/etc/orca-alert.conf}"   # override: tes
 CHAT_RE='^-100[0-9]{5,}$'
 THREAD_RE='^[0-9]{1,10}$'
 TGTOKEN_RE='^[0-9]{6,}:[A-Za-z0-9_-]{30,}$'
-CONF_USED=""; LEGACY=0
+SYSTEM_CONF="${AGENT_ALERT_SYSTEM_CONF:-/etc/agent-alert.conf}"   # override: tests only
+CONF_USED=""; LEGACY=0; UNREADABLE=""
 
 # Octal permission bits of a file: GNU stat first, BSD (macOS) stat as fallback.
 file_mode() {
@@ -86,8 +89,13 @@ file_mode() {
 load_conf() {
   local f mode
   for f in "${AGENT_ALERT_CONF:-}" "${HOME:-/nonexistent}/.config/agent-alert.conf" \
-           /etc/agent-alert.conf; do
-    [[ -n "$f" && -r "$f" ]] || continue
+           "$SYSTEM_CONF"; do
+    [[ -n "$f" ]] || continue
+    if [[ ! -r "$f" ]]; then
+      # Exists but not ours to read (root-only /etc file seen by a user caller).
+      [[ -e "$f" && -z "$UNREADABLE" ]] && UNREADABLE="$f"
+      continue
+    fi
     mode="$(file_mode "$f")" || mode=777   # unknown permissions: treat as unsafe
     if (( (8#$mode & 8#077) != 0 )) && grep -Eq "$TOKEN_RE" "$f"; then
       warn "skipping ${f}: holds a token but is mode ${mode} (chmod 600)"
@@ -130,9 +138,11 @@ resolve_telegram() {
 }
 
 # stdin -> stdout, at most 3900 bytes, never ending inside a UTF-8 character.
-# Byte-wise in the C locale (bash 3.2 / macOS safe): drop a trailing incomplete sequence.
-cap_text() {
-  local LC_ALL=C s c b n back=1 need=1
+# Byte-wise in the C locale: drop a trailing incomplete sequence. Subshell body with
+# LC_ALL exported, because bash 3.2 (macOS) ignores a function-local LC_ALL.
+cap_text() (
+  export LC_ALL=C
+  local s c b n back=1 need=1
   s="$(cat; printf x)"; s="${s%x}"
   if (( ${#s} > 3900 )); then
     s="${s:0:3900}"; n=${#s}
@@ -147,7 +157,7 @@ cap_text() {
     fi
   fi
   printf '%s' "$s"
-}
+)
 
 # POST one message; $1 = topic id (may be empty), $2 = text file. Prints the HTTP code.
 tg_post() {
@@ -261,6 +271,13 @@ if [[ -z "$BLIST" ]]; then
   # (or for nothing usable) gets a loud ERROR in the journal.
   if [[ "$UNKNOWN" -eq 1 || "$LEGACY" -eq 1 ]]; then
     warn "ERROR: no usable alert backend (config=${CONF_USED:-$LEGACY_CONF}), alert NOT delivered; run: agent-alert --configure (or sudo agent-alert --configure --system)"
+    [[ "$STRICT" -eq 1 ]] && exit 1
+    exit 0
+  fi
+  # A config exists but this caller cannot read it (user-level agents-update or
+  # chezmoi-autoupdate next to the root-only /etc/agent-alert.conf).
+  if [[ -z "$CONF_USED" && -n "$UNREADABLE" ]]; then
+    warn "ERROR: ${UNREADABLE} not readable by ${USER:-$(id -un 2>/dev/null)}, alert NOT delivered; user callers need ~/.config/agent-alert.conf: run dotfiles-generated-config alert (1Password) or agent-alert --configure"
     [[ "$STRICT" -eq 1 ]] && exit 1
     exit 0
   fi

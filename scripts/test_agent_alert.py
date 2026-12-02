@@ -6,6 +6,7 @@ so we can assert payloads AND that no secret ever reaches argv (visible in `ps`)
 Python 3.9-compatible, stdlib only.
 """
 
+import os
 import re
 import shutil
 import stat
@@ -128,6 +129,52 @@ class AgentAlert(SandboxCase):
         self.assertIn("ERROR: no usable alert backend", r.stderr)
         self.assertIn("orca-alert.conf", r.stderr)
         self.assertNotIn("curl", sb.calls())
+
+    def test_unreadable_system_conf_is_reported_not_silent(self):
+        # A user-level caller (agents-update, chezmoi-autoupdate) on a host where
+        # only the root-only /etc/agent-alert.conf exists must not fall to
+        # backend=none quietly: it is told which config it is missing.
+        if os.geteuid() == 0:
+            self.skipTest("root reads mode 000 files")
+        sb = self.box()
+        system = sb.tmp / "agent-alert.conf"
+        system.write_text(TG_CONF)
+        system.chmod(0o000)
+        sb.env["AGENT_ALERT_SYSTEM_CONF"] = str(system)
+        r = sb.run("agent-alert", "--title", "T", "lost msg")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ERROR: %s not readable by" % system, r.stderr)
+        self.assertIn("alert NOT delivered", r.stderr)
+        self.assertIn("dotfiles-generated-config alert", r.stderr)
+        self.assertIn("agent-alert --configure", r.stderr)
+        self.assertIn("lost msg", r.stderr)
+        self.assertNotIn("curl", sb.calls())
+        self.assertEqual(sb.run("agent-alert", "--strict", "m").returncode, 1)
+
+    def test_unreadable_system_conf_is_fine_when_the_user_conf_works(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads mode 000 files")
+        sb = self.box()
+        system = sb.tmp / "agent-alert.conf"
+        system.write_text(TG_CONF)
+        system.chmod(0o000)
+        sb.env["AGENT_ALERT_SYSTEM_CONF"] = str(system)
+        user = sb.home / ".config/agent-alert.conf"
+        user.parent.mkdir(parents=True)
+        user.write_text(TG_CONF)
+        user.chmod(0o600)
+        r = sb.run("agent-alert", "msg")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("not readable", r.stderr)
+        self.assertIn("api.telegram.org", self.sent(sb))
+
+    def test_no_config_at_all_stays_quiet(self):
+        # Nothing configured anywhere is an explicit choice (journal only), not an error.
+        sb = self.box()
+        sb.env["AGENT_ALERT_SYSTEM_CONF"] = str(sb.tmp / "absent.conf")
+        r = sb.run("agent-alert", "msg")
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("ERROR", r.stderr)
 
     def test_telegram_payload(self):
         sb = self.box(
@@ -571,6 +618,26 @@ class AgentAlertMulti(AgentAlert):
                 raw.decode("utf-8")  # raises when a character was split
                 self.assertLessEqual(len(raw), 3900)
                 self.assertGreater(len(raw), 3800)
+
+    def test_truncation_is_byte_wise_under_a_utf8_locale(self):
+        # The caller's locale must not leak into cap_text (bash 3.2 ignores a
+        # `local LC_ALL`; the function runs in a subshell with LC_ALL exported).
+        for unit in ("\u20ac", "\U0001F600"):
+            sb = self._tg_box()
+            sb.env.update({"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
+            r = sb.run("agent-alert", "b" + unit * 4000)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            raw = (sb.stubs / "curl.body").read_bytes()
+            raw.decode("utf-8")
+            self.assertLessEqual(len(raw), 3900)
+            self.assertGreater(len(raw), 3800)
+
+    def test_cap_text_exports_the_c_locale_in_a_subshell(self):
+        text = (BIN / "executable_agent-alert").read_text()
+        start = text.index("cap_text() (")
+        body = text[start : text.index("\n)\n", start)]
+        self.assertIn("export LC_ALL=C", body)
+        self.assertNotIn("local LC_ALL", body)
 
     def test_configure_backup_is_0600(self):
         sb = self.box()

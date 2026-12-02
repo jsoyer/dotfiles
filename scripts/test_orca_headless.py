@@ -171,7 +171,8 @@ class OrcaServerHardening(unittest.TestCase):
         self.assertNotIn("Authorization: Bearer", alert)
         self.assertIn("ORCA_ALERT", alert)  # detected to fail loud, never sent
         self.assertIn("/etc/orca-alert.conf", alert)
-        self.assertIn("/etc/agent-alert.conf; do", alert)  # last config read
+        self.assertIn("SYSTEM_CONF=\"${AGENT_ALERT_SYSTEM_CONF:-/etc/agent-alert.conf}\"", alert)
+        self.assertIn("\"$SYSTEM_CONF\"; do", alert)  # last config read
         self.assertIn('"$ALERT_BIN"', HEALTH)
         self.assertIn('"$ALERT_BIN"', AGENTS)
         self.assertNotIn("curl", HEALTH)
