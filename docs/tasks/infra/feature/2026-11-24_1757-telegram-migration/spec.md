@@ -537,7 +537,7 @@ clés ; `chezmoi-autoupdate`, les stacks agents et le générateur le consomment
   `agent-alert --test` sur place. — Jérôme.
 - [ ] **Q3 :** chemin du TOML de `media_automation` sur l'hôte média (hors dépôt) —
   nécessaire seulement pour la mise en service manuelle. — Jérôme.
-- [ ] **Q4 :** `Brewfile_blacklist` empêche-t-il aussi `brew bundle` d'installer `ntfy`
+- [x] **Q4 — RÉPONDUE au sprint 4 (2026-12-02) : non, seulement `breww dump` ; `brew uninstall ntfy` manuel (voir Agent Notes du sprint 4) :** `Brewfile_blacklist` empêche-t-il aussi `brew bundle` d'installer `ntfy`
   depuis `Brewfile_personal`, ou seulement `breww dump` de le réécrire ? À vérifier
   dans `breww` au sprint 4 ; à défaut, documenter `brew uninstall ntfy` manuel.
 - [x] **Q5 — CONFIRMÉE par Jérôme le 2026-11-24 (alias `TG_*` lus en repli) — (décision à confirmer par l'utilisateur) :** schéma de clés D14 —
@@ -678,6 +678,10 @@ l'overlay `Brewfile_JeromeSacMiniM6` et son hash dans
 ## 18. Execution Log
 
 Suivi dans `progress.json`.
+
+- 2026-12-02 : **porte de bascule D16 a levée par Jérôme** — sprint 4 exécuté sans attendre
+  la grille ni les 3 jours de silence ; la grille se valide après fusion (contrôles live).
+  L'arrêt du serveur (D16 b) reste une étape manuelle de Jérôme.
 
 ## 19. Learnings
 

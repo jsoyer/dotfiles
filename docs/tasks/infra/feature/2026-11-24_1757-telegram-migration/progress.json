@@ -59,16 +59,16 @@
       "id": 4,
       "file": "sprints/04-bascule-suppression-ntfy.md",
       "title": "Bascule : suppression de ntfy",
-      "status": "not_started",
+      "status": "complete",
       "depends_on": [
         2,
         3
       ],
       "batch": 3,
       "model": "sonnet",
-      "branch": null,
+      "branch": "feat/telegram-migration",
       "merged": false,
-      "gate": "grille de bascule complète (spec.md §12, sprint 4 Gate)"
+      "gate": "levée par Jérôme le 2026-12-02 (bascule immédiate ; grille validée après fusion)"
     }
   ]
 }
