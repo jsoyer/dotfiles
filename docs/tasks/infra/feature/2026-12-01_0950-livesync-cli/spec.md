@@ -7,6 +7,9 @@
 > (`livesync-update`, crochet `agents-update`) devient la base du sprint 1 ; un seul
 > propriétaire de la charge utile (`livesync-update`) et un seul chemin
 > d'installation (D15–D18, revue en §21). Les décisions U7–U18 restent inchangées.
+> **Révision 2 (2026-12-02, décisions U20)** : Q7–Q12 tranchées ; `penelope` est le
+> seul constructeur arm64 et pousse aux Pi récepteurs ; bump d'épinglage proposé
+> chaque semaine par une PR automatique (D19), jamais fusionnée automatiquement.
 
 ## 1. What & Why
 
@@ -152,8 +155,26 @@ dont le chien de garde redémarre sous l'E/S de `npm`), garde matérielle
 (architecture, mémoire), mise à jour accrochée au passage d'`agents-update`. Ce
 code est **repris comme base du sprint 1** puis ramené aux décisions ci-dessus
 (épinglage, lockfile, Node, multi-coffres, opt-in) ; revue détaillée en §21,
-décisions D15–D18. La PR #90 visait aussi CT 205 (`orcadev`) : **candidat, à
-confirmer par Jérôme** (Q8), rien n'est installé dessus d'ici là.
+décisions D15–D18. La PR #90 visait aussi CT 205 (`orcadev`) : **non cible** (Q8,
+tranchée par U20).
+
+**U20 (2026-12-02, décisions de Jérôme sur Q7–Q12 et le bump) :** Q7, Q8, Q10, Q11,
+Q12 : défauts acceptés (clé SSH dédiée restreinte ; CT 205 `orcadev` **non cible** ;
+pas de minuterie de mise à jour ; garde réduite à la construction ; écart de la copie
+`/usr/local/bin` accepté). **Q9 modifiée** : le constructeur arm64 est **`penelope`**
+(le moins chargé ; sa mémoire doit dépasser le seuil D18 de 1 900 000 kio, contrôlé
+au §20 étape 2 par `livesync-update --check` → `build=yes`, sinon la grille s'arrête et
+la question revient à Jérôme) ; il construit la charge utile arm64 une fois et la pousse (D17)
+aux autres Pi, `looping` et `diabolo`, tous deux **récepteurs** (`build = false`) ;
+les hôtes x86_64 (CT, VM 302) et les postes continuent de construire localement
+(D20). `penelope` étant aussi l'hôte de sauvegarde, la construction tourne en basse
+priorité (`nice`/`ionice`) et `vault-git-backup` saute un passage pendant une
+construction (verrou `update.lock`). Le canari reste `looping` (récepteur).
+**Bump automatisé (D19)** : l'épinglage reste fixe, mais un workflow GitHub Actions
+hebdomadaire (`.github/workflows/livesync-bump.yml`, sprint 5) détecte un nouveau tag
+stable `*-cli`, régénère `pin.env` et `runtime/package-lock.json`, et ouvre ou met à
+jour **une seule** PR ; Jérôme fusionne à la main ; déploiement par
+`chezmoi-autoupdate`, canari `looping` d'abord.
 
 **Défauts retenus (anciennes questions, réversibles sans changer le code) :**
 - sauvegarde : une **clé de déploiement par dépôt**, détenue par l'utilisateur Unix
@@ -277,9 +298,9 @@ confirmer par Jérôme** (Q8), rien n'est installé dessus d'ici là.
 
 | Hôte | Nom `fleet.yml` | chezmoi | Mode |
 | --- | --- | --- | --- |
-| `penelope` (Pi master, **hôte de sauvegarde**) | `penelope` | oui | daemon + `vault-git-backup` |
-| `diabolo` (Pi) | `diabolo` | oui | daemon (constructeur proposé pour `looping`, Q9) |
-| `looping` (Pi, chien de garde sensible à l'E/S) | `looping` | oui | daemon, **récepteur** (`build = false`, charge utile poussée, D17) |
+| `penelope` (Pi master, **hôte de sauvegarde**, **constructeur arm64**, U20) | `penelope` | oui | daemon + `vault-git-backup` ; `push_to = ["looping", "diabolo"]` |
+| `diabolo` (Pi) | `diabolo` | oui | daemon, **récepteur** (`build = false`, poussé par `penelope`, U20) |
+| `looping` (Pi, chien de garde sensible à l'E/S, canari) | `looping` | oui | daemon, **récepteur** (`build = false`, poussé par `penelope`, D17) |
 | CT 211 (Paseo) | hors `fleet.yml` | non ⇒ amorçage A recommandé (U17) | daemon |
 | CT 210 (`t3code`, démarré à la demande : le démon rattrape au démarrage) | hors `fleet.yml` | non ⇒ amorçage A recommandé (U17) | daemon |
 | CT 207 (`openbot`) | hors `fleet.yml` | non ⇒ amorçage A recommandé (U17) | daemon |
@@ -290,7 +311,7 @@ confirmer par Jérôme** (Q8), rien n'est installé dessus d'ici là.
 | `docker`, `noxysdevbot`, `vmi3622893`, `bbh-network` | idem | — | exclus |
 | `gha-runner` | `gha-runner` | — | **exclu** (code tiers, §10) |
 | Mac de travail (`mac-pro`, géré employeur) | — | — | exclu |
-| CT 205 (`orcadev`) | hors `fleet.yml` | non | **candidat (PR #90) — à confirmer par Jérôme** (Q8) ; rien installé d'ici là |
+| CT 205 (`orcadev`) | hors `fleet.yml` | non | **non cible** (Q8 tranchée, U20 ; visé par la PR #90) |
 | `synapse` | — | — | non cible (absent de U10/U15) |
 | Windows (`desktop-*`, `tablet-*`) | — | — | plus tard (§7) |
 
@@ -312,7 +333,8 @@ GIVEN un Pi `rpi` dont les données chezmoi listent les coffres `noxys` et `jsoy
 (sinon réglages poussés par stdin, §10)
 WHEN `chezmoi apply` passe
 THEN `livesync-settings render` écrit deux réglages 0600 (depuis `op`), puis
-`livesync-setup` installe le CLI épinglé une fois, amorce chaque coffre vide par `fetch`, active
+`livesync-setup` installe le CLI épinglé une fois (construit localement, ou reçu de
+`penelope` sur un récepteur `build = false`, D17/D20), amorce chaque coffre vide par `fetch`, active
 `livesync-mirror@noxys.service` et `livesync-mirror@jsoyer.service`, et `livesync-setup --check --instance
 <coffre>` est vert pour chacun.
 
@@ -371,6 +393,8 @@ dans l'historique.
 - [ ] chezmoi : `[data.livesync]` = liste `vaults` (`name`, `path`, `mirror`, `backup`) et booléen `deny` (§11) en opt-in (liste vide par défaut, vide à la génération en profil de paquets `base` mais respectée si saisie à la main (amorçage A, U17), toujours vide en `alpine`, `freebsd`, Windows et `mac-pro`) ; sur un profil poste `mirror` est ignoré (CLI seul) ; script `run_onchange` qui, pour chaque coffre, rend les réglages par `livesync-settings` seulement si `settings.json` est absent et `op` connecté, puis appelle `livesync-setup` ; la minuterie de sauvegarde n'est rendue que pour les coffres marqués `backup = true` dans les données de l'hôte (`penelope` seulement, U7, sauf repli §20 étape 9) ; aucun nom d'hôte dans les scripts ni les unités.
 - [ ] `agent-host-setup --livesync NAME[,NAME…]` prépare chaque coffre en mode démon sur un CT (sans chezmoi : CLI installé, commande de réglages par stdin affichée) ; amorçage et activation au second passage `livesync-setup --mode daemon --instance N` (§20 étape 3) ; la liste de copie du README inclut les nouveaux scripts.
 - [ ] `vault-git-backup` : un seul hôte (`penelope`), une instance par coffre (`vault-git-backup@<coffre>.timer`, un dépôt GitHub par coffre), verrou par coffre ; **commit seul, jamais d'écriture dans le coffre** : `fetch` puis `reset --mixed origin/<branche>`, `git add` sans entrées cachées (les entrées cachées suivies restent celles d'`origin`), politique `.gitignore` des fichiers `.obsidian` porteurs de secrets appliquée dans l'index, commits étrangers signalés, `push` sans `--force` (refus ⇒ alerte, refait au passage suivant) ; `--readonly-clone PATH` pose `pushurl = DISABLED`.
+- [ ] Construction en basse priorité : `git clone`, `npm ci`, `npm run build` et `rsync` sous `nice -n 19` et, si présent (Linux), `ionice -c 3` ; `vault-git-backup run` sort en code 0 « construction en cours » tant que `update.lock` est tenu par un PID vivant (passage suivant).
+- [ ] Bump automatisé (D19) : `.github/workflows/livesync-bump.yml` (hebdomadaire + `workflow_dispatch`) détecte un tag amont stable plus récent que `pin.env`, régénère `pin.env` (tag, commit, `LIVESYNC_RUNTIME_PKG_SHA256`) et `runtime/` par `livesync-update --refresh-lock`, pousse la branche `livesync/pin-bump` et ouvre ou met à jour **une seule** PR (lien vers les notes de version amont) ; aucune fusion automatique ; la CI `validate.yml` tourne sur cette branche (`workflow_dispatch`, §12) ; aucun secret ajouté, `GITHUB_TOKEN` jamais affiché.
 - [ ] Tous les nouveaux tests sont lancés par `.github/workflows/validate.yml`.
 
 ## 7. Non-Goals
@@ -433,7 +457,12 @@ dans l'historique.
   l'active après contrôle du commit et de l'architecture ; `node_modules` (module
   natif) est donc construit sur la même architecture et la même ABI Node majeure
   (refus sinon). Rôles = données chezmoi `build`/`push_to` (§11) écrites dans
-  `~/.config/livesync-cli/update.env` ; aucun nom d'hôte dans le code.
+  `~/.config/livesync-cli/update.env` ; aucun nom d'hôte dans le code. Grille
+  (U20, D20) : `penelope` seul constructeur arm64, pousse à `looping` et `diabolo` ;
+  x86_64 et postes construisent localement. Construction et poussée sous `nice -n
+  19` + `ionice -c 3` (si présent) ; `vault-git-backup` saute un passage tant que
+  `update.lock` est tenu (pas d'attente croisée : la sauvegarde est horaire et
+  courte, la construction rare).
 - **Node (U11)** : ordre fixe — (1) `LIVESYNC_NODE` (surcharge explicite) ;
   (2) gestionnaire de paquets du système, **toujours après lecture de la version
   candidate, installé seulement si elle est ≥ `NODE_MIN`** : macOS `brew info
@@ -495,6 +524,8 @@ dans l'historique.
 | D15 | **Un seul propriétaire de la charge utile** : `livesync-update` (repris de la PR #90) construit, teste, bascule, revient en arrière ; `livesync-setup` gère les instances et l'appelle (`--install`), ne construit jamais ; disposition unique `~/.local/lib/livesync-cli/{src/<tag>,releases/<release>,current,previous}` ; migration des dispositions PR #90 et `install.sh` | Moyen | Garder `update-livesync-cli` + construction dans `livesync-setup` (plan du 2026-12-01) ; garder la disposition de la PR #90 (`livesync-cli-<tag>`) | Deux chemins de construction divergeraient (lockfile, Node, commit) ; le code de la PR #90 existe et est testé ; `previous` garde un retour arrière que la PR #90 supprimait |
 | D16 | Déclencheurs du bump : script chezmoi `run_onchange` (hash de `pin.env`), crochet `ExecStopPost` d'`agents-update` (PR #90), action manuelle ; **pas** de `update-livesync-cli.timer` ; `update_hook` informatif dans `--check`, hors définition de « vert » | Bas | Minuterie hebdomadaire propre | Le bump n'a lieu qu'au changement de `pin.env`, apporté par chezmoi ou la recopie (amorçage B) ; une minuterie ne ferait que relire le même fichier ; `agents-update` tourne déjà sur les hôtes d'agents (Q10) |
 | D17 | Hôte fragile = **récepteur** : `LIVESYNC_BUILD=0`, la charge utile est poussée par un constructeur (`LIVESYNC_PUSH_TO`) puis activée par `livesync-update --activate-pushed` (commit, release et architecture vérifiés, `node-path` réécrit) ; rôles = données chezmoi `build`/`push_to` → `update.env` | Moyen | Archive `--from-bundle`/`--make-bundle` copiée à la main (plan du 2026-12-01) ; construire quand même sur `looping` | Repris de la PR #90 (déjà essayé sur `looping`) ; automatique au bump ; la vérification côté récepteur garde l'épinglage ; une clé SSH non interactive par constructeur (Q7) |
+| D19 | **Bump d'épinglage proposé automatiquement** : workflow hebdomadaire `livesync-bump.yml` → une seule PR `livesync/pin-bump` (tag stable, commit, SHA, lockfile régénéré), fusion **manuelle** ; CI déclenchée par `workflow_dispatch` de `validate.yml` avec le `GITHUB_TOKEN` (aucun PAT) | Bas | Bump manuel seul ; PAT/App GitHub pour que la PR déclenche `pull_request` (modèle `RELEASE_PAT` d'`aictx-auto-release.yml`) ; fusion automatique | Les PR créées par `GITHUB_TOKEN` ne déclenchent pas `pull_request`, mais `workflow_dispatch` est l'exception documentée ; aucun secret longue durée à gérer ; le bump reste relu (U19, D1) |
+| D20 | **Un seul constructeur arm64** (`penelope`), poussée aux Pi ; x86_64 et postes construisent chacun localement | Bas | Constructeur x86_64 unique poussant aux CT/VM ; chaque Pi construit | Les Pi fragiles (`looping`) ne construisent plus ; un constructeur x86 unique ajouterait clés SSH et dépendance à un hôte allumé pour 4 hôtes au plus, sans gain mesuré (KISS) ; la poussée exige même OS + architecture |
 | D18 | Garde matérielle **réduite à la construction** : architecture hors liste ⇒ rien ; mémoire < 1 900 000 kio ⇒ pas de construction locale, récepteur possible ; mémoire lue sous Linux et macOS | Bas | Garde de la PR #90 (saute tout, y compris l'activation ; `/proc/meminfo` seulement) | Un Pi de 2 Gio peut faire tourner le démon sans pouvoir construire ; la PR #90 sautait toujours sur macOS (Q11) |
 
 ## 10. Security Boundaries
@@ -602,7 +633,8 @@ dans l'historique.
 | Deux synchroniseurs (Syncthing + démon) | `.stfolder` dans le coffre ou un parent ⇒ code 4 ; Syncthing retiré au sprint 0 | Syncthing configuré sans `.stfolder` (non détecté) |
 | Phrase E2EE sur chaque hôte | `settings.json` 0600 par coffre (répertoire 0700), un utilisateur CouchDB CLI par coffre, `varonis` exclu des hôtes sans écran (U14) | Compromettre un hôte = lire ses coffres (accepté, §10) |
 | LevelDB natif sur arm64 | Vérifié au sprint 2 (Q5) ; échec ⇒ code 1, message nommant la dépendance | Dépendance de compilation ajoutée à la main si aucun binaire précompilé |
-| Poussée SSH constructeur → récepteur (D17) | Destinations = données (`push_to`, motif `^[A-Za-z0-9._@-]+$`) ; `ssh -o BatchMode=yes` (jamais d'invite) ; le récepteur n'active que **sa** release épinglée au bon commit et à la bonne architecture (code 4 sinon) ; aucun secret transféré (`dist/`, `node_modules`, `COMMIT`, pas de réglages) | Le constructeur détient une clé qui ouvre un shell sur le récepteur (Q7 : clé dédiée restreinte par `command=` recommandée) |
+| Poussée SSH constructeur → récepteur (D17) | Destinations = données (`push_to`, motif `^[A-Za-z0-9._@-]+$`) ; `ssh -o BatchMode=yes` (jamais d'invite) ; le récepteur n'active que **sa** release épinglée au bon commit et à la bonne architecture (code 4 sinon) ; aucun secret transféré (`dist/`, `node_modules`, `COMMIT`, pas de réglages) | Le constructeur (`penelope`) détient une clé qui ouvre un shell sur les récepteurs (Q7 tranchée, U20 : clé dédiée `restrict` + `from=`, sans `command=` forcée car `rsync` et `--activate-pushed` partagent la clé ; risque accepté) |
+| Workflow de bump (D19) | `permissions: {}` au niveau du workflow, job : `contents: write`, `pull-requests: write`, `actions: write` seulement ; `GITHUB_TOKEN` passé par `env: GH_TOKEN` aux seules étapes `gh`, jamais en argv ni `echo` ; tag amont validé par motif avant tout usage shell (jamais d'interpolation `${{ }}` de données amont dans `run:`) ; pousse seulement `livesync/pin-bump` ; aucune fusion automatique | Un lockfile amont malveillant passe en PR : relu par Jérôme, canari `looping` |
 | Copie du crochet dans `/usr/local/bin` (PR #90) | `--check` affiche `updater=stale` si elle diffère de `~/.local/bin/livesync-update` ; `agents-update` la recopie à chaque passage | Écart entre deux passages d'`agents-update` (Q12) |
 
 ## 11. Data Model
@@ -817,6 +849,28 @@ triviale.
   l'index, `add` sans entrées cachées, gardes, commit, `push` sans forçage (D14) ;
   codes 0, 1 (échec ou push refusé, alerte, refait au passage suivant), 2 usage,
   4 refus (`run` sans `backup.env`, c.-à-d. coffre non confié à cet hôte ; canari de secret hors politique ; chemin `WORK_ONLY_DIRS` ; suppression massive = au moins une de : plus de 20 fichiers suivis non cachés supprimés, plus de 10 % d'entre eux, ou disparition d'un dossier de premier niveau présent dans `HEAD` ; `init` sur un autre `origin` ou URL à identifiants ; instance non démon) ; `run` sort en code 0 silencieux si `opt-out` ou `opt-out.d/<instance>` existe (§11).
+- **`livesync-bump.yml`** (D19, sprint 5) : `on: schedule` (`cron: '17 5 * * 1'`) +
+  `workflow_dispatch` ; `permissions: {}` au niveau du workflow, au job exactement
+  `contents: write`, `pull-requests: write`, `actions: write` (§10) ;
+  `concurrency: livesync-bump` ; étapes : lire `pin.env` ;
+  tags amont (`gh api --paginate repos/vrtmrz/obsidian-livesync/tags`) filtrés par
+  `^[0-9]+\.[0-9]+\.[0-9]+(-patch[0-9]+)?-cli$` (pré-versions exclues), plus grand
+  par tri numérique en Python (pas `sort -V`) ; pas plus récent ⇒ fin, code 0 ;
+  sinon commit du tag (`gh api repos/…/commits/<tag> --jq .sha`, 40 hex), réécriture
+  de `LIVESYNC_TAG`/`LIVESYNC_COMMIT` dans `pin.env`, `actions/setup-node` (Node 22),
+  `LIVESYNC_SHARE=$PWD/dot_local/share/livesync-cli bash
+  dot_local/bin/executable_livesync-update --refresh-lock` (package.json, lockfile,
+  SHA), `python3 scripts/test_livesync_update.py` ; commit `chore(livesync): bump
+  pin to <tag>` sur `livesync/pin-bump` (repartie de `main`, poussée par `git push
+  --force-with-lease`, **seule** poussée forcée admise du dépôt : branche du robot
+  `livesync/pin-bump` seulement, jamais `main` ; testé au sprint 5 ; l'invariant « Pas
+  de push forcé » ne vise que `vault-git-backup`) ; PR ouverte si aucune n'existe
+  (`gh pr list --head livesync/pin-bump --state open`), sinon titre et corps mis à
+  jour ; corps : lien `https://github.com/vrtmrz/obsidian-livesync/releases/tag/<tag>`,
+  diff des dépendances de `runtime/package.json`, rappel « fusion manuelle, canari
+  `looping` d'abord » ; enfin `gh workflow run validate.yml --ref livesync/pin-bump`.
+  Interdits (test) : `gh pr merge`, `--auto`, `secrets.`. Prérequis manuel : réglage
+  du dépôt « Allow GitHub Actions to create and approve pull requests » activé.
 - **agentsvc** : cible `livesync` (unités `livesync-mirror@*.service`,
   `vault-git-backup@.timer`, portée `--user`) ; `agentsvc update livesync` =
   `livesync-update`.
@@ -834,6 +888,7 @@ triviale.
 | --- | --- | --- | --- |
 | Version épinglée | `pin.env` | tag `*-cli` + SHA 40 hex | `grep -qE '^LIVESYNC_COMMIT=[0-9a-f]{40}$' dot_local/share/livesync-cli/pin.env` |
 | Charge utile : un seul propriétaire, un seul chemin | `livesync-update` | D15 | `python3 scripts/test_livesync_update.py` + `grep` (INVARIANTS.md) |
+| Bump proposé, jamais fusionné automatiquement | `livesync-bump.yml` | D19 | `grep` + `python3 scripts/test_livesync_chezmoi.py` (INVARIANTS.md) |
 | Aucun secret LiveSync dans le dépôt | §10 | pas de `couchDB_PASSWORD` avec valeur, pas de `passphrase` non vide | `git grep` (INVARIANTS.md) |
 | Pas de démon sur un poste | modèle chezmoi + `livesync-setup` | liste §12 | `python3 scripts/test_livesync_chezmoi.py` |
 | Opt-out définitif | `livesync-uninstall` | marqueur | `python3 scripts/test_livesync_cli.py` |
@@ -869,26 +924,26 @@ Restent (techniques, tranchées par les sprints) :
   modèle qui régénère `vaults = []` par-dessus des données existantes), question à
   Jérôme ; les sprints 1–4 n'en dépendent pas.
 
-Ouvertes par la fusion de la PR #90 (2026-12-02), **à trancher par Jérôme** ; le
-défaut s'applique d'ici là :
+Ouvertes par la fusion de la PR #90 (2026-12-02), **tranchées le même jour (U20)** :
 
-- [ ] **Q7 (clé SSH de poussée)** : quelle clé le constructeur utilise-t-il vers
+- [x] **Q7 (clé SSH de poussée)** (défaut accepté, U20) : quelle clé le constructeur utilise-t-il vers
   `looping` ? **Défaut** : clé dédiée sans phrase sur le constructeur, autorisée
-  sur `looping` avec `command="…/livesync-update --activate-pushed …"` +
-  `restrict` pour l'appel, et `rsync` limité à `~/.local/lib/livesync-cli/` ; tant
+  sur `looping` et `diabolo` avec `restrict` et `from="<adresse tailnet de penelope>"`
+  (pas de `command=` forcée : la même clé sert au `rsync` puis à l'appel
+  `livesync-update --activate-pushed`, qui refuse toute release non épinglée) ; tant
   qu'elle n'existe pas, le préflight SSH échoue ⇒ code 1, alerte, `looping` garde
   sa release.
-- [ ] **Q8 (CT 205 `orcadev`)** : cible démon (comme la PR #90) ou non ?
+- [x] **Q8 (CT 205 `orcadev`)** (défaut accepté, U20) : cible démon (comme la PR #90) ou non ?
   **Défaut** : non cible, aucune donnée ni `--livesync`.
-- [ ] **Q9 (constructeur de `looping`)** : `diabolo` (arm64, même famille) ?
-  **Défaut** : `diabolo` proposé, rien posé avant confirmation (`looping` reste sans
-  charge utile).
-- [ ] **Q10 (crochet au lieu de minuterie)** : accepter que le bump arrive par le
+- [x] **Q9 (constructeur de `looping`)** : **tranchée autrement (U20)** : `penelope`
+  (le moins chargé) construit l'arm64 et pousse à `looping` et `diabolo` (récepteurs) ;
+  x86_64 construit localement (D20).
+- [x] **Q10 (crochet au lieu de minuterie)** (défaut accepté, U20) : accepter que le bump arrive par le
   script chezmoi, le crochet `agents-update` et la main, sans minuterie hebdomadaire
   (D16) ? **Défaut** : oui.
-- [ ] **Q11 (garde réduite à la construction)** : accepter qu'un hôte < 2 Gio reste
+- [x] **Q11 (garde réduite à la construction)** (défaut accepté, U20) : accepter qu'un hôte < 1 900 000 kio reste
   récepteur au lieu d'être sauté entièrement (D18) ? **Défaut** : oui.
-- [ ] **Q12 (copie `/usr/local/bin`)** : accepter l'écart possible entre la copie
+- [x] **Q12 (copie `/usr/local/bin`)** (défaut accepté, U20) : accepter l'écart possible entre la copie
   du crochet et `~/.local/bin/livesync-update` entre deux passages
   d'`agents-update` (signalé par `updater=stale`) ? **Défaut** : oui.
 
@@ -921,7 +976,9 @@ défaut s'applique d'ici là :
   - `python3 scripts/test_vault_git_backup.py` (vrai `git` dans un bac à sable avec
     dépôt nu local, commits étrangers, canari, politique `.obsidian`, garde
     `Varonis/`, entrées cachées) ;
-  - `python3 scripts/test_livesync_chezmoi.py` (rendu du modèle de données pour
+  - `python3 scripts/test_livesync_chezmoi.py` (y compris le workflow
+    `livesync-bump.yml` : permissions, interdits, motif de tag, exécution simulée
+    des étapes avec faux `gh`/`npm`) ; (rendu du modèle de données pour
     chaque profil, script `run_onchange`, `.chezmoiignore.tmpl`, liste de copie CT) ;
   - tests existants : `test_t3_paseo.py`, `test_happy_setup.py`,
     `test_agent_host_setup.py`, `test_chezmoi_consistency.py`,
@@ -964,7 +1021,7 @@ Les sprints 1–5 n'en dépendent que pour les essais réels.
 | 2 | Réglages, installateur d'instances, enveloppe et désinstallation (mode `cli`) | 1 | 2 | sonnet | — | — |
 | 3 | Mode démon Linux et agentsvc | 1, 2 | 3 | sonnet | 4 | — (consomme le crochet du sprint 1) |
 | 4 | Sauvegarde GitHub unique (`vault-git-backup`) | 1, 2 (lit seulement `instance.env` ; le mode démon est simulé par un `instance.env` écrit à la main dans le bac à sable, aucun code du sprint 3 appelé) | 3 | sonnet | 3 | — |
-| 5 | Intégration chezmoi, CT, CI et documentation | 1, 2, 3, 4 | 4 | sonnet | — | hunk « étape 9 » d'`agent-host-setup` (rendu opt-in), section README (réécrite) ; hunk `.chezmoiignore.tmpl` **rejeté** |
+| 5 | Intégration chezmoi, CT d'agents, CI, bump automatisé et documentation | 1, 2, 3, 4 | 4 | sonnet | — | hunk « étape 9 » d'`agent-host-setup` (rendu opt-in), section README (réécrite) ; hunk `.chezmoiignore.tmpl` **rejeté** |
 
 (Le sprint 5 vient en dernier : il câble chezmoi, les CT et la CI pour les scripts
 des sprints 3 et 4.)
@@ -996,7 +1053,7 @@ seul, politique `.obsidian`, clones en lecture seule. **Effort :** M.
 
 ### Sprint 5 → `sprints/05-integration-chezmoi-ct-docs.md`
 **Objectif :** opt-in chezmoi, garde poste, CT via `agent-host-setup`, amorçage
-sans chezmoi (U17), CI, docs. **Effort :** M.
+sans chezmoi (U17), CI, workflow de bump `livesync-bump.yml` (D19), docs. **Effort :** M.
 
 ## 18. Execution Log
 
@@ -1012,11 +1069,12 @@ Rempli après les sprints (`/compound`).
 remplie dans `sprints/05-integration-chezmoi-ct-docs.md` :
 1. Sprint 0 fait (retrait de `Varonis/` a–c, (d) facultatif, U16 ; éléments `LiveSync-Noxys`,
    `LiveSync-Jsoyer`, `LiveSync-Varonis` ; bases, utilisateurs CLI, clés, règles).
-2. Pi canari (`looping`, récepteur D17) : d'abord Q7/Q9 (clé de poussée, constructeur
-   `diabolo` proposé) ; `build = false` dans les données de `looping`,
-   `push_to = ["looping"]` dans celles du constructeur, `chezmoi apply` sur le
-   constructeur (construction + poussée, aucun `npm` sur `looping`) ; puis sur
-   `looping` `chezmoi apply` → `livesync-setup --check --instance
+2. Constructeur puis Pi canari (`looping`, récepteur D17, U20) : clé de poussée
+   dédiée de `penelope` autorisée sur `looping` (Q7) ; données de `penelope` :
+   `noxys`, `jsoyer` en `mirror = false` (CLI seulement avant la porte 2b) et
+   `push_to = ["looping"]` ; `chezmoi apply` sur `penelope` (construction en basse
+   priorité + poussée, aucun `npm` sur `looping`) ; `build = false` dans les données
+   de `looping` ; puis sur `looping` `chezmoi apply` → `livesync-setup --check --instance
    <coffre>` vert pour chaque coffre ; note créée sur le Mac visible dans
    `~/vaults/<coffre>` en ≤ 60 s ; fichier écrit sur le Pi visible dans Obsidian en
    ≤ 60 s.
@@ -1042,9 +1100,10 @@ remplie dans `sprints/05-integration-chezmoi-ct-docs.md` :
    commande affichée), lancer la commande affichée en root (`pct exec`/console)
    avant de juger le `--check` (vert exige `linger=yes`). VM 302 (`fedora-pve`,
    chezmoi) : vérifier `chezmoi data` (profil sans écran, sinon `mirror` ramené
-   à `cli`), ajouter les coffres, `chezmoi apply` ; puis `diabolo`. Même essai
-   que l'étape 2 sur chaque hôte. CT 205 (`orcadev`) : **à confirmer par Jérôme**
-   (Q8), rien d'ici là. Sur un CT en amorçage B, vérifier aussi que le crochet
+   à `cli`), ajouter les coffres, `chezmoi apply` ; puis `diabolo` (récepteur :
+   `build = false`, clé de `penelope` autorisée, `diabolo` ajouté à `push_to` de
+   `penelope`, poussée vérifiée avant son `chezmoi apply`). Même essai que l'étape 2
+   sur chaque hôte. CT 205 (`orcadev`) : non cible (U20). Sur un CT en amorçage B, vérifier aussi que le crochet
    `agents-update` existe (`update_hook=yes`, informatif).
 4. Mac : `noxys`, `jsoyer`, `varonis` en CLI ; `livesync --instance <coffre> sync` puis `livesync
    --instance <coffre> ls | head` ; aucune unité/LaunchAgent LiveSync.
@@ -1089,6 +1148,13 @@ d'hôte exposé à Internet — réglages 0600, aucun identifiant CouchDB/admin 
 que l'utilisateur CLI du coffre, ensemble de coffres restreint au besoin des
 agents (`noxys`, `jsoyer` au plus ; **jamais `varonis`**). Le VPS produit garde `deny = true`. `penelope`
 reste le pousseur de sauvegarde quel que soit le sort de Proxmox.
+
+**Bump d'épinglage (D19)** : la PR hebdomadaire `livesync/pin-bump` est relue
+(notes de version, diff du lockfile, CI verte), fusionnée à la main ; `penelope`
+reconstruit et pousse dans l'ordre de `push_to` (`looping` en tête : canari,
+`livesync-update --check` et un aller-retour de note) ; les autres hôtes ne sont
+vérifiés qu'après le canari ; échec du canari ⇒ revert de la PR sur `main` (les
+hôtes reviennent à `previous` au passage suivant).
 
 **Suivis :** Windows (service ou tâche planifiée) ; LaunchAgent macOS (exigerait de
 redéfinir « sans écran » pour macOS, §12) ; retrait automatique d'un coffre sorti de la liste chezmoi ; supervision du retard de

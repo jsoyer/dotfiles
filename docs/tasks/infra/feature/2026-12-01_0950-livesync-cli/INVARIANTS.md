@@ -27,6 +27,15 @@ Convention de test : toute valeur factice de secret dans un test commence par
 - **Fix:** déplacer la construction dans `livesync-update` ; `livesync-setup` appelle `livesync-update --install`.
 - **Cible:** sprint 2 (`livesync-update` et son test dès le sprint 1).
 
+## Bump proposé, jamais fusionné automatiquement
+- **Owner:** `.github/workflows/livesync-bump.yml` (spec D19, U20)
+- **Preconditions:** l'épinglage ne change que par une PR relue ; le robot n'a que `GITHUB_TOKEN`.
+- **Postconditions:** au plus une PR ouverte `livesync/pin-bump` ; la CI `validate.yml` tourne sur la branche par `workflow_dispatch` ; Jérôme fusionne.
+- **Invariants:** aucune fusion automatique, aucun secret ajouté, permissions minimales (`permissions: {}` au niveau du workflow ; `contents`, `pull-requests`, `actions` en écriture au job) ; `git push --force-with-lease` seulement vers `livesync/pin-bump`.
+- **Verify:** `f=.github/workflows/livesync-bump.yml; test -f $f && ! grep -nE 'gh pr merge|--auto|secrets[.]|set -x' $f && grep -q 'permissions: {}' $f && grep -q 'gh workflow run validate.yml' $f && grep -q -- '--refresh-lock' $f && LIVESYNC_REQUIRE_CHEZMOI=1 python3 scripts/test_livesync_chezmoi.py`
+- **Fix:** retirer la fusion ou le secret ; revenir au contrat spec §12.
+- **Cible:** sprint 5.
+
 ## Aucun secret LiveSync dans le dépôt
 - **Owner:** §10 du PRD (tous les sprints)
 - **Preconditions:** les réglages viennent de 1Password ou de stdin, jamais d'un fichier suivi ; les fixtures utilisent le préfixe `TEST-`.

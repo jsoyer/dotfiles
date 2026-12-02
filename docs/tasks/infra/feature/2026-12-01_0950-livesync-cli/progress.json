@@ -70,7 +70,7 @@
     {
       "id": 5,
       "file": "sprints/05-integration-chezmoi-ct-docs.md",
-      "title": "Intégration chezmoi, CT d'agents, CI et documentation",
+      "title": "Intégration chezmoi, CT d'agents, CI, bump automatisé et documentation",
       "status": "not_started",
       "depends_on": [
         1,
@@ -89,7 +89,7 @@
       ]
     }
   ],
-  "revised": "2026-12-02",
+  "revised": "2026-12-02 (U20)",
   "base_code": {
     "pr": 90,
     "head": "e69e776a2620de85aff91a47da94572d55863ecf",

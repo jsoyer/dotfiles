@@ -95,7 +95,10 @@ https sans identifiants>`, `BACKUP_BRANCH=main`. État :
   Aucune réécriture de l'historique, jamais.
 - `vault-git-backup run [--instance N] [--dry-run]` — **commit seul, jamais
   d'écriture dans le coffre** (spec D14), dans cet ordre :
-  1. verrou `flock -n` (déjà pris ⇒ code 0 « en cours ») ; opt-out ⇒ code 0
+  1. verrou `flock -n` (déjà pris ⇒ code 0 « en cours ») ; construction en cours
+     (`~/.local/state/livesync-cli/update.lock/pid` d'un PID vivant, contrat du sprint 1,
+     U20) ⇒ code 0 « construction en cours », journalisé, sans alerte, passage
+     suivant ; opt-out ⇒ code 0
      silencieux ; `backup.env` absent ⇒ code 4 ; garde `Varonis/` sur le coffre ;
   2. `git fetch origin <branch>` ; commits de `HEAD..origin/<branch>` dont l'auteur
      n'est pas l'identité de sauvegarde ⇒ une alerte qui liste SHA court + auteur
