@@ -27,8 +27,11 @@
 # 2 usage, 3 instance lock busy beyond 120 s (reserved: daemon bootstrap, Sprint 3),
 # 4 security refusal (deny, opt-out, excluded profile, workstation, workstation-only vault).
 #
-# Environment: LIVESYNC_SYSTEM_UPDATER (path of the system copy of livesync-update
-# compared by --check, default /usr/local/bin/livesync-update).
+# Environment: LIVESYNC_SHARE (directory holding pin.env, read by --check; default
+# ~/.local/share/livesync-cli); LIVESYNC_SYSTEM_UPDATER (path of the system copy of
+# livesync-update compared by --check, default /usr/local/bin/livesync-update).
+# --vault must not be, nor lie under, ~/.config/livesync-cli, ~/.local/share/livesync-cli
+# or ~/.local/lib/livesync-cli (exit 2).
 
 set -u
 umask 077
@@ -65,9 +68,28 @@ NL=$'\n'
 CR=$'\r'
 safe_value() {
   case "$1" in
-    *\"* | *\$* | *\`* | *\\* | *"$NL"* | *"$CR"*) return 1 ;;
+    *\"* | *\$* | *\`* | *\\* | *"$NL"* | *"$CR"* | *[[:cntrl:]]*) return 1 ;;
   esac
   return 0
+}
+
+strip_slashes() {
+  local p="$1"
+  while [ "${p%/}" != "$p" ] && [ -n "${p%/}" ]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
+phys_dir() { [ -d "$1" ] && (cd -P -- "$1" 2>/dev/null && pwd -P); }
+
+# inside_dir <path> <dir>: path is dir or lies under it (textually, then physically)
+inside_dir() {
+  local p d pp pd
+  p="$(strip_slashes "$1")"; d="$(strip_slashes "$2")"
+  case "$p/" in "$d"/*) return 0 ;; esac
+  pp="$(phys_dir "$p")"; pd="$(phys_dir "$d")"
+  [ -n "$pp" ] && [ -n "$pd" ] || return 1
+  case "$pp/" in "$pd"/*) return 0 ;; esac
+  return 1
 }
 
 valid_instance() {
@@ -101,7 +123,10 @@ if [ -n "$INSTANCE" ] && ! valid_instance "$INSTANCE"; then
 fi
 if [ -n "$VAULT_ARG" ]; then
   case "$VAULT_ARG" in /*) ;; *) warn "--vault must be an absolute path"; exit 2 ;; esac
-  safe_value "$VAULT_ARG" || { warn "--vault contains a forbidden character (quote, \$, backtick, backslash, newline)"; exit 2; }
+  safe_value "$VAULT_ARG" || { warn "--vault contains a forbidden character (quote, \$, backtick, backslash, control character)"; exit 2; }
+  for d in "$HOME/.config/livesync-cli" "$HOME/.local/share/livesync-cli" "$HOME/.local/lib/livesync-cli"; do
+    if inside_dir "$VAULT_ARG" "$d"; then warn "--vault must not be inside $d (purge would delete the vault)"; exit 2; fi
+  done
 fi
 if [ -n "$INTERVAL_ARG" ]; then
   case "$INTERVAL_ARG" in *[!0-9]*) warn "--interval must be a number of seconds"; exit 2 ;; esac
@@ -269,8 +294,9 @@ INTERVAL="${INTERVAL_ARG:-$E_INTERVAL}"
 DB="${E_DB:-$DATA/$INSTANCE/db}"
 PREFIXES="$E_PREFIXES"
 for v in "$VAULT" "$INTERVAL" "$DB" "$PREFIXES"; do
-  safe_value "$v" || { warn "a value for instance.env contains a forbidden character (quote, \$, backtick, backslash, newline)"; exit 2; }
+  safe_value "$v" || { warn "a value for instance.env contains a forbidden character (quote, \$, backtick, backslash, control character)"; exit 2; }
 done
+case "$DB" in /*) ;; *) warn "LIVESYNC_DB must be an absolute path"; exit 2 ;; esac
 
 UPDATER="$(find_tool livesync-update)" || die "livesync-update not found (PATH or ~/.local/bin)"
 UARGS="--install"
@@ -292,8 +318,6 @@ fi
 urc=$?
 [ "$urc" = 0 ] || die "livesync-update failed (exit $urc): no instance written"
 
-[ "$VAULT_OPT_OUT" = 1 ] && rm -f "$STATE/opt-out.d/$INSTANCE"
-
 mkdir -p "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db" || die "cannot create the instance directories"
 chmod 700 "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db"
 
@@ -307,6 +331,9 @@ TMP="$(mktemp "$CONF/$INSTANCE/.instance.env.XXXXXX")" || die "cannot create a t
 } > "$TMP" || { rm -f "$TMP"; die "cannot write instance.env"; }
 chmod 600 "$TMP"
 mv -f "$TMP" "$CONF/$INSTANCE/instance.env" || { rm -f "$TMP"; die "cannot place instance.env"; }
+
+# the vault opt-out is lifted only once the instance is really in place
+if [ "$VAULT_OPT_OUT" = 1 ]; then rm -f "$STATE/opt-out.d/$INSTANCE"; fi
 
 say "instance $INSTANCE ready (mode $MODE)"
 if [ ! -f "$CONF/$INSTANCE/settings.json" ]; then

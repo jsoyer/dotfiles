@@ -31,7 +31,7 @@ VALIDATE = (ROOT / ".github/workflows/validate.yml").read_text()
 SYSTEM_TOOLS = (
     "bash sh env cat grep sed awk date mkdir rm cp mv ln ls touch tr sort head tail cut wc "
     "sleep dirname basename mktemp python3 kill chmod cmp readlink find rmdir tee uniq "
-    "expr true false test id stat sync"
+    "expr true false test id stat sync ps"
 ).split()
 
 PIN = (
@@ -59,8 +59,13 @@ echo "installed REL"
 """.replace("REL", REL),
     "node": r"""#!/bin/bash
 [ "$1" = "--version" ] && { echo "v22.22.1"; exit 0; }
+if [ -n "${FAKE_NODE_OVERLAP:-}" ]; then
+  mkdir "$FAKE_NODE_OVERLAP" 2>/dev/null || exit 99
+  trap 'rmdir "$FAKE_NODE_OVERLAP"' EXIT
+fi
 printf 'NODE\n' >> "$NODECALLS"
 for a in "$@"; do printf 'ARG:%s\n' "$a" >> "$NODECALLS"; done
+[ -n "${FAKE_NODE_STDIN:-}" ] && cat > "$FAKE_NODE_STDIN"
 [ -n "${FAKE_NODE_SLEEP:-}" ] && sleep "$FAKE_NODE_SLEEP"
 [ -n "${FAKE_NODE_FAIL:-}" ] && exit 7
 echo "node-output"
@@ -129,9 +134,11 @@ class Box:
 
     def popen(self, script, *args, **extra):
         stdin = extra.pop("stdin", None)
+        cwd = extra.pop("cwd", None)
         return subprocess.Popen(
             ["bash", str(script)] + list(args),
             env=self.env(**extra),
+            cwd=cwd,
             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -307,6 +314,64 @@ class SetupTest(Base):
             "--instance", "noxys", "--vault", "/a\nLIVESYNC_MODE=daemon"
         )
         self.assertEqual(rc, 2)
+
+    # ------------------------------------------- review fix round 1 (setup)
+    def test_vault_with_a_control_character_is_refused(self):
+        for bad in ("/a\tb", "/a\x01b", "/a\x7fb"):
+            rc, _, _ = self.box.setup("--instance", "noxys", "--vault", bad)
+            self.assertEqual(rc, 2, repr(bad))
+        self.assertFalse((self.box.cfg / "noxys").exists())
+
+    def test_vault_inside_the_livesync_directories_is_refused(self):
+        link = self.box.root / "alias"
+        (self.box.share / "real").mkdir()
+        link.symlink_to(self.box.share / "real")
+        h = self.box.home
+        for bad in (
+            h / ".config/livesync-cli",
+            str(h / ".config/livesync-cli") + "/",
+            h / ".config/livesync-cli/noxys/v",
+            h / ".local/share/livesync-cli",
+            h / ".local/share/livesync-cli/noxys/db",
+            h / ".local/lib/livesync-cli/current",
+            link,
+        ):
+            rc, _, err = self.box.setup("--instance", "noxys", "--vault", str(bad))
+            self.assertEqual(rc, 2, (bad, err))
+        self.assertFalse((self.box.cfg / "noxys").exists())
+        self.assertNotIn("livesync-update", self.box.calls_text())
+        # a sibling sharing the textual prefix is fine
+        rc, _, err = self.box.setup(
+            "--instance", "noxys", "--vault", str(h / ".config/livesync-cli-vault")
+        )
+        self.assertEqual(rc, 0, err)
+
+    def test_instance_env_db_is_absolute_and_a_relative_one_is_refused(self):
+        self.box.install("noxys")
+        self.assertTrue(os.path.isabs(self.box.env_file("noxys")["LIVESYNC_DB"]))
+        envf = self.box.cfg / "noxys/instance.env"
+        envf.write_text(
+            re.sub(r'LIVESYNC_DB="[^"]*"', 'LIVESYNC_DB="rel/db"', envf.read_text())
+        )
+        rc, _, err = self.box.setup("--instance", "noxys")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("rel/db", envf.read_text())
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_vault_opt_out_marker_survives_a_failed_install(self):
+        self.box.install("noxys")
+        self.assertEqual(self.box.uninstall("--instance", "noxys")[0], 0)
+        shutil.rmtree(str(self.box.cfg / "noxys"))
+        marker = self.box.state / "opt-out.d/noxys"
+        self.assertTrue(marker.exists())
+        self.box.cfg.chmod(0o500)
+        self.addCleanup(self.box.cfg.chmod, 0o700)
+        rc, _, _ = self.box.setup("--instance", "noxys", "--force")
+        self.assertEqual(rc, 1)
+        self.assertTrue(marker.exists(), "marker lifted before instance.env existed")
+        self.box.cfg.chmod(0o700)
+        self.assertEqual(self.box.setup("--instance", "noxys", "--force")[0], 0)
+        self.assertFalse(marker.exists())
 
     def test_rerun_is_idempotent_and_keeps_user_edits(self):
         self.box.install("noxys")
@@ -938,10 +1003,132 @@ class WrapperTest(Base):
         self.assertEqual(rc, 0, err)
         self.assertFalse(lock.exists())
 
+    # ------------------------------------------- review fix round 1 (wrapper)
+    @staticmethod
+    def dead_pid():
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        return dead.pid
+
+    def sleeper(self):
+        p = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def test_concurrent_takeover_of_a_stale_lock_never_overlaps_inside_node(self):
+        self.box.ready("noxys")
+        lock = self.box.state / "noxys.lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text("%d\n" % self.dead_pid())
+        overlap = self.box.root / "overlap"
+        procs = [
+            self.box.popen(
+                WRAP,
+                "ls",
+                FAKE_NODE_OVERLAP=str(overlap),
+                FAKE_NODE_SLEEP="1",
+                LIVESYNC_LOCK_WAIT="30",
+            )
+            for _ in range(3)
+        ]
+        results = [(p.communicate(), p.returncode) for p in procs]
+        for (out, err), rc in results:
+            self.assertEqual(rc, 0, "overlap inside node or lock stolen: " + err)
+        self.assertEqual(len(self.box.node_calls()), 3)
+        self.assertFalse(lock.exists())
+        self.assertFalse((self.box.state / "noxys.lock.reap").exists())
+
+    def test_release_does_not_delete_a_lock_that_is_not_ours(self):
+        self.box.ready("noxys")
+        lock = self.box.state / "noxys.lock"
+        p = self.box.popen(WRAP, "ls", FAKE_NODE_SLEEP="2")
+        for _ in range(100):
+            if (lock / "node").exists():
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("wrapper never started node")
+        other = self.sleeper()
+        (lock / "pid").write_text("%d\n" % other.pid)
+        p.communicate()
+        self.assertEqual(p.returncode, 0)
+        self.assertTrue(lock.exists(), "a lock carrying another pid must survive")
+        self.assertEqual((lock / "pid").read_text().strip(), str(other.pid))
+
+    def test_put_still_gets_stdin_and_exit_code_is_propagated(self):
+        self.box.ready("noxys")
+        got = self.box.root / "stdin-seen"
+        rc, _, err = self.box.wrap(
+            "put",
+            "Robot Workspace/a.md",
+            stdin="body-from-agent\n",
+            FAKE_NODE_STDIN=str(got),
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(got.read_text(), "body-from-agent\n")
+        rc, _, _ = self.box.wrap(
+            "put", "Robot Workspace/a.md", stdin="x", FAKE_NODE_FAIL="1"
+        )
+        self.assertEqual(rc, 7)
+
+    def test_lock_with_dead_wrapper_but_live_node_is_not_taken_over(self):
+        self.box.ready("noxys")
+        lock = self.box.state / "noxys.lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text("%d\n" % self.dead_pid())
+        (lock / "node").write_text("%d\n" % self.sleeper().pid)
+        rc, _, err = self.box.wrap("ls", LIVESYNC_LOCK_WAIT="1")
+        self.assertEqual(rc, 3, err)
+        self.assertEqual(self.box.node_calls(), [])
+        self.assertTrue(lock.exists())
+
+    def test_sigkill_of_the_wrapper_keeps_the_lock_while_node_runs(self):
+        self.box.ready("noxys")
+        p, lock = self.hold("noxys")
+        for _ in range(100):
+            if (lock / "node").exists():
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("node pid never recorded")
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        rc, _, err = self.box.wrap("--instance", "noxys", "ls", LIVESYNC_LOCK_WAIT="1")
+        self.assertEqual(rc, 3, err)
+        self.kill_group(p)
+
+    def test_write_prefix_with_a_glob_character_does_not_glob_match(self):
+        self.box.ready("noxys")
+        envf = self.box.cfg / "noxys/instance.env"
+        envf.write_text(
+            envf.read_text().replace(
+                'LIVESYNC_WRITE_PREFIXES=""', 'LIVESYNC_WRITE_PREFIXES="*"'
+            )
+        )
+        cwd = self.box.root / "cwd"
+        (cwd / "Other").mkdir(parents=True)
+        rc, _, _ = self.box.wrap("put", "Other/x.md", cwd=str(cwd))
+        self.assertEqual(rc, 2, "a * prefix must not expand to file names of the cwd")
+        self.assertEqual(self.box.node_calls(), [])
+
+    def test_relative_db_in_instance_env_is_refused(self):
+        self.box.ready("noxys")
+        envf = self.box.cfg / "noxys/instance.env"
+        envf.write_text(
+            re.sub(r'LIVESYNC_DB="[^"]*"', 'LIVESYNC_DB="rel/db"', envf.read_text())
+        )
+        rc, _, err = self.box.wrap("ls")
+        self.assertEqual(rc, 2)
+        self.assertIn("absolute", err)
+        self.assertEqual(self.box.node_calls(), [])
+
 
 # ========================================================== livesync-uninstall
 class UninstallTest(Base):
     systemctl = True
+    hold = WrapperTest.hold
+    kill_group = staticmethod(WrapperTest.kill_group)
 
     def test_selector_is_required(self):
         self.box.install("noxys")
@@ -1020,6 +1207,95 @@ class UninstallTest(Base):
         self.assertEqual(rc, 0)
         self.assertIn("livesync-mirror@*.service", self.box.calls_text())
 
+    # ------------------------------------------- review fix round 1 (uninstall)
+    def set_vault(self, name, vault):
+        envf = self.box.cfg / name / "instance.env"
+        envf.write_text(
+            re.sub(
+                r'LIVESYNC_VAULT="[^"]*"',
+                'LIVESYNC_VAULT="%s"' % vault,
+                envf.read_text(),
+            )
+        )
+
+    def test_purge_refuses_a_vault_inside_the_instance_directories(self):
+        self.box.ready("noxys")
+        link = self.box.root / "link-to-data"
+        link.symlink_to(self.box.share / "noxys")
+        for vault in (
+            self.box.cfg / "noxys",
+            str(self.box.cfg / "noxys") + "/",
+            self.box.cfg / "noxys/vault",
+            self.box.share / "noxys",
+            self.box.share / "noxys/exchange/v",
+            link,
+        ):
+            self.set_vault("noxys", vault)
+            rc, _, err = self.box.uninstall("--instance", "noxys", "--purge", "--yes")
+            self.assertEqual(rc, 2, (vault, err))
+            self.assertTrue((self.box.cfg / "noxys/instance.env").exists(), vault)
+            self.assertTrue((self.box.share / "noxys/db").exists(), vault)
+            self.assertFalse((self.box.state / "opt-out.d/noxys").exists(), vault)
+            self.assertTrue(self.box.lib.exists(), vault)
+        # a vault elsewhere (even a prefix-sharing sibling) does not block the purge
+        sibling = str(self.box.cfg / "noxys") + "-vault"
+        self.set_vault("noxys", sibling)
+        rc, _, err = self.box.uninstall("--instance", "noxys", "--purge", "--yes")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.box.cfg / "noxys").exists())
+
+    def test_purge_busy_instance_is_code_3_and_nothing_changes(self):
+        self.box.ready("noxys", "jsoyer")
+        p, lock = self.hold("noxys")
+        rc, _, err = self.box.uninstall(
+            "--instance", "noxys", "--purge", "--yes", LIVESYNC_LOCK_WAIT="1"
+        )
+        self.assertEqual(rc, 3, err)
+        self.assertIn("busy", err)
+        self.assertTrue((self.box.cfg / "noxys/instance.env").exists())
+        self.assertTrue((self.box.share / "noxys/db").exists())
+        self.assertFalse((self.box.state / "opt-out.d/noxys").exists())
+        self.assertNotIn("systemctl", self.box.calls_text())
+        self.kill_group(p)
+        rc, _, err = self.box.uninstall("--instance", "noxys", "--purge", "--yes")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.box.cfg / "noxys").exists())
+
+    def test_payload_is_kept_while_any_instance_is_locked(self):
+        self.box.ready("noxys", "jsoyer")
+        p, lock = self.hold("jsoyer")
+        rc, _, err = self.box.uninstall("--all")
+        self.assertEqual(rc, 3, err)
+        self.assertTrue(self.box.lib.exists())
+        self.assertFalse((self.box.state / "opt-out").exists())
+        # removing the other vault is fine: the payload is not removed
+        self.assertEqual(self.box.uninstall("--instance", "noxys")[0], 0)
+        self.assertTrue(self.box.lib.exists())
+        # but as the last vault (jsoyer is purged from the list) it is refused
+        shutil.rmtree(str(self.box.cfg / "jsoyer"))
+        rc, _, err = self.box.uninstall("--instance", "noxys")
+        self.assertEqual(rc, 3, err)
+        self.assertTrue(self.box.lib.exists())
+        self.kill_group(p)
+        self.assertEqual(self.box.uninstall("--all")[0], 0)
+        self.assertFalse(self.box.lib.exists())
+
+    def test_purge_removes_the_lock_and_alerted_state_of_the_instance(self):
+        self.box.ready("noxys", "jsoyer")
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        lock = self.box.state / "noxys.lock"
+        lock.mkdir(parents=True)
+        (lock / "pid").write_text("%d\n" % dead.pid)
+        (self.box.state / "noxys.alerted").write_text("x")
+        (self.box.state / "jsoyer.alerted").write_text("x")
+        rc, _, err = self.box.uninstall("--instance", "noxys", "--purge", "--yes")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(lock.exists())
+        self.assertFalse((self.box.state / "noxys.alerted").exists())
+        self.assertTrue((self.box.state / "jsoyer.alerted").exists())
+        self.assertFalse((self.box.state / "noxys.lock.reap").exists())
+
 
 # =================================================================== sources
 SCRIPTS = (SETUP, WRAP, UNINSTALL)
@@ -1089,6 +1365,16 @@ class SourceTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0, f.name)
             self.assertIn("Usage", out.stdout, f.name)
             self.assertNotRegex(out.stdout, r"op://|TEST-|password=")
+
+    def test_setup_help_documents_its_environment_variables(self):
+        out = subprocess.run(
+            ["bash", str(SETUP), "--help"],
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+            env={"PATH": os.environ["PATH"], "HOME": "/nonexistent"},
+        ).stdout
+        self.assertIn("LIVESYNC_SHARE", out)
+        self.assertIn("LIVESYNC_SYSTEM_UPDATER", out)
 
     def test_validate_yml_runs_the_new_tests(self):
         self.assertIn("python3 scripts/test_livesync_settings.py", VALIDATE)

@@ -106,6 +106,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$CONF/$INSTANCE/instance.env"
 MODE="${E_MODE:-cli}"
 DB="${E_DB:-$DATA/$INSTANCE/db}"
+case "$DB" in /*) ;; *) warn "LIVESYNC_DB in instance.env must be an absolute path"; exit 2 ;; esac
 PREFIXES="${E_PREFIXES:-$DEFAULT_PREFIXES}"
 
 # ---------------------------------------------------------------- policy
@@ -139,10 +140,12 @@ write_path() {
   local ok=0 p oldifs="$IFS"
   vault_path "$1"
   IFS=':'
+  set -f
   for p in $PREFIXES; do
     [ -n "$p" ] || continue
     case "$1" in "$p"*) ok=1 ;; esac
   done
+  set +f
   IFS="$oldifs"
   [ "$ok" = 1 ] || refuse "path outside LIVESYNC_WRITE_PREFIXES"
 }
@@ -202,15 +205,51 @@ fi
 mkdir -p "$DB" || { warn "cannot create the database directory"; exit 1; }
 
 # ---------------------------------------------------------------- lock
+# The lock is a directory holding `pid` (this wrapper) and `node` (its Node child).
+# It is stale only when neither process is alive. Reaping a stale lock is serialized
+# by a second directory ($LOCKDIR.reap): under it the pid is re-read and the staleness
+# re-checked, so a fresh lock taken by another contender is never moved away.
 # shellcheck disable=SC2329  # invoked through trap
-release_lock() { [ "$HELD" = 1 ] && rm -rf "$LOCKDIR"; HELD=0; return 0; }
+release_lock() {
+  # only remove a lock that still carries our pid
+  if [ "$HELD" = 1 ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
+    rm -rf "$LOCKDIR"
+  fi
+  HELD=0
+  return 0
+}
 
-lock_is_stale() { # lock_is_stale <pid|"">
-  case "$1" in
+pid_alive() { # pid_alive <pid>: kill -0, then ps (kill -0 fails on another user's process)
+  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+
+lock_is_stale() {
+  local pid npid
+  pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+  npid="$(cat "$LOCKDIR/node" 2>/dev/null)"
+  case "$pid" in
     '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
     *[!0-9]*) return 0 ;;
-    *) ! kill -0 "$1" 2>/dev/null ;;
+    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
   esac
+}
+
+# reap_stale_lock: returns 0 once the lock is gone or was moved away by us
+reap_stale_lock() {
+  local guard="$LOCKDIR.reap"
+  if ! mkdir "$guard" 2>/dev/null; then
+    # a guard left by a crashed contender expires after about a minute
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rmdir "$guard" 2>/dev/null
+    fi
+    return 1
+  fi
+  if [ -d "$LOCKDIR" ] && lock_is_stale; then
+    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
+  return 0
 }
 
 acquire_lock() {
@@ -225,13 +264,12 @@ acquire_lock() {
       HELD=1
       return 0
     fi
-    pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
-    if lock_is_stale "$pid"; then
-      # only the winner of the rename proceeds; the others loop and retry mkdir
-      mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+    if [ -d "$LOCKDIR" ] && lock_is_stale; then
+      reap_stale_lock
       continue
     fi
     if [ "$waited" -ge "$wait" ]; then
+      pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
       warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s"
       exit 3
     fi
@@ -239,13 +277,29 @@ acquire_lock() {
   done
 }
 
+NPID=""
+# shellcheck disable=SC2329  # invoked through trap
+stop_node() { # stop_node <exit code>: forward the signal to Node, wait for it, then leave
+  if [ -n "$NPID" ]; then
+    kill -TERM "$NPID" 2>/dev/null
+    wait "$NPID" 2>/dev/null
+  fi
+  exit "$1"
+}
+
 acquire_lock
 trap release_lock EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT HUP
+trap 'stop_node 143' TERM
+trap 'stop_node 130' INT HUP
 
-# Node runs as a child (not exec) so that the lock is released on every path.
-"$NODE" "$LIB/current/dist/index.cjs" "$DB" --settings "$CONF/$INSTANCE/settings.json" "$CMD" "$@"
+# Node runs as a child (not exec) so that the lock is released on every path; its pid is
+# recorded so that the lock stays valid if this wrapper is killed (SIGKILL) while Node runs.
+exec 3<&0
+"$NODE" "$LIB/current/dist/index.cjs" "$DB" --settings "$CONF/$INSTANCE/settings.json" "$CMD" "$@" <&3 &
+NPID=$!
+printf '%s\n' "$NPID" > "$LOCKDIR/node"
+wait "$NPID"
 rc=$?
+NPID=""
 release_lock
 exit "$rc"
