@@ -286,8 +286,10 @@ accès d'administration (⇒ `Infra-Admin`).
       budget Connect par appel = `min(20, 3 + 6n)` s (n = éléments distincts : n=1 ⇒ 9 s, n=2 ⇒ 15 s, n≥3 ⇒ plafond 20 s) ;
       Connect abandonné pour le reste de l'appel au premier échec de transport ;
       ≤ 15 s pour tout `op` dans un appel ; URL Connect
-      `https://` obligatoire, hôte `*.ts.net` ou IP `100.64.0.0/10` (avec fichier CA) ;
-      toute autre URL ⇒ code 2.
+      `https://` obligatoire, hôte nommé `<nom>.ts.net` uniquement ; une IP littérale
+      (IPv4 dont 100.64/10, IPv6, entre crochets) est refusée avec un message invitant à
+      utiliser le nom `<nom>.ts.net` (décision 2026-12-03) ; toute autre URL ⇒ code 2,
+      avant tout appel réseau.
 - [ ] Contexte de session en mode `desktop` (D19) : `gui` ⇒ application 1Password ;
       `terminal` (SSH, ou ni `DISPLAY` ni `WAYLAND_DISPLAY` sous Linux, avec `/dev/tty`
       ouvrable) ⇒ `op` avec `OP_BIOMETRIC_UNLOCK_ENABLED=false` et session existante,
@@ -296,8 +298,9 @@ accès d'administration (⇒ `Infra-Admin`).
       `OP_BIOMETRIC_UNLOCK_ENABLED=false` exporté par `00-env`.
 - [ ] `secret-read --batch` lit N références sur stdin et renvoie un JSON
       **par référence** `{"<réf>": {"ok": true, "value": "…"} | {"ok": false, "reason": "<code>"}}`
-      en **un** seul tour de backends ; code 0 si tout est servi, 4 si partiel, 3 (ou 2
-      si tout est refusé) si rien ; un run fleet = un appel `secret-read` au plus (test :
+      en **un** seul tour de backends ; code 0 si tout est servi, 4 si partiel, 4 si toutes les références sont `not-found`
+      (décision 2026-12-03), 3 (ou 2 si tout est refusé) pour tout autre échec, y compris un
+      mélange `not-found` + autre erreur ; un run fleet = un appel `secret-read` au plus (test :
       faux `secret-read` qui compte ses appels) ; une référence facultative absente (ex.
       jeton HA) n'empêche pas l'alerte Telegram.
 - [ ] Redirections HTTP de Connect refusées : aucun suivi, erreur `bad-response`, aucun
@@ -629,7 +632,7 @@ fichier `TELEGRAM_TOKEN_FILE` de `pull.conf`, provisionné à la main depuis
 | `Private` = personnel | dépôt | liste blanche §3.1 | `scripts/test_secret_refs.py` |
 | Jeton/secret jamais en argv/journal | `secret-read` | — | `scripts/test_secret_read.py` |
 | Isolation env par backend | `secret-read` | — | `scripts/test_secret_read.py` |
-| Connect = HTTPS tailnet | `secret-read` | `https://*.ts.net`, `https://100.64.0.0/10` | test + grep |
+| Connect = HTTPS tailnet | `secret-read` | `https://*.ts.net` (pas d'IP littérale) | test + grep |
 | Fichiers jamais vides | `dotfiles-generated-config` | — | `scripts/test_generated_config.py` |
 | Fleet via `secret-read`, réf. `Infra` | `notify.py`, `fleet.yml` | — | grep + `uvx pytest` |
 | Varonis hors `Infra` | dépôt | — | `git grep` |

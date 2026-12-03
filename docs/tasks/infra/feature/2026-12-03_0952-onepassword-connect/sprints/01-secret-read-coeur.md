@@ -110,8 +110,8 @@ regroupés). Échéance unique par appel `SECRET_READ_CONNECT_BUDGET` =
 l'appel ; un 404 sur un élément ne marque que ses références (`not-found`) ; cache
 coffre/élément **dans l'appel seulement** (mémoire, jamais disque) ; réponse plafonnée à 64 KiB ; JSON validé ; corps de réponse jamais relayé.
 Champ : correspondance sur `label` (puis `id`), section facultative (`section.label`).
-URL : schéma `https` obligatoire ; hôte se terminant par `.ts.net` **ou** IP dans
-`100.64.0.0/10` ; contexte TLS par défaut (`ssl.create_default_context(cafile=SECRET_READ_CA_FILE or None)`),
+URL : schéma `https` obligatoire ; hôte se terminant par `.ts.net` (toute IP littérale est
+refusée, voir « 2026-12-03 user decisions ») ; contexte TLS par défaut (`ssl.create_default_context(cafile=SECRET_READ_CA_FILE or None)`),
 jamais `CERT_NONE`. Redirections refusées : un gestionnaire `urllib` qui lève sur tout
 3xx (motif `bad-response`), sans suivre l'en-tête `Location` ni renvoyer le jeton.
 
@@ -261,4 +261,10 @@ Les tests vérifient des comportements observables (compteurs de requêtes/conne
 - **Garde globale** : `guarded_main` => exit 3 et message `internal error (<ClasseException>)`, jamais `str(exc)`. Jetons : seuls les ASCII imprimables (0x21-0x7e) sont acceptés ; sinon motif `token-invalid` (lecture) ou exit 2 (`--install-token`), sans contenu du jeton.
 - **Pompes `op`** : si un thread de lecture vit encore après le join (descendant tenant le tube), statut `truncated` => `bad-response` (échec). Testé avec un faux `op` qui lance un petit-enfant (`bg`).
 - **TOCTOU** : après `open`, `fstat` du descripteur comparé au `lstat` (même inode/device, fichier régulier, mêmes bits/propriétaire) ; fichier tampon d'alerte ouvert en `O_NOFOLLOW` (+ `lstat` pour la lecture, `utime` sur le descripteur).
-- Non modifiés : comportement `auto` sans jeton Connect (décision ouverte), codes de sortie batch, hôtes IP littéraux acceptés.
+- Ex-« non modifiés » (comportement `auto` sans jeton, codes batch, hôtes IP) : tranchés ci-dessous.
+
+### 2026-12-03 user decisions
+
+- **`auto` sans jeton Connect** (hôte configuré, fichier jeton absent) : repli cloud conservé, mais traité comme un échec Connect : ligne de journal `backend=connect result=fail reason=token-missing` et alerte `fallback` (ou `connect-down` si rien ne sert), limitée à une par type par 24 h. Aucun contenu ni chemin de jeton dans le message. Mode `connect` inchangé (`auth`, code 3). Sans hôte configuré, `auto` reste cloud silencieux.
+- **Codes `--batch`** : toutes les références `not-found` => 4 (comme une lecture unique). Partiel (certaines servies) => 4 comme avant (le code et la spec disaient déjà 4 ; la consigne parlait de 3, non appliqué : tests `test_partial` inchangé). Mélange `not-found` + autre erreur => 3, tout refusé => 2, inchangés.
+- **Hôtes IP refusés** : `validate_host` rejette toute IP littérale (IPv4 dont 100.64/10, IPv6, crochets) avant tout appel réseau, code 2 (`bad-url`, même code que les autres hôtes invalides), message stderr « use the <name>.ts.net name ». Le hook d'essai `SECRET_READ_CONNECT_ADDR` (loopback, sous `SECRET_READ_TESTING=1`) n'est pas concerné : il redirige la connexion, l'URL reste `https://fake.ts.net:<port>`.
