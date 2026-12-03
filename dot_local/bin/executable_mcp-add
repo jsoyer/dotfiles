@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""mcp-add — register a tailnet MCP server (Streamable HTTP + Bearer key) in every
+AI agent config found in $HOME (current user). Stdlib only, Python >= 3.11 (tomllib).
+Generalised from proxmox-mcp-add: MCP_NAME / MCP_HOST / MCP_PATH choose the server.
+
+The key is NEVER stored in a repo: it is read from stdin (or $MCP_KEY) and written as
+a static Authorization header into each agent's own config (files forced to 0600).
+
+Covered: claude, codex, opencode (.json / plain-JSON .jsonc), gemini, cursor-agent
+(+ `agent mcp enable`), copilot, omp (oh-my-pi), grok, vibe, hermes, devin.
+Not covered: pi (no MCP support), cline (interactive wizard only).
+
+The URL and key are also stored in ~/.config/mcp-keys/<name>.url / <name>.key (0600):
+chezmoi templates (opencode) read them there, so a chezmoi-managed config keeps the
+server across `chezmoi apply` without any secret in the dotfiles repo. When the
+opencode config is managed by chezmoi, mcp-add does not edit it: run `chezmoi apply`.
+
+Each modified file is backed up once as <file>.bak-mcp-<name>-<YYYYMMDD>. Existing
+entries with the same name are left untouched (idempotent). Agents whose config
+directory does not exist are skipped.
+
+Usage (key never leaves stdin):
+  <key> | MCP_NAME=obsidian-jsoyer MCP_HOST=obsidian-mcp MCP_PATH=/jsoyer/mcp mcp-add
+  MCP_NAME=... MCP_HOST=... mcp-add --check   # show which agents have the entry
+
+Environment: MCP_NAME, MCP_HOST (Tailscale machine name; URL https://<host>.<tailnet
+suffix><MCP_PATH>, MCP_PATH default /mcp) or MCP_URL, MCP_KEY (instead of stdin).
+"""
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    sys.exit("mcp-add: Python >= 3.11 required (tomllib)")
+
+NAME = os.environ.get("MCP_NAME", "").strip()
+MCP_HOST = os.environ.get("MCP_HOST", "").strip()  # Tailscale machine name of the server
+MCP_PATH = os.environ.get("MCP_PATH", "/mcp")
+if not NAME or not (MCP_HOST or os.environ.get("MCP_URL")):
+    if not any(a in ("-h", "--help") for a in sys.argv[1:]):
+        sys.exit("mcp-add: set MCP_NAME and MCP_HOST (+ MCP_PATH) or MCP_URL")
+
+
+def default_url():
+    """https://<MCP_HOST>.<tailnet MagicDNS suffix><MCP_PATH>, suffix read from tailscale."""
+    try:
+        r = subprocess.run(["tailscale", "status", "--json"], capture_output=True,
+                           text=True, timeout=15)
+        suffix = json.loads(r.stdout).get("MagicDNSSuffix", "").strip(".")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        suffix = ""
+    if not suffix:
+        sys.exit("mcp-add: cannot read the tailnet suffix (`tailscale status --json`); "
+                 "set MCP_URL")
+    return f"https://{MCP_HOST}.{suffix}{MCP_PATH}"
+H = Path.home()
+SUFFIX = f".bak-mcp-{NAME}-" + datetime.date.today().strftime("%Y%m%d")
+CHECK = "--check" in sys.argv[1:]
+if any(a in ("-h", "--help") for a in sys.argv[1:]):
+    print(__doc__)
+    sys.exit(0)
+
+results = []
+
+
+def report(agent, status):
+    results.append(f"{agent:9} {status}")
+
+
+def backup(p: Path):
+    b = p.with_name(p.name + SUFFIX)
+    if p.exists() and not b.exists():
+        shutil.copy2(p, b)
+
+
+def write_private(p: Path, text: str):
+    """Write text to p as 0600 from the first byte: temp file in the same dir, then atomic replace."""
+    tmp = p.with_name(f".{p.name}.tmp-{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def which(cmd):
+    extra = [H / ".local/share/mise/shims", H / ".local/bin", H / ".grok/bin"]
+    path = os.pathsep.join([str(d) for d in extra] + [os.environ.get("PATH", "")])
+    return shutil.which(cmd, path=path)
+
+
+def run(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def json_entry(agent, rel, keypath, value, create=True):
+    p = H / rel
+    if not p.parent.is_dir():
+        return report(agent, "absent")
+    if p.exists():
+        try:
+            data = json.loads(p.read_text() or "{}")
+        except json.JSONDecodeError:
+            return report(agent, f"SKIP: {rel} is not strict JSON, add by hand")
+    elif create:
+        data = {}
+    else:
+        return report(agent, "absent")
+    node = data
+    for k in keypath[:-1]:
+        node = node.setdefault(k, {})
+    if keypath[-1] in node:
+        return report(agent, f"present ({rel})")
+    if CHECK:
+        return report(agent, f"MISSING ({rel})")
+    backup(p)
+    node[keypath[-1]] = value
+    write_private(p, json.dumps(data, indent=2) + "\n")
+    report(agent, f"added ({rel})")
+
+
+def toml_has(p: Path, test):
+    try:
+        return test(tomllib.loads(p.read_text()))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+def toml_append(agent, rel, test, block, create=False):
+    p = H / rel
+    if not p.parent.is_dir() or (not p.exists() and not create):
+        return report(agent, "absent")
+    if p.exists():
+        has = toml_has(p, test)
+        if has is None:
+            return report(agent, f"SKIP: {rel} unreadable TOML")
+        if has:
+            return report(agent, f"present ({rel})")
+    if CHECK:
+        return report(agent, f"MISSING ({rel})")
+    backup(p)
+    text = p.read_text() if p.exists() else ""
+    if block.startswith("[[mcp_servers]]"):  # an empty inline `mcp_servers = []` blocks array tables
+        text = "\n".join(l for l in text.split("\n") if l.strip().replace(" ", "") != "mcp_servers=[]")
+    new = text.rstrip("\n") + ("\n\n" if text.strip() else "") + block
+    try:
+        tomllib.loads(new)  # never write an invalid file
+    except tomllib.TOMLDecodeError as e:
+        return report(agent, f"SKIP: {rel} cannot take a new entry ({e}), add by hand")
+    write_private(p, new)
+    report(agent, f"added ({rel})")
+
+
+def chezmoi_managed(rel):
+    """True when chezmoi manages ~/<rel> (its next apply would overwrite our edit)."""
+    cz = which("chezmoi")
+    if not cz:
+        return False
+    rc, _ = run([cz, "source-path", str(H / rel)])
+    return rc == 0
+
+
+def store_key(url, key):
+    """~/.config/mcp-keys/<name>.{url,key}, 0600 in a 0700 dir (read by chezmoi templates)."""
+    d = H / ".config/mcp-keys"
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    changed = False
+    for ext, val in (("url", url), ("key", key)):
+        p = d / f"{NAME}.{ext}"
+        if not p.exists() or p.read_text().strip() != val:
+            write_private(p, val)  # no trailing newline: opencode {file:} inlines it as is
+            changed = True
+    report("keyfile", f"{'written' if changed else 'present'} (.config/mcp-keys/{NAME}.url/.key)")
+
+
+def main():
+    global URL
+    os.umask(0o077)
+    URL = os.environ.get("MCP_URL") or default_url()
+    key = ""
+    if not CHECK:
+        key = os.environ.get("MCP_KEY") or (sys.stdin.read() if not sys.stdin.isatty() else "")
+        key = key.strip()
+        if not key:
+            sys.exit("mcp-add: no key (pipe it on stdin or set PROXMOX_MCP_KEY)")
+    auth = f"Bearer {key}"
+    hdr = {"Authorization": auth}
+    if not CHECK:
+        store_key(URL, key)
+
+    json_entry("claude", ".claude.json", ["mcpServers", NAME],
+               {"type": "http", "url": URL, "headers": hdr}, create=False)
+
+    toml_append("codex", ".codex/config.toml",
+                lambda d: NAME in d.get("mcp_servers", {}),
+                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nhttp_headers = {{ Authorization = "{auth}" }}\n',
+                create=True)
+
+    oc = ".config/opencode/opencode.json"
+    if not (H / oc).exists() and (H / (oc + "c")).exists():
+        oc += "c"  # .jsonc: handled only when it holds plain JSON (else SKIP)
+    elif (H / ".config/opencode").is_dir() and not (H / oc).exists() and not CHECK:
+        (H / oc).write_text('{"$schema": "https://opencode.ai/config.json"}\n')
+    if chezmoi_managed(oc):
+        report("opencode", f"managed by chezmoi ({oc}): the template adds {NAME} from "
+                           "~/.config/mcp-keys at the next `chezmoi apply`")
+    else:
+        json_entry("opencode", oc, ["mcp", NAME],
+                   {"type": "remote", "url": URL, "headers": hdr, "enabled": True}, create=False)
+
+    json_entry("gemini", ".gemini/settings.json", ["mcpServers", NAME],
+               {"httpUrl": URL, "headers": hdr})
+
+    json_entry("cursor", ".cursor/mcp.json", ["mcpServers", NAME], {"url": URL, "headers": hdr})
+    agent = which("cursor-agent") or which("agent")
+    if agent and (H / ".cursor/mcp.json").exists() and not CHECK:
+        rc, _ = run([agent, "mcp", "enable", NAME])  # pre-approve (else "needs approval")
+        report("cursor", "approved" if rc == 0 else f"approval FAILED: run `cursor-agent mcp enable {NAME}`")
+
+    json_entry("copilot", ".copilot/mcp-config.json", ["mcpServers", NAME],
+               {"type": "http", "url": URL, "headers": hdr, "tools": ["*"]})
+
+    json_entry("omp", ".omp/agent/mcp.json", ["mcpServers", NAME],
+               {"type": "http", "url": URL, "headers": hdr})
+
+    toml_append("grok", ".grok/config.toml",
+                lambda d: NAME in d.get("mcp_servers", {}),
+                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nheaders = {{ Authorization = "{auth}" }}\n')
+
+    # vibe: [[mcp_servers]] array of tables (format written by `vibe mcp add`)
+    toml_append("vibe", ".vibe/config.toml",
+                lambda d: any(s.get("name") == NAME for s in d.get("mcp_servers", [])),
+                f'[[mcp_servers]]\nurl = "{URL}"\nname = "{NAME}"\ntransport = "streamable-http"\n\n'
+                f'[mcp_servers.auth]\ntype = "static"\n\n'
+                f'[mcp_servers.auth.headers]\nAuthorization = "{auth}"\n',
+                create=True)
+
+    hy = H / ".hermes/config.yaml"
+    if not hy.exists():
+        report("hermes", "absent")
+    else:
+        txt = hy.read_text()
+        if URL in txt:
+            report("hermes", "present (.hermes/config.yaml)")
+        elif CHECK:
+            report("hermes", "MISSING (.hermes/config.yaml)")
+        else:
+            entry = (f'  {NAME}:\n    url: "{URL}"\n'
+                     f'    headers:\n      Authorization: "{auth}"\n')
+            lines = txt.splitlines(keepends=True)
+            idx = [i for i, l in enumerate(lines) if l.rstrip() == "mcp_servers:"]
+            if any(l.startswith("mcp_servers:") for l in lines) and not idx:
+                report("hermes", "SKIP: mcp_servers is not a block mapping, merge by hand")
+            else:
+                backup(hy)
+                if idx:  # insert as the first entry of the existing top-level block
+                    lines.insert(idx[0] + 1, entry)
+                    new = "".join(lines)
+                else:
+                    new = txt.rstrip("\n") + f"\n\nmcp_servers:\n{entry}"
+                write_private(hy, new)
+                report("hermes", "added (.hermes/config.yaml)")
+
+    devin = which("devin")
+    if not devin:
+        report("devin", "absent")
+    else:
+        rc, out = run([devin, "mcp", "get", NAME])
+        if rc == 0:
+            report("devin", "present")
+        elif CHECK:
+            report("devin", "MISSING")
+        else:
+            # The devin CLI only takes headers in argv (visible in ps / shell history):
+            # never pass the key there. Add it by hand in devin's MCP settings.
+            report("devin", f"SKIP: add by hand ({NAME}, {URL}, Authorization header): "
+                            "the devin CLI would expose the key in argv")
+
+    print("\n".join(results))
+    if not CHECK:
+        print("\nGemini only loads MCP servers in trusted folders (~/.gemini/trustedFolders.json).")
+        print("Restart running agent sessions/daemons to pick up the new server.")
+
+
+if __name__ == "__main__":
+    main()
