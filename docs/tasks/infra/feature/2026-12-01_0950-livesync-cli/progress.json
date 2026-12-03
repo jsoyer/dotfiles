@@ -11,7 +11,7 @@
       "id": 1,
       "file": "sprints/01-charge-utile-livesync-update.md",
       "title": "Charge utile épinglée — livesync-update",
-      "status": "blocked",
+      "status": "complete",
       "depends_on": [],
       "batch": 1,
       "model": "sonnet",
@@ -22,8 +22,7 @@
         "scripts/test_livesync_update.py",
         "hunks: dot_local/bin/executable_agents-update, scripts/test_obsidian_update.py, .github/workflows/validate.yml"
       ],
-      "blocked_reason": "2 tâches BLOCKED : runtime/package.json + package-lock.json et LIVESYNC_RUNTIME_PKG_SHA256 absents (accès GitHub refusé aux agents) ; livesync-update refuse toute construction réelle (code 4) tant qu'ils manquent. Le reste est livré et testé (100 tests).",
-      "completed_tasks": "22/24"
+      "completed_tasks": "24/24"
     },
     {
       "id": 2,
