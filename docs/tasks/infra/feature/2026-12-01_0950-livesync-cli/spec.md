@@ -1,5 +1,14 @@
 # CLI Self-hosted LiveSync sur le parc (agents ↔ coffre Obsidian) : PRD
 
+> **Note de report (2026-12-03, plan `2026-12-03_0952-onepassword-connect`, §20.3)** —
+> ce plan n'est pas réécrit, mais à son exécution : `LiveSync-Noxys` et
+> `LiveSync-Jsoyer` sont créés dans le coffre **`Infra`** (pas `Private`) et lus via
+> `secret-read --item op://Infra/LiveSync-<Nom>` au lieu de
+> `op item get … --vault Private` ; `LiveSync-Varonis` reste dans `Private` (jamais
+> `Infra`/Connect) et n'est provisionné que depuis un poste par le transfert stdin de
+> §10. Le sprint qui écrit `livesync-settings` reçoit cette consigne au moment de
+> l'exécution.
+
 > **Statut : PROPOSÉ** — Build Candidate `build-candidate/livesync-cli` à poser sur
 > `main` après fusion de la PR de planification (pas de tag dans la PR). Toute
 > modification de périmètre passe ensuite par une décision datée en §14.
