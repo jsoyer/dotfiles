@@ -464,6 +464,43 @@ class Build(Base):
         self.assertIsNone(b.current())
         self.assertNotIn("npm ci", b.log())
 
+    def test_missing_or_malformed_runtime_pin_is_refused_before_any_build(self):
+        for extra_sha in ("", "LIVESYNC_RUNTIME_PKG_SHA256=\n", "LIVESYNC_RUNTIME_PKG_SHA256=ABC\n"):
+            b = self.box()
+            (b.share / "pin.env").write_text(
+                "LIVESYNC_REPO=https://github.com/vrtmrz/obsidian-livesync\nLIVESYNC_TAG=%s\n"
+                "LIVESYNC_COMMIT=%s\nNODE_MIN=22.22.0\n%s" % (TAG, COMMIT, extra_sha))
+            (b.assets / "upstream-package.json").unlink()  # empty upstream hash == empty pin
+            r = b.run("--install")
+            self.ok(r, 4)
+            self.assertIn("LIVESYNC_RUNTIME_PKG_SHA256", r.stderr)
+            self.assertNotIn("npm", b.log())
+            self.assertIsNone(b.current())
+            self.assertFalse((b.lib / "releases").exists() and any((b.lib / "releases").iterdir()))
+
+    def test_missing_pin_hash_does_not_break_check_or_no_payload(self):
+        b = self.box()
+        (b.share / "pin.env").write_text(
+            "LIVESYNC_REPO=https://github.com/vrtmrz/obsidian-livesync\nLIVESYNC_TAG=%s\n"
+            "LIVESYNC_COMMIT=%s\nNODE_MIN=22.22.0\n" % (TAG, COMMIT))
+        self.ok(b.run("--check", LIVESYNC_OFFLINE="1"))
+        self.ok(b.run())
+
+    def test_tampered_runtime_package_json_is_refused_before_staging(self):
+        b = self.box()
+        (b.share / "runtime/package.json").write_text(PKG + " ")
+        self.ok(b.run("--install"), 4)
+        self.assertIsNone(b.current())
+        self.assertNotIn("--prefix", b.log())
+        self.assertFalse([p for p in (b.lib / "releases").iterdir()])
+
+    def test_reused_release_gets_the_local_node_path_before_startup_test(self):
+        b = self.box()
+        d = b.make_release(REL)
+        (d / "node-path").write_text("/builder/elsewhere/node\n")
+        self.ok(b.run("--install"))
+        self.assertEqual((d / "node-path").read_text().strip(), str(b.tools / "node"))
+
     def test_startup_test_runs_help_then_ls_on_a_temp_db(self):
         b = self.box()
         self.ok(b.run("--install"))
