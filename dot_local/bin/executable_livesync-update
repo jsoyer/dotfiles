@@ -1,0 +1,802 @@
+#!/usr/bin/env bash
+#
+# livesync-update — sole owner of the Self-hosted LiveSync CLI payload
+# (`livesync-cli`, vrtmrz/obsidian-livesync, src/apps/cli) for the current user.
+# Builds ONLY the version pinned in pin.env (tag + 40-hex commit, never "the
+# latest"), installs the runtime dependencies from OUR lockfile
+# (`npm ci --omit=dev`), tests the result and switches to it atomically.
+#
+# Pin:     $LIVESYNC_SHARE/pin.env (default ~/.local/share/livesync-cli)
+#          LIVESYNC_TAG, LIVESYNC_COMMIT, LIVESYNC_RUNTIME_PKG_SHA256, NODE_MIN
+#          release key = <tag>-<first 12 chars of the commit>
+# Layout:  ~/.local/lib/livesync-cli/{src/<tag>,releases/<release>,current,previous}
+#          ~/.config/livesync-cli/update.env   (optional, 0600) LIVESYNC_BUILD,
+#                                              LIVESYNC_PUSH_TO (env wins)
+#          ~/.local/state/livesync-cli/{update.lock,update.log,update.alerted,pushed/}
+#
+# Usage: livesync-update [--install] [--force] [--dry-run] [--no-node-install]
+#        livesync-update --check            pinned/installed/node/build lines, no write
+#        livesync-update --activate-incoming  receiver: activate a pushed release
+#        livesync-update --refresh-lock     regenerate runtime/ lockfile (bump only)
+#   --install   install even when nothing is installed yet (opt-in; without it a
+#               host with no payload does nothing)
+#   --force     rebuild / re-switch / re-push even when up to date; never lifts a
+#               code-4 refusal, deny or opt-out
+#   --dry-run   print the actions, write nothing under HOME
+#
+# Exit codes: 0 ok / up to date / nothing to do; 1 failure (active version kept or
+# restored, alert); 2 usage; 3 update.lock busy beyond LIVESYNC_LOCK_WAIT (120 s);
+# 4 security refusal (commit, package.json hash, release, OS/arch/Node major,
+# deny or opt-out marker).
+#
+# Environment: LIVESYNC_BUILD=0 (receiver: never build, a builder pushes),
+#   LIVESYNC_PUSH_TO="h1 h2" (rsync the release to these SSH hosts, low priority,
+#   write-only into their rrsync-confined incoming/, .ready marker last; no remote
+#   command), LIVESYNC_NODE, LIVESYNC_OFFLINE=1, LIVESYNC_LOCK_WAIT, LIVESYNC_STARTUP_TIMEOUT (s, 120),
+#   LIVESYNC_RESTART_WAIT, LIVESYNC_MEMINFO, LIVESYNC_SHARE.
+#
+# Hardware guard: nothing on an architecture other than x86_64/aarch64/arm64; no
+# local build under 1 900 000 kB of RAM (set LIVESYNC_BUILD=0 and push from a
+# builder). Runs on Linux and on macOS (bash 3.2).
+
+# shellcheck disable=SC2030,SC2031  # PATH is set on purpose inside build subshells
+set -u
+
+SELF="livesync-update"
+SHARE="${LIVESYNC_SHARE:-$HOME/.local/share/livesync-cli}"
+INCOMING="$HOME/.local/share/livesync-cli/incoming"
+LIB="$HOME/.local/lib/livesync-cli"
+STATE="$HOME/.local/state/livesync-cli"
+CONF="$HOME/.config/livesync-cli"
+LOCK="$STATE/update.lock"
+TAG_RE='^[0-9]+\.[0-9]+\.[0-9]+(-patch[0-9]+)?-cli$'
+REL_RE='^[0-9]+\.[0-9]+\.[0-9]+(-patch[0-9]+)?-cli-[0-9a-f]{12}$'
+MIN_KB=1900000
+
+INSTALL=0 FORCE=0 DRY=0 CHECK=0 ACTIVATE=0 REFRESH=0 NO_NODE_INSTALL=0
+HELD=0
+NODE_BIN=""
+
+usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
+say() { printf '%s\n' "$*"; }
+warn() { printf '%s\n' "$*" >&2; }
+
+log() {
+  [ "$DRY" = 1 ] && return 0
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$STATE/update.log" 2>/dev/null || true
+}
+
+# At most one alert per 6 h; stderr only without agent-alert. Never a secret.
+alert() {
+  warn "$SELF: $*"
+  log "alert: $*"
+  command -v agent-alert >/dev/null 2>&1 || return 0
+  local now last
+  now="$(date +%s)"
+  last=0
+  [ -f "$STATE/update.alerted" ] && last="$(cat "$STATE/update.alerted" 2>/dev/null)"
+  case "$last" in '' | *[!0-9]*) last=0 ;; esac
+  [ $((now - last)) -ge 21600 ] || return 0
+  mkdir -p "$STATE" 2>/dev/null
+  printf '%s\n' "$now" > "$STATE/update.alerted" 2>/dev/null
+  agent-alert --title "livesync-update $(hostname -s 2>/dev/null)" --priority high "$*" >/dev/null 2>&1 || true
+}
+
+# run a command quietly; on failure append the last 3 output lines (credentials masked) to update.log
+run_logged() {
+  local out rc=0
+  out="$(mktemp)" || return 1
+  "$@" >"$out" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    log "failed ($rc): ${1##*/} ${2:-}: $(tail -n 3 "$out" | tr '\n' ' ' |
+      sed -e 's|://[^/@ ]*@|://***@|g' -e 's|\(_authToken=\)[^ ]*|\1***|g' -e 's|\([Bb]earer \)[^ ]*|\1***|g')"
+  fi
+  rm -f "$out"
+  return "$rc"
+}
+
+die() { alert "$*"; exit 1; }
+refuse() { alert "refused: $*"; exit 4; }
+
+# ---------------------------------------------------------------- arguments
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --install) INSTALL=1 ;;
+    --force) FORCE=1 ;;
+    --dry-run) DRY=1 ;;
+    --check) CHECK=1 ;;
+    --activate-incoming) ACTIVATE=1 ;;
+    --refresh-lock) REFRESH=1 ;;
+    --no-node-install) NO_NODE_INSTALL=1 ;;
+    -h | --help) usage; exit 0 ;;
+    *) warn "$SELF: unknown option: $1"; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# --------------------------------------------------------------- pin and conf
+load_pin() {
+  local f="$SHARE/pin.env"
+  [ -f "$f" ] || { warn "$SELF: missing $f"; exit 1; }
+  # shellcheck disable=SC1090
+  . "$f"
+  LIVESYNC_REPO="${LIVESYNC_REPO:-}"; LIVESYNC_TAG="${LIVESYNC_TAG:-}"
+  LIVESYNC_COMMIT="${LIVESYNC_COMMIT:-}"; NODE_MIN="${NODE_MIN:-22.22.0}"
+  LIVESYNC_RUNTIME_PKG_SHA256="${LIVESYNC_RUNTIME_PKG_SHA256:-}"
+  printf '%s\n' "$LIVESYNC_TAG" | grep -Eq "$TAG_RE" || { warn "$SELF: bad LIVESYNC_TAG in pin.env"; exit 1; }
+  printf '%s\n' "$LIVESYNC_COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { warn "$SELF: bad LIVESYNC_COMMIT in pin.env"; exit 1; }
+  RELEASE="$LIVESYNC_TAG-${LIVESYNC_COMMIT:0:12}"
+}
+
+# update.env is parsed, never sourced; an environment variable of the same name wins.
+load_conf() {
+  local f="$CONF/update.env" line k v
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      LIVESYNC_BUILD=*) k=LIVESYNC_BUILD ;;
+      LIVESYNC_PUSH_TO=*) k=LIVESYNC_PUSH_TO ;;
+      *) continue ;;
+    esac
+    v="${line#*=}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    [ -z "${!k+x}" ] && export "$k=$v"
+  done < "$f"
+  return 0
+}
+
+# ----------------------------------------------------------------- utilities
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# numeric dotted version compare: ver_ge A B  <=>  A >= B
+ver_ge() {
+  local a1 a2 a3 b1 b2 b3
+  IFS=. read -r a1 a2 a3 <<< "$1"
+  IFS=. read -r b1 b2 b3 <<< "$2"
+  a1="${a1%%[!0-9]*}"; a2="${a2%%[!0-9]*}"; a3="${a3%%[!0-9]*}"
+  b1="${b1%%[!0-9]*}"; b2="${b2%%[!0-9]*}"; b3="${b3%%[!0-9]*}"
+  a1="${a1:-0}"; a2="${a2:-0}"; a3="${a3:-0}"; b1="${b1:-0}"; b2="${b2:-0}"; b3="${b3:-0}"
+  [ "$a1" -gt "$b1" ] && return 0; [ "$a1" -lt "$b1" ] && return 1
+  [ "$a2" -gt "$b2" ] && return 0; [ "$a2" -lt "$b2" ] && return 1
+  [ "$a3" -ge "$b3" ]
+}
+
+# nice (+ ionice when it exists) in front of a heavy command
+# shellcheck disable=SC2329  # invoked through run_logged
+lowprio() {
+  if command -v nice >/dev/null 2>&1; then
+    if command -v ionice >/dev/null 2>&1; then nice -n 19 ionice -c 3 "$@"; else nice -n 19 "$@"; fi
+  else
+    "$@"
+  fi
+}
+
+# atomic rename that behaves the same with GNU and BSD tools
+replace() { python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"; }
+
+link_target() { local t; t="$(readlink "$LIB/$1" 2>/dev/null)" || return 0; printf '%s' "${t##*/}"; }
+
+set_link() { # set_link <name> <release|"">
+  if [ -z "$2" ]; then rm -f "$LIB/$1"; return 0; fi
+  if ! { ln -s "releases/$2" "$LIB/.$1.$$" && replace "$LIB/.$1.$$" "$LIB/$1"; }; then
+    rm -f "$LIB/.$1.$$"; return 1
+  fi
+}
+
+node_version() { "$1" --version 2>/dev/null | sed 's/^v//'; }
+node_major() { node_version "$1" | cut -d. -f1; }
+
+host_mem_kb() {
+  if [ "$(uname -s)" = Darwin ]; then
+    local b; b="$(sysctl -n hw.memsize 2>/dev/null)"
+    case "$b" in '' | *[!0-9]*) echo 0 ;; *) echo $((b / 1024)) ;; esac
+  else
+    awk '/^MemTotal:/ {print $2; exit}' "${LIVESYNC_MEMINFO:-/proc/meminfo}" 2>/dev/null
+  fi
+}
+
+# --------------------------------------------------------------------- lock
+# shellcheck disable=SC2329  # invoked through trap
+release_lock() { [ "$HELD" = 1 ] && rm -rf "$LOCK"; return 0; }
+
+# stale = recorded pid is dead, or no pid was ever written and the dir is > 60 s old
+lock_is_stale() { # lock_is_stale <pid|"">
+  local age
+  if [ -n "$1" ]; then ! kill -0 "$1" 2>/dev/null; return; fi
+  age="$(python3 -c 'import os,sys,time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' "$LOCK" 2>/dev/null)" || return 1
+  case "$age" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$age" -gt 60 ]
+}
+
+acquire_lock() {
+  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
+  mkdir -p "$STATE" || die "cannot create $STATE"
+  while :; do
+    if mkdir "$LOCK" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCK/pid"
+      HELD=1
+      trap release_lock EXIT
+      return 0
+    fi
+    pid="$(cat "$LOCK/pid" 2>/dev/null)"
+    if lock_is_stale "$pid"; then
+      # only the winner of the rename proceeds; the others loop and retry mkdir
+      mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
+      continue
+    fi
+    if [ "$waited" -ge "$wait" ]; then
+      warn "$SELF: update.lock busy (pid ${pid:-?}) after ${wait}s"
+      exit 3
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
+# ------------------------------------------------------------------- Node
+shim_path() { case "$1" in */shims/*) return 0 ;; esac; return 1; }
+
+node_ok() { # node_ok <path>: executable, not a shim, >= NODE_MIN
+  local v
+  [ -x "$1" ] && ! shim_path "$1" || return 1
+  v="$(node_version "$1")"
+  [ -n "$v" ] && ver_ge "$v" "$NODE_MIN"
+}
+
+# system package manager (sets PM, "" when none) and its candidate nodejs version
+pm_detect() {
+  PM=""
+  if [ "$(uname -s)" = Darwin ]; then
+    command -v brew >/dev/null 2>&1 && PM=brew
+  elif command -v dnf >/dev/null 2>&1; then PM=dnf
+  elif command -v apt-cache >/dev/null 2>&1; then PM=apt
+  elif command -v pacman >/dev/null 2>&1; then PM=pacman
+  fi
+  return 0
+}
+
+pm_candidate() {
+  case "$PM" in
+    brew) brew info --json=v2 node 2>/dev/null | sed -n 's/.*"stable":"\([0-9][0-9.]*\)".*/\1/p' | head -n1 ;;
+    dnf) dnf info nodejs 2>/dev/null | awk -F: '/^Version/ {gsub(/ /, "", $2); print $2; exit}' ;;
+    apt) apt-cache policy nodejs 2>/dev/null | sed -n 's/^ *Candidate: *\([0-9]*:\)\{0,1\}\([0-9][0-9.]*\).*/\2/p' | head -n1 ;;
+    pacman) pacman -Si nodejs 2>/dev/null | awk -F: '/^Version/ {gsub(/ /, "", $2); print $2; exit}' | sed 's/^\([0-9][0-9.]*\).*/\1/' ;;
+  esac
+}
+
+pm_install() {
+  local sudo_cmd=""
+  [ "$(id -u)" != 0 ] && sudo_cmd="sudo -n"
+  case "$PM" in
+    brew) if [ -n "$(brew list --versions node 2>/dev/null)" ]; then brew upgrade node; else brew install node; fi ;;
+    dnf) $sudo_cmd dnf install -y nodejs ;;
+    apt) $sudo_cmd apt-get install -y nodejs ;;
+    pacman) $sudo_cmd pacman -S --needed --noconfirm nodejs ;;
+    *) return 1 ;;
+  esac
+}
+
+install_mise() {
+  local tool tag asset base tmp expected actual os arch
+  for tool in curl tar; do command -v "$tool" >/dev/null 2>&1 || { warn "mise: $tool missing"; return 1; }; done
+  tag="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/jdx/mise/releases/latest | sed 's|.*/||')"
+  [ -n "$tag" ] || return 1
+  case "$(uname -s)" in Darwin) os=macos ;; *) os=linux ;; esac
+  case "$(uname -m)" in
+    x86_64 | amd64) arch=x64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) warn "mise: no release binary for $(uname -m)"; return 1 ;;
+  esac
+  asset="mise-${tag}-${os}-${arch}.tar.gz"
+  base="https://github.com/jdx/mise/releases/download/${tag}"
+  tmp="$(mktemp -d)" || return 1
+  if ! { curl -fsSL -o "$tmp/$asset" "$base/$asset" && curl -fsSL -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"; }; then
+    rm -rf "$tmp"; warn "mise: download failed"; return 1
+  fi
+  expected="$(awk -v a="$asset" '$2 == a || $2 == "./"a {print $1; exit}' "$tmp/SHASUMS256.txt")"
+  actual="$(sha256_of "$tmp/$asset")"
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    rm -rf "$tmp"; warn "mise: sha256 verification FAILED for $asset, not installing"; return 1
+  fi
+  tar -xzf "$tmp/$asset" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$tmp/mise/bin/mise" "$HOME/.local/bin/mise" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+  say "mise: installed $tag to ~/.local/bin/mise (sha256 verified)"
+}
+
+# resolve_node: sets NODE_BIN (absolute, never a shim); returns 1 when none found
+resolve_node() {
+  local cand n m d
+  NODE_BIN=""
+  # (1) explicit
+  if [ -n "${LIVESYNC_NODE:-}" ]; then
+    if node_ok "$LIVESYNC_NODE"; then NODE_BIN="$LIVESYNC_NODE"; return 0; fi
+    warn "$SELF: LIVESYNC_NODE unusable (missing, shim or < $NODE_MIN), trying the chain"
+  fi
+  # (2) system package manager, even when mise exists
+  PM=""; cand=""
+  if [ "${SKIP_PM_QUERY:-0}" != 1 ]; then pm_detect; cand="$(pm_candidate)"; fi
+  if [ -n "$PM" ] && [ -n "$cand" ] && ver_ge "$cand" "$NODE_MIN"; then
+    n="$(command -v node 2>/dev/null)"
+    if [ -n "$n" ] && node_ok "$n"; then NODE_BIN="$n"; return 0; fi
+    if [ "$NO_NODE_INSTALL" = 0 ] && [ "$CHECK" = 0 ] && pm_install >&2; then
+      hash -r
+      n="$(command -v node 2>/dev/null)"
+      if [ -n "$n" ] && node_ok "$n"; then NODE_BIN="$n"; return 0; fi
+    fi
+  fi
+  # (2b) a node already installed (not a shim) and recent enough
+  n="$(command -v node 2>/dev/null)"
+  if [ -n "$n" ] && node_ok "$n"; then NODE_BIN="$n"; return 0; fi
+  # (3) mise
+  m="$(command -v mise 2>/dev/null)"
+  [ -z "$m" ] && [ -x "$HOME/.local/bin/mise" ] && m="$HOME/.local/bin/mise"
+  if [ -z "$m" ] && [ "$NO_NODE_INSTALL" = 0 ] && [ "$CHECK" = 0 ]; then
+    install_mise >&2 || return 1
+    m="$HOME/.local/bin/mise"
+  fi
+  [ -n "$m" ] || return 1
+  if [ "$NO_NODE_INSTALL" = 0 ] && [ "$CHECK" = 0 ]; then "$m" install node@22 >&2 || return 1; fi
+  d="$("$m" where node@22 2>/dev/null)" || return 1
+  [ -n "$d" ] && node_ok "$d/bin/node" || return 1
+  NODE_BIN="$d/bin/node"
+}
+
+need_node() { resolve_node || die "no Node >= $NODE_MIN (system package, mise): install it or set LIVESYNC_NODE"; }
+
+# ------------------------------------------------------- instances / restart
+ensure_xdg() {
+  local uid
+  [ -n "${XDG_RUNTIME_DIR:-}" ] && return 0
+  uid="$(id -u)"
+  export XDG_RUNTIME_DIR="/run/user/$uid"
+}
+
+restart_instances() { # 0 ok / nothing; 1 an instance is not active afterwards
+  [ "$(uname -s)" = Linux ] && command -v systemctl >/dev/null 2>&1 || return 0
+  ensure_xdg
+  local units u name started="" bad=0
+  units="$(systemctl --user list-units --state=active --plain --no-legend 'livesync-mirror@*' 2>/dev/null | awk '{print $1}')"
+  for u in $units; do
+    name="${u#livesync-mirror@}"; name="${name%.service}"
+    [ -e "$STATE/opt-out.d/$name" ] && continue
+    systemctl --user restart "$u" >/dev/null 2>&1
+    started="$started $u"
+  done
+  [ -n "$started" ] || return 0
+  sleep "${LIVESYNC_RESTART_WAIT:-10}"
+  for u in $started; do systemctl --user is-active --quiet "$u" || bad=1; done
+  return "$bad"
+}
+
+# ------------------------------------------------------ layout / migration
+prepare_lib() {
+  mkdir -p "$HOME/.local/lib" "$STATE" || die "cannot create state directories"
+  if [ -L "$LIB" ]; then
+    rm -f "$LIB"
+  elif [ -d "$LIB" ] && [ ! -d "$LIB/releases" ] && [ -n "$(ls -A "$LIB" 2>/dev/null)" ]; then
+    mv "$LIB" "$LIB.legacy-$(date +%Y%m%d%H%M%S)" || die "cannot move the previous layout aside"
+  fi
+  mkdir -p "$LIB/releases" "$LIB/src"
+}
+
+post_switch_cleanup() {
+  local cur prev d b w
+  cur="$(link_target current)"; prev="$(link_target previous)"
+  for d in "$LIB"/releases/* "$LIB"/releases/.staging.*; do
+    [ -e "$d" ] || continue
+    b="${d##*/}"
+    case "$b" in *.push) continue ;; esac
+    [ "$b" = "$cur" ] || [ "$b" = "$prev" ] || rm -rf "$d"
+  done
+  for d in "$LIB"/src/*; do
+    [ -e "$d" ] || continue
+    [ "${d##*/}" = "$LIVESYNC_TAG" ] || rm -rf "$d"
+  done
+  for d in "$HOME"/.local/lib/livesync-cli-[0-9]*-cli "$HOME"/.local/lib/livesync-cli.legacy-*; do
+    [ -d "$d" ] || [ -L "$d" ] || continue
+    rm -rf "$d"
+  done
+  w="$HOME/.local/bin/livesync-cli"
+  if [ -f "$w" ] && grep -q 'installed by livesync-update' "$w" 2>/dev/null; then rm -f "$w"; fi
+  [ -f "$HOME/.config/systemd/user/livesync-cli.service" ] &&
+    warn "$SELF: an upstream livesync-cli.service exists in ~/.config/systemd/user (left untouched)"
+  return 0
+}
+
+# run a command with a wall-clock limit (python3: no timeout(1) on stock macOS); 124 on expiry
+run_timeout() { # run_timeout <seconds> <cmd...>
+  python3 -c '
+import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=float(sys.argv[1])))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+    sys.exit(124)
+' "$@"
+}
+
+# startup test of a release directory: --help, then a command that loads LevelDB
+startup_test() { # startup_test <dir>
+  local d="$1" out tmpdb rc=0 t="${LIVESYNC_STARTUP_TIMEOUT:-120}"
+  out="$(mktemp)"; tmpdb="$(mktemp -d)"
+  run_timeout "$t" "$NODE_BIN" "$d/dist/index.cjs" --help >"$out" 2>&1 || rc=1
+  [ "$rc" = 0 ] && { run_timeout "$t" "$NODE_BIN" "$d/dist/index.cjs" "$tmpdb" ls >>"$out" 2>&1 || rc=1; }
+  [ "$rc" = 0 ] || { log "startup test failed: $(tail -n 3 "$out" | tr '\n' ' ')"; }
+  rm -rf "$out" "$tmpdb"
+  return "$rc"
+}
+
+# switch current to <release>, restart instances, roll back on failure
+activate_release() { # activate_release <release>
+  local rel="$1" old oldprev
+  old="$(link_target current)"; oldprev="$(link_target previous)"
+  if [ "$old" != "$rel" ]; then
+    [ -n "$old" ] && set_link previous "$old"
+    set_link current "$rel" || { log "switch failed"; return 1; }
+  fi
+  if ! restart_instances; then
+    if [ "$old" = "$rel" ]; then
+      log "restart failed after re-installing the active $rel; nothing to roll back to"
+      return 3
+    fi
+    set_link current "$old"; set_link previous "$oldprev"
+    restart_instances >/dev/null 2>&1
+    log "restart failed, rolled back to ${old:-none}"
+    return 2
+  fi
+  log "switched ${old:-none} -> $rel"
+  post_switch_cleanup
+  return 0
+}
+
+# ------------------------------------------------------------- build
+# the pin must carry a real runtime package.json hash, and our copy must match it
+check_runtime_pin() {
+  local rp
+  printf '%s\n' "$LIVESYNC_RUNTIME_PKG_SHA256" | grep -Eq '^[0-9a-f]{64}$' ||
+    refuse "LIVESYNC_RUNTIME_PKG_SHA256 missing or malformed in pin.env (nothing installed)"
+  rp="$(sha256_of "$SHARE/runtime/package.json" 2>/dev/null)"
+  [ "$rp" = "$LIVESYNC_RUNTIME_PKG_SHA256" ] ||
+    refuse "$SHARE/runtime/package.json hash differs from the pin (nothing installed)"
+}
+
+build_release() {
+  local src="$LIB/src/$LIVESYNC_TAG" head stage np
+  check_runtime_pin
+  head=""
+  [ -d "$src/.git" ] && head="$(git -C "$src" rev-parse HEAD 2>/dev/null)"
+  if [ "$head" != "$LIVESYNC_COMMIT" ]; then
+    rm -rf "$src"
+    run_logged lowprio git clone --depth 1 --branch "$LIVESYNC_TAG" "$LIVESYNC_REPO" "$src" ||
+      die "git clone of $LIVESYNC_TAG failed"
+    head="$(git -C "$src" rev-parse HEAD 2>/dev/null)"
+  fi
+  [ "$head" = "$LIVESYNC_COMMIT" ] || { rm -rf "$src"; refuse "upstream $LIVESYNC_TAG is at ${head:-unknown}, pinned $LIVESYNC_COMMIT"; }
+  np="$(sha256_of "$src/src/apps/cli/package.json" 2>/dev/null)"
+  [ "$np" = "$LIVESYNC_RUNTIME_PKG_SHA256" ] || refuse "upstream src/apps/cli/package.json hash differs from the pin"
+  need_node
+  (
+    cd "$src" || exit 1
+    PATH="$(dirname "$NODE_BIN"):$PATH"
+    export PATH
+    run_logged lowprio npm ci --no-audit --no-fund || exit 1
+    run_logged lowprio npm run build -w self-hosted-livesync-cli || exit 1
+  ) || die "build of $RELEASE failed (active version unchanged)"
+  [ -f "$src/src/apps/cli/dist/index.cjs" ] || die "build of $RELEASE produced no dist/index.cjs"
+  stage="$(mktemp -d "$LIB/releases/.staging.XXXXXX")" || die "cannot create staging"
+  cp "$SHARE/runtime/package.json" "$SHARE/runtime/package-lock.json" "$stage/" ||
+    { rm -rf "$stage"; die "runtime package.json / package-lock.json missing"; }
+  (
+    PATH="$(dirname "$NODE_BIN"):$PATH"
+    export PATH
+    run_logged lowprio npm ci --omit=dev --no-audit --no-fund --prefix "$stage"
+  ) || { rm -rf "$stage"; die "npm ci --omit=dev failed (active version unchanged)"; }
+  cp -R "$src/src/apps/cli/dist" "$stage/dist"
+  printf '%s\n' "$LIVESYNC_COMMIT" > "$stage/COMMIT"
+  printf '%s\n' "$NODE_BIN" > "$stage/node-path"
+  if ! startup_test "$stage"; then
+    rm -rf "$stage"; die "startup test of $RELEASE failed (active version unchanged)"
+  fi
+  place_release "$stage" "$RELEASE"
+}
+
+# swap a staged tree into releases/<rel>; an existing tree (possibly the active one) is
+# renamed aside first and only removed once the new one is in place
+place_release() { # place_release <staging dir> <release>
+  local stage="$1" rel="$2" aside=""
+  if [ -e "$LIB/releases/$rel" ]; then
+    aside="$LIB/releases/.staging.old.$$"
+    rm -rf "$aside"
+    mv "$LIB/releases/$rel" "$aside" || { rm -rf "$stage"; die "cannot move the existing $rel aside"; }
+  fi
+  if ! replace "$stage" "$LIB/releases/$rel"; then
+    [ -n "$aside" ] && mv "$aside" "$LIB/releases/$rel"
+    rm -rf "$stage"; die "cannot place release"
+  fi
+  [ -z "$aside" ] || rm -rf "$aside"
+}
+
+# -------------------------------------------------------------------- push
+push_hosts() {
+  local h rel_dir="$LIB/releases/$RELEASE" rc=0 ready npath nmaj ssh_cmd
+  [ -n "${LIVESYNC_PUSH_TO:-}" ] || return 0
+  ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=15"
+  for h in $LIVESYNC_PUSH_TO; do
+    if [ "$FORCE" = 0 ] && [ "$(cat "$STATE/pushed/$h" 2>/dev/null)" = "$RELEASE" ]; then
+      say "$h already has $RELEASE: no transfer"; continue
+    fi
+    npath="$(cat "$rel_dir/node-path" 2>/dev/null)"
+    nmaj="$(node_major "$npath")"
+    ready="$(mktemp)"
+    printf 'RELEASE=%s\nCOMMIT=%s\nOS=%s\nARCH=%s\nNODE_MAJOR=%s\n' \
+      "$RELEASE" "$LIVESYNC_COMMIT" "$(uname -s)" "$(uname -m)" "$nmaj" > "$ready"
+    if run_logged lowprio rsync -a --delete --bwlimit=4000 -e "$ssh_cmd" "$rel_dir/" "$h:$RELEASE.push/" &&
+      run_logged lowprio rsync -a -e "$ssh_cmd" "$ready" "$h:$RELEASE.ready"; then
+      mkdir -p "$STATE/pushed" && printf '%s\n' "$RELEASE" > "$STATE/pushed/$h"
+      say "pushed $RELEASE to $h"
+      log "pushed $RELEASE to $h"
+    else
+      alert "push of $RELEASE to $h failed"
+      rc=1
+    fi
+    rm -f "$ready"
+  done
+  return "$rc"
+}
+
+# ---------------------------------------------------------------- incoming
+drop_incoming() { rm -rf "$INCOMING/$1.ready" "$INCOMING/$1.push"; }
+
+# activate one incoming release; returns 0 / 1 failure / 4 refusal
+activate_one() {
+  local rel="$1" f="$INCOMING/$1.ready" line k v
+  local r_rel="" r_commit="" r_os="" r_arch="" r_nmaj="" p_commit="" nmaj
+  printf '%s\n' "$rel" | grep -Eq "$REL_RE" || { alert "refused: malformed incoming release name; run livesync-update --force on the builder"; drop_incoming "$rel"; return 4; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    k="${line%%=*}"; v="${line#*=}"
+    case "$k" in
+      RELEASE) r_rel="$v" ;; COMMIT) r_commit="$v" ;; OS) r_os="$v" ;;
+      ARCH) r_arch="$v" ;; NODE_MAJOR) r_nmaj="$v" ;;
+    esac
+  done < "$f"
+  p_commit="$(cat "$INCOMING/$rel.push/COMMIT" 2>/dev/null)"
+  if [ "$rel" != "$RELEASE" ] || [ "$r_rel" != "$RELEASE" ]; then
+    alert "refused: incoming release differs from this host's pin ($RELEASE); run livesync-update --force on the builder"
+    drop_incoming "$rel"; return 4
+  fi
+  if [ "$r_commit" != "$LIVESYNC_COMMIT" ] || [ "$p_commit" != "$LIVESYNC_COMMIT" ]; then
+    alert "refused: incoming commit differs from the pin; run livesync-update --force on the builder"
+    drop_incoming "$rel"; return 4
+  fi
+  if [ "$r_os" != "$(uname -s)" ] || [ "$r_arch" != "$(uname -m)" ]; then
+    alert "refused: incoming release built for another OS/architecture; run livesync-update --force on the builder"
+    drop_incoming "$rel"; return 4
+  fi
+  if [ "$(link_target current)" = "$rel" ]; then drop_incoming "$rel"; say "$rel already active"; return 0; fi
+  if ! resolve_node; then
+    alert "no Node >= $NODE_MIN on this receiver; release $rel not activated"
+    drop_incoming "$rel"; return 1
+  fi
+  nmaj="$(node_major "$NODE_BIN")"
+  if [ "$r_nmaj" != "$nmaj" ]; then
+    alert "refused: incoming release built for Node $r_nmaj, receiver has $nmaj; run livesync-update --force on the builder"
+    drop_incoming "$rel"; return 4
+  fi
+  [ -d "$INCOMING/$rel.push" ] || { alert "incoming $rel has no payload; run livesync-update --force on the builder"; drop_incoming "$rel"; return 1; }
+  rm -f "$INCOMING/$rel.push/node-path"
+  printf '%s\n' "$NODE_BIN" > "$INCOMING/$rel.push/node-path"
+  if ! startup_test "$INCOMING/$rel.push"; then
+    alert "startup test of incoming $rel failed; run livesync-update --force on the builder"
+    drop_incoming "$rel"; return 1
+  fi
+  rm -rf "$LIB/releases/$rel"
+  mv "$INCOMING/$rel.push" "$LIB/releases/$rel" || { alert "cannot place incoming $rel"; drop_incoming "$rel"; return 1; }
+  if ! activate_release "$rel"; then
+    alert "activation of $rel failed (previous version restored)"
+    rm -f "$f"; return 1
+  fi
+  rm -f "$f"
+  say "activated $rel"
+  return 0
+}
+
+activate_incoming() {
+  local f rel rc=0 r d
+  [ -d "$INCOMING" ] || return 0
+  prepare_lib
+  for f in "$INCOMING"/*.ready; do
+    [ -e "$f" ] || continue
+    rel="${f##*/}"; rel="${rel%.ready}"
+    activate_one "$rel"; r=$?
+    if [ "$r" = 4 ]; then rc=4; elif [ "$r" != 0 ] && [ "$rc" != 4 ]; then rc=1; fi
+  done
+  for d in "$INCOMING"/*.push; do
+    [ -e "$d" ] || continue
+    rel="${d##*/}"; rel="${rel%.push}"
+    [ "$rel" = "$RELEASE" ] && continue
+    [ -e "$INCOMING/$rel.ready" ] || rm -rf "$d"
+  done
+  return "$rc"
+}
+
+has_incoming() { local f; for f in "$INCOMING"/*.ready; do [ -e "$f" ] && return 0; done; return 1; }
+
+setup_receiver_units() {
+  [ "$(uname -s)" = Linux ] && command -v systemctl >/dev/null 2>&1 || return 0
+  local udir="$HOME/.config/systemd/user" u changed=0
+  mkdir -p "$INCOMING" && chmod 700 "$INCOMING"
+  ensure_xdg
+  mkdir -p "$udir"
+  for u in livesync-incoming.path livesync-incoming.service; do
+    [ -f "$SHARE/$u" ] || continue
+    if ! cmp -s "$SHARE/$u" "$udir/$u" 2>/dev/null; then cp "$SHARE/$u" "$udir/$u"; changed=1; fi
+  done
+  if [ "$changed" = 1 ]; then systemctl --user daemon-reload >/dev/null 2>&1 || warn "$SELF: systemd user manager unreachable (daemon-reload)"; fi
+  systemctl --user enable --now livesync-incoming.path >/dev/null 2>&1 ||
+    warn "$SELF: could not enable livesync-incoming.path (user manager unreachable?)"
+  return 0
+}
+
+# ----------------------------------------------------------- check / refresh
+do_check() {
+  local inst prev build up pt nv
+  inst="$(link_target current)"; prev="$(link_target previous)"
+  [ "${LIVESYNC_OFFLINE:-0}" = 1 ] && SKIP_PM_QUERY=1  # no package-manager network query
+  resolve_node >/dev/null 2>&1
+  if [ -n "$NODE_BIN" ]; then nv="$NODE_BIN $(node_version "$NODE_BIN")"; else nv="none"; fi
+  build="$(build_state)"
+  pt="${LIVESYNC_PUSH_TO:-}"
+  if [ "${LIVESYNC_OFFLINE:-0}" = 1 ]; then up=unknown; else
+    up="$(git ls-remote --tags --refs "$LIVESYNC_REPO" 2>/dev/null | sed -n 's|.*refs/tags/||p' |
+      grep -E "$TAG_RE" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n1)"
+    [ -n "$up" ] || up=unknown
+  fi
+  say "pinned=$RELEASE"
+  say "installed=${inst:-none}"
+  say "previous=${prev:-none}"
+  say "node=$nv"
+  say "build=$build"
+  say "push_to=$pt"
+  say "upstream_latest=$up"
+}
+
+build_state() {
+  local arch kb
+  [ "${LIVESYNC_BUILD:-1}" = 0 ] && { echo no-receiver; return; }
+  arch="$(uname -m)"
+  case "$arch" in x86_64 | aarch64 | arm64) ;; *) echo no-hardware; return ;; esac
+  kb="$(host_mem_kb)"
+  case "$kb" in '' | *[!0-9]*) kb=0 ;; esac
+  [ "$kb" -lt "$MIN_KB" ] && { echo no-hardware; return; }
+  echo yes
+}
+
+do_refresh() {
+  local tmp raw new
+  tmp="$(mktemp -d)" || exit 1
+  raw="$(printf '%s' "$LIVESYNC_REPO" | sed 's|https://github.com/|https://raw.githubusercontent.com/|')"
+  curl -fsSL -o "$tmp/package.json" "$raw/$LIVESYNC_COMMIT/src/apps/cli/package.json" || { rm -rf "$tmp"; die "cannot fetch upstream package.json"; }
+  (cd "$tmp" && npm install --package-lock-only --omit=dev --no-audit --no-fund >/dev/null 2>&1) ||
+    { rm -rf "$tmp"; die "npm install --package-lock-only failed"; }
+  mkdir -p "$SHARE/runtime"
+  cp "$tmp/package.json" "$tmp/package-lock.json" "$SHARE/runtime/"
+  new="$(sha256_of "$SHARE/runtime/package.json")"
+  grep -v '^LIVESYNC_RUNTIME_PKG_SHA256=' "$SHARE/pin.env" > "$tmp/pin.env"
+  printf 'LIVESYNC_RUNTIME_PKG_SHA256=%s\n' "$new" >> "$tmp/pin.env"
+  cp "$tmp/pin.env" "$SHARE/pin.env"
+  rm -rf "$tmp"
+  say "refreshed runtime/ lockfile, sha256 $new"
+}
+
+# --------------------------------------------------------------------- main
+load_pin
+load_conf
+
+if [ -n "${LIVESYNC_PUSH_TO:-}" ]; then
+  for _h in $LIVESYNC_PUSH_TO; do
+    printf '%s\n' "$_h" | grep -Eq '^[A-Za-z0-9._@][A-Za-z0-9._@-]*$' || { warn "$SELF: invalid LIVESYNC_PUSH_TO entry"; exit 2; }
+  done
+fi
+
+[ "$CHECK" = 1 ] && { do_check; exit 0; }
+if [ "$REFRESH" = 1 ]; then
+  [ "$DRY" = 1 ] && { say "dry-run: would regenerate runtime/ lockfile and the pin hash from $LIVESYNC_COMMIT"; exit 0; }
+  do_refresh; exit 0
+fi
+
+# deny / opt-out
+if [ -e "$CONF/deny" ] || [ -e "$STATE/opt-out" ]; then
+  if [ "$INSTALL" = 1 ] || [ "$ACTIVATE" = 1 ]; then
+    [ "$DRY" = 0 ] && rm -rf "$INCOMING"/*.ready "$INCOMING"/*.push 2>/dev/null
+    warn "$SELF: this host is denied or opted out of LiveSync"
+    exit 4
+  fi
+  exit 0
+fi
+
+ARCH="$(uname -m)"
+BUILD="$(build_state)"
+
+if [ "$ACTIVATE" = 1 ]; then
+  [ "$DRY" = 1 ] && { say "dry-run: would activate incoming releases"; exit 0; }
+  acquire_lock
+  activate_incoming
+  exit $?
+fi
+
+case "$ARCH" in
+  x86_64 | aarch64 | arm64) ;;
+  *)
+    if [ "$INSTALL" = 1 ]; then warn "$SELF: unsupported architecture $ARCH (x86_64/aarch64/arm64 only)"; exit 1; fi
+    say "skipped: unsupported architecture $ARCH"; exit 0 ;;
+esac
+
+CURRENT="$(link_target current)"
+RECEIVER=0
+[ "$BUILD" != yes ] && RECEIVER=1
+
+if [ "$DRY" = 1 ]; then
+  say "dry-run: pinned=$RELEASE installed=${CURRENT:-none} build=$BUILD"
+  if [ "$CURRENT" = "" ] && [ "$INSTALL" = 0 ] && ! has_incoming; then say "dry-run: nothing installed, nothing to do"; exit 0; fi
+  if [ "$RECEIVER" = 1 ]; then say "dry-run: would process incoming/ and wait for a builder push"
+  elif [ "$CURRENT" = "$RELEASE" ] && [ "$FORCE" = 0 ]; then say "dry-run: up to date"
+  elif [ -f "$LIB/releases/$RELEASE/COMMIT" ] && [ "$FORCE" = 0 ]; then say "dry-run: would switch to existing $RELEASE"
+  else say "dry-run: would build $RELEASE (clone $LIVESYNC_TAG, npm ci, build, test, switch)"; fi
+  [ -n "${LIVESYNC_PUSH_TO:-}" ] && say "dry-run: would push to $LIVESYNC_PUSH_TO"
+  exit 0
+fi
+
+# receiver host: units, then incoming/
+if [ "${LIVESYNC_BUILD:-1}" = 0 ]; then setup_receiver_units; fi
+
+if [ -z "$CURRENT" ] && [ "$INSTALL" = 0 ] && ! { [ "$RECEIVER" = 1 ] && has_incoming; }; then
+  say "nothing installed: nothing to do (use --install to opt in)"
+  exit 0
+fi
+
+if [ "$RECEIVER" = 1 ]; then
+  if [ "$BUILD" = no-hardware ] && [ -z "$CURRENT" ] && [ "$INSTALL" = 1 ] && ! has_incoming; then
+    warn "$SELF: skipped: mémoire < 1 900 000 kio : poser LIVESYNC_BUILD=0 et le pousser depuis un constructeur (LIVESYNC_PUSH_TO)"
+    exit 1
+  fi
+  acquire_lock
+  activate_incoming; rc=$?
+  CURRENT="$(link_target current)"
+  if [ "$CURRENT" = "$RELEASE" ]; then say "receiver host: $RELEASE active"
+  else say "receiver host: en attente de la poussée d'un constructeur"; fi
+  exit "$rc"
+fi
+
+# builder
+acquire_lock
+prepare_lib
+rc=0
+CURRENT="$(link_target current)"
+if [ "$CURRENT" = "$RELEASE" ] && [ "$FORCE" = 0 ]; then
+  say "up to date: $RELEASE"
+else
+  if [ "$FORCE" = 0 ] && [ "$(cat "$LIB/releases/$RELEASE/COMMIT" 2>/dev/null)" = "$LIVESYNC_COMMIT" ]; then
+    need_node
+    rm -f "$LIB/releases/$RELEASE/node-path"
+    printf '%s\n' "$NODE_BIN" > "$LIB/releases/$RELEASE/node-path"
+    startup_test "$LIB/releases/$RELEASE" || die "startup test of existing $RELEASE failed (active version unchanged)"
+  else
+    build_release
+  fi
+  activate_release "$RELEASE"; ar=$?
+  case "$ar" in
+    0) ;;
+    2) alert "restart check failed after $RELEASE; rolled back to ${CURRENT:-none}"; exit 1 ;;
+    3) alert "restart check failed after re-installing the active $RELEASE; the previous release is unchanged and still active (no rollback possible)"; exit 1 ;;
+    *) alert "switch to $RELEASE failed (active version unchanged)"; exit 1 ;;
+  esac
+  say "installed $RELEASE"
+fi
+push_hosts || rc=1
+exit "$rc"

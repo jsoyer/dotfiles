@@ -1,0 +1,10 @@
+[Unit]
+Description=LiveSync CLI: activate the release pushed by a builder
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/livesync-update --activate-incoming
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=30min
+Nice=19
+IOSchedulingClass=idle
