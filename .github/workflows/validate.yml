@@ -145,8 +145,16 @@ jobs:
           python3 dot_local/bin/executable_update-zellij-plugins
       - name: Validate proxmox-mcp-add
         run: |
-          python3 -m py_compile dot_local/bin/executable_proxmox-mcp-add
+          python3 -m py_compile dot_local/bin/executable_proxmox-mcp-add dot_local/bin/executable_mcp-add
           python3 dot_local/bin/executable_proxmox-mcp-add --help >/dev/null
+          MCP_NAME=x MCP_HOST=y python3 dot_local/bin/executable_mcp-add --help >/dev/null
+          python3 scripts/test_mcp_add.py
+
+      - name: Validate vault-reorg
+        run: |
+          python3 -m py_compile dot_local/bin/executable_vault-reorg
+          python3 dot_local/bin/executable_vault-reorg --help >/dev/null
+          python3 scripts/test_vault_reorg.py
 
       - name: Package layer selection and machine isolation
         run: python3 scripts/test_package_layers.py

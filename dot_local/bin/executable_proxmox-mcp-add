@@ -1,251 +1,29 @@
 #!/usr/bin/env python3
-"""proxmox-mcp-add — register the tailnet Proxmox MCP server in every AI agent
-config found in $HOME (current user). Stdlib only, Python >= 3.11 (tomllib).
+"""proxmox-mcp-add — register the tailnet Proxmox MCP server (`proxmox`) in every AI
+agent config found in $HOME. Thin wrapper around `mcp-add` (same directory):
+MCP_NAME=proxmox, MCP_HOST=proxmox-mcp, MCP_PATH=/mcp. PROXMOX_MCP_URL and
+PROXMOX_MCP_KEY are still honoured. Key on stdin, as before:
 
-The server is ProxmoxMCP-Plus on CT 213 `proxmox-mcp` (Proxmox host), Streamable HTTP
-behind Tailscale Serve, protected by a Bearer key. The key is NEVER stored in this
-repo: it is read from stdin (or $PROXMOX_MCP_KEY) and written as a static
-Authorization header into each agent's own config (files forced to 0600).
-
-Covered: claude, codex, opencode (.json / plain-JSON .jsonc), gemini, cursor-agent
-(+ `agent mcp enable`), copilot, omp (oh-my-pi), grok, vibe, hermes, devin.
-Not covered: pi (no MCP support), cline (interactive wizard only).
-
-Each modified file is backed up once as <file>.bak-proxmox-mcp-<YYYYMMDD>. Existing
-`proxmox` entries are left untouched (idempotent). Agents whose config directory
-does not exist are skipped.
-
-Usage (from the Proxmox host, key never leaves stdin):
   pct exec 213 -- grep -oP '(?<=MCP_API_KEY=).*' /home/mcp/.config/proxmox-mcp/env \\
     | pct exec <CTID> -- su - <user> -c 'proxmox-mcp-add'
-  proxmox-mcp-add --check     # show which agents have the entry, change nothing
+  proxmox-mcp-add --check
 
-Environment: PROXMOX_MCP_URL (default https://proxmox-mcp.<tailnet suffix>/mcp, suffix
-read from `tailscale status --json`), PROXMOX_MCP_KEY (instead of stdin).
-Docs: docs/PROXMOX_MCP.md
+Docs: docs/PROXMOX_MCP.md, docs/MCP_SERVERS.md
 """
-import datetime
-import json
 import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python < 3.11
-    sys.exit("proxmox-mcp-add: Python >= 3.11 required (tomllib)")
-
-NAME = "proxmox"
-MCP_HOST = "proxmox-mcp"  # Tailscale machine name of the server
-
-
-def default_url():
-    """https://proxmox-mcp.<tailnet MagicDNS suffix>/mcp, suffix read from tailscale."""
-    try:
-        r = subprocess.run(["tailscale", "status", "--json"], capture_output=True,
-                           text=True, timeout=15)
-        suffix = json.loads(r.stdout).get("MagicDNSSuffix", "").strip(".")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        suffix = ""
-    if not suffix:
-        sys.exit("proxmox-mcp-add: cannot read the tailnet suffix (`tailscale status --json`); "
-                 "set PROXMOX_MCP_URL")
-    return f"https://{MCP_HOST}.{suffix}/mcp"
-H = Path.home()
-SUFFIX = ".bak-proxmox-mcp-" + datetime.date.today().strftime("%Y%m%d")
-CHECK = "--check" in sys.argv[1:]
 if any(a in ("-h", "--help") for a in sys.argv[1:]):
     print(__doc__)
     sys.exit(0)
-
-results = []
-
-
-def report(agent, status):
-    results.append(f"{agent:9} {status}")
-
-
-def backup(p: Path):
-    b = p.with_name(p.name + SUFFIX)
-    if p.exists() and not b.exists():
-        shutil.copy2(p, b)
-
-
-def write_private(p: Path, text: str):
-    """Write text to p as 0600 from the first byte: temp file in the same dir, then atomic replace."""
-    tmp = p.with_name(f".{p.name}.tmp-{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-        os.replace(tmp, p)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
-def which(cmd):
-    extra = [H / ".local/share/mise/shims", H / ".local/bin", H / ".grok/bin"]
-    path = os.pathsep.join([str(d) for d in extra] + [os.environ.get("PATH", "")])
-    return shutil.which(cmd, path=path)
-
-
-def run(cmd):
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        return r.returncode, (r.stdout + r.stderr).strip()
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return 1, str(e)
-
-
-def json_entry(agent, rel, keypath, value, create=True):
-    p = H / rel
-    if not p.parent.is_dir():
-        return report(agent, "absent")
-    if p.exists():
-        try:
-            data = json.loads(p.read_text() or "{}")
-        except json.JSONDecodeError:
-            return report(agent, f"SKIP: {rel} is not strict JSON, add by hand")
-    elif create:
-        data = {}
-    else:
-        return report(agent, "absent")
-    node = data
-    for k in keypath[:-1]:
-        node = node.setdefault(k, {})
-    if keypath[-1] in node:
-        return report(agent, f"present ({rel})")
-    if CHECK:
-        return report(agent, f"MISSING ({rel})")
-    backup(p)
-    node[keypath[-1]] = value
-    write_private(p, json.dumps(data, indent=2) + "\n")
-    report(agent, f"added ({rel})")
-
-
-def toml_has(p: Path, test):
-    try:
-        return test(tomllib.loads(p.read_text()))
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-
-
-def toml_append(agent, rel, test, block, create=False):
-    p = H / rel
-    if not p.parent.is_dir() or (not p.exists() and not create):
-        return report(agent, "absent")
-    if p.exists():
-        has = toml_has(p, test)
-        if has is None:
-            return report(agent, f"SKIP: {rel} unreadable TOML")
-        if has:
-            return report(agent, f"present ({rel})")
-    if CHECK:
-        return report(agent, f"MISSING ({rel})")
-    backup(p)
-    text = p.read_text() if p.exists() else ""
-    new = text.rstrip("\n") + ("\n\n" if text.strip() else "") + block
-    tomllib.loads(new)  # never write an invalid file
-    write_private(p, new)
-    report(agent, f"added ({rel})")
-
-
-def main():
-    global URL
-    os.umask(0o077)
-    URL = os.environ.get("PROXMOX_MCP_URL") or default_url()
-    key = ""
-    if not CHECK:
-        key = os.environ.get("PROXMOX_MCP_KEY") or (sys.stdin.read() if not sys.stdin.isatty() else "")
-        key = key.strip()
-        if not key:
-            sys.exit("proxmox-mcp-add: no key (pipe it on stdin or set PROXMOX_MCP_KEY)")
-    auth = f"Bearer {key}"
-    hdr = {"Authorization": auth}
-
-    json_entry("claude", ".claude.json", ["mcpServers", NAME],
-               {"type": "http", "url": URL, "headers": hdr}, create=False)
-
-    toml_append("codex", ".codex/config.toml",
-                lambda d: NAME in d.get("mcp_servers", {}),
-                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nhttp_headers = {{ Authorization = "{auth}" }}\n',
-                create=True)
-
-    oc = ".config/opencode/opencode.json"
-    if not (H / oc).exists() and (H / (oc + "c")).exists():
-        oc += "c"  # .jsonc: handled only when it holds plain JSON (else SKIP)
-    elif (H / ".config/opencode").is_dir() and not (H / oc).exists() and not CHECK:
-        (H / oc).write_text('{"$schema": "https://opencode.ai/config.json"}\n')
-    json_entry("opencode", oc, ["mcp", NAME],
-               {"type": "remote", "url": URL, "headers": hdr, "enabled": True}, create=False)
-
-    json_entry("gemini", ".gemini/settings.json", ["mcpServers", NAME],
-               {"httpUrl": URL, "headers": hdr})
-
-    json_entry("cursor", ".cursor/mcp.json", ["mcpServers", NAME], {"url": URL, "headers": hdr})
-    agent = which("cursor-agent") or which("agent")
-    if agent and (H / ".cursor/mcp.json").exists() and not CHECK:
-        rc, _ = run([agent, "mcp", "enable", NAME])  # pre-approve (else "needs approval")
-        report("cursor", "approved" if rc == 0 else "approval FAILED: run `cursor-agent mcp enable proxmox`")
-
-    json_entry("copilot", ".copilot/mcp-config.json", ["mcpServers", NAME],
-               {"type": "http", "url": URL, "headers": hdr, "tools": ["*"]})
-
-    json_entry("omp", ".omp/agent/mcp.json", ["mcpServers", NAME],
-               {"type": "http", "url": URL, "headers": hdr})
-
-    toml_append("grok", ".grok/config.toml",
-                lambda d: NAME in d.get("mcp_servers", {}),
-                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nheaders = {{ Authorization = "{auth}" }}\n')
-
-    # vibe: [[mcp_servers]] array of tables (format written by `vibe mcp add`)
-    toml_append("vibe", ".vibe/config.toml",
-                lambda d: any(s.get("name") == NAME for s in d.get("mcp_servers", [])),
-                f'[[mcp_servers]]\nurl = "{URL}"\nname = "{NAME}"\ntransport = "streamable-http"\n\n'
-                f'[mcp_servers.auth]\ntype = "static"\n\n'
-                f'[mcp_servers.auth.headers]\nAuthorization = "{auth}"\n',
-                create=True)
-
-    hy = H / ".hermes/config.yaml"
-    if not hy.exists():
-        report("hermes", "absent")
-    else:
-        txt = hy.read_text()
-        if URL in txt:
-            report("hermes", "present (.hermes/config.yaml)")
-        elif any(line.startswith("mcp_servers:") for line in txt.splitlines()):
-            report("hermes", "SKIP: mcp_servers already exists, merge by hand")
-        elif CHECK:
-            report("hermes", "MISSING (.hermes/config.yaml)")
-        else:
-            backup(hy)
-            write_private(hy, txt.rstrip("\n") + f'\n\nmcp_servers:\n  {NAME}:\n    url: "{URL}"\n'
-                          f'    headers:\n      Authorization: "{auth}"\n')
-            report("hermes", "added (.hermes/config.yaml)")
-
-    devin = which("devin")
-    if not devin:
-        report("devin", "absent")
-    else:
-        rc, out = run([devin, "mcp", "get", NAME])
-        if rc == 0:
-            report("devin", "present")
-        elif CHECK:
-            report("devin", "MISSING")
-        else:
-            # The devin CLI only takes headers in argv (visible in ps / shell history):
-            # never pass the key there. Add it by hand in devin's MCP settings.
-            report("devin", f"SKIP: add by hand ({NAME}, {URL}, Authorization header): "
-                            "the devin CLI would expose the key in argv")
-
-    print("\n".join(results))
-    if not CHECK:
-        print("\nGemini only loads MCP servers in trusted folders (~/.gemini/trustedFolders.json).")
-        print("Restart running agent sessions/daemons to pick up the new server.")
-
-
-if __name__ == "__main__":
-    main()
+env = dict(os.environ, MCP_NAME="proxmox", MCP_HOST="proxmox-mcp", MCP_PATH="/mcp")
+if os.environ.get("PROXMOX_MCP_URL"):
+    env["MCP_URL"] = os.environ["PROXMOX_MCP_URL"]
+if os.environ.get("PROXMOX_MCP_KEY"):
+    env["MCP_KEY"] = os.environ["PROXMOX_MCP_KEY"]
+here = Path(__file__).resolve().parent
+tool = next((p for p in (here / "mcp-add", here / "executable_mcp-add") if p.exists()), None)
+if tool is None:
+    sys.exit("proxmox-mcp-add: mcp-add not found next to this script")
+os.execve(sys.executable, [sys.executable, str(tool), *sys.argv[1:]], env)
