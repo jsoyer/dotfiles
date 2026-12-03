@@ -262,6 +262,9 @@ rebranché sur `secret-read` (et le coffre par instance) quand ce plan sera livr
 9. **Help (LOW)**: setup `--help` header documents `LIVESYNC_SHARE` and `LIVESYNC_SYSTEM_UPDATER`. Test: `test_setup_help_documents_its_environment_variables`.
 10. **Purge state (LOW)**: purge also removes `$STATE/<n>.lock` and `$STATE/<n>.alerted`. Test: `test_purge_removes_the_lock_and_alerted_state_of_the_instance`.
 
+### Review fix round 2 (vault guard)
+`inside_dir` (setup and uninstall, identical) is now fail closed: it answers "inside" for a relative path, a `.`/`..`/`//` component or an unresolvable ancestor; otherwise the longest existing ancestor is resolved with `cd -P` and the missing tail re-added, so a not-yet-existing vault behind a symlinked parent is caught (this closes the residual risk of round 1 item 3). `phys_dir` removed. Side effect: a vault of exactly `/` is refused. `livesync-setup` also checks the final `VAULT` (`--vault` or LIVESYNC_VAULT from an existing instance.env) right after it is known, before any write or livesync-update call; the early `--vault` check stays. No LIVESYNC_VAULT environment variable is read by setup (only parsed from instance.env), so nothing else to cover. Tests: `test_vault_guard_is_fail_closed_on_dot_components_and_symlinks`, `test_protected_vault_from_an_existing_instance_env_is_refused`, `test_purge_vault_guard_is_fail_closed_on_dot_components_and_symlinks`.
+
 Known limit: the stdin-forwarding fake node and the TERM forwarding assume Node dies on SIGTERM (true for the real Node); the tests terminate the whole process group.
 
 Follow-up (sprint 1 code, read-only here): `livesync-update --install` honours the host opt-out (exit 4) but not opt-out.d/<n>; after `livesync-uninstall --instance N` removed the payload as the last vault, a hook-driven `livesync-update --install` would reinstall the payload (no instance recreated). To decide in a later sprint.

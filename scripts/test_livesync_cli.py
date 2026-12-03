@@ -346,6 +346,41 @@ class SetupTest(Base):
         )
         self.assertEqual(rc, 0, err)
 
+    # ------------------------------------------- review fix round 2 (vault guard)
+    def test_vault_guard_is_fail_closed_on_dot_components_and_symlinks(self):
+        h = str(self.box.home)
+        alias2 = self.box.root / "alias2"
+        alias2.symlink_to(self.box.share)
+        for bad in (
+            h + "/x/../.config/livesync-cli/v",
+            h + "/.local/share/livesync-cli/./v",
+            h + "//.config/livesync-cli/v",
+            str(alias2) + "/new/vault",
+            "./v",
+        ):
+            rc, _, err = self.box.setup("--instance", "noxys", "--vault", bad)
+            self.assertEqual(rc, 2, (bad, err))
+        self.assertFalse((self.box.cfg / "noxys").exists())
+        self.assertNotIn("livesync-update", self.box.calls_text())
+
+    def test_protected_vault_from_an_existing_instance_env_is_refused(self):
+        self.box.install("noxys")
+        envf = self.box.cfg / "noxys/instance.env"
+        bad = str(self.box.cfg / "noxys/vault")
+        envf.write_text(
+            re.sub(
+                r'LIVESYNC_VAULT="[^"]*"',
+                'LIVESYNC_VAULT="%s"' % bad,
+                envf.read_text(),
+            )
+        )
+        before = envf.read_text()
+        n = self.box.calls_text().count("livesync-update")
+        rc, _, err = self.box.setup("--instance", "noxys")
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(envf.read_text(), before)
+        self.assertEqual(self.box.calls_text().count("livesync-update"), n)
+
     def test_instance_env_db_is_absolute_and_a_relative_one_is_refused(self):
         self.box.install("noxys")
         self.assertTrue(os.path.isabs(self.box.env_file("noxys")["LIVESYNC_DB"]))
@@ -1243,6 +1278,23 @@ class UninstallTest(Base):
         rc, _, err = self.box.uninstall("--instance", "noxys", "--purge", "--yes")
         self.assertEqual(rc, 0, err)
         self.assertFalse((self.box.cfg / "noxys").exists())
+
+    def test_purge_vault_guard_is_fail_closed_on_dot_components_and_symlinks(self):
+        self.box.ready("noxys")
+        cfg, share = str(self.box.cfg), str(self.box.share)
+        alias3 = self.box.root / "alias3"
+        alias3.symlink_to(self.box.share / "noxys")
+        for vault in (
+            cfg + "/x/../noxys/v",
+            share + "/noxys/./v",
+            share + "//noxys/v",
+            str(alias3) + "/new/v",
+        ):
+            self.set_vault("noxys", vault)
+            rc, _, err = self.box.uninstall("--instance", "noxys", "--purge", "--yes")
+            self.assertEqual(rc, 2, (vault, err))
+            self.assertTrue((self.box.cfg / "noxys/instance.env").exists(), vault)
+            self.assertTrue((self.box.share / "noxys/db").exists(), vault)
 
     def test_purge_busy_instance_is_code_3_and_nothing_changes(self):
         self.box.ready("noxys", "jsoyer")

@@ -103,16 +103,28 @@ strip_slashes() {
   printf '%s' "$p"
 }
 
-phys_dir() { [ -d "$1" ] && (cd -P -- "$1" 2>/dev/null && pwd -P); }
-
-# inside_dir <path> <dir>: path is dir or lies under it (textually, then physically)
+# inside_dir <path> <dir>: 0 when path is dir or lies under it, or cannot be judged
+# (fail closed): relative path, ".", ".." or "//" component, unresolvable ancestor.
+# The longest existing ancestor is resolved physically (cd -P) and the rest re-added.
 inside_dir() {
-  local p d pp pd
+  local p d anc rest pa pd
   p="$(strip_slashes "$1")"; d="$(strip_slashes "$2")"
+  case "$p" in /*) ;; *) return 0 ;; esac
+  case "$p/" in */./* | */../* | *//*) return 0 ;; esac
   case "$p/" in "$d"/*) return 0 ;; esac
-  pp="$(phys_dir "$p")"; pd="$(phys_dir "$d")"
-  [ -n "$pp" ] && [ -n "$pd" ] || return 1
-  case "$pp/" in "$pd"/*) return 0 ;; esac
+  anc="$p"; rest=""
+  while [ ! -d "$anc" ]; do
+    rest="/${anc##*/}$rest"; anc="${anc%/*}"; [ -n "$anc" ] || anc="/"
+  done
+  pa="$(cd -P -- "$anc" 2>/dev/null && pwd -P)" || return 0
+  [ -n "$pa" ] || return 0
+  pa="${pa%/}$rest"
+  pd="$d"
+  if [ -d "$d" ]; then
+    pd="$(cd -P -- "$d" 2>/dev/null && pwd -P)" || return 0
+    [ -n "$pd" ] || return 0
+  fi
+  case "$pa/" in "$pd"/* | "$d"/*) return 0 ;; esac
   return 1
 }
 
