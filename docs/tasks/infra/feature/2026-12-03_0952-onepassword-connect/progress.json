@@ -1,0 +1,158 @@
+{
+  "prd": "docs/tasks/infra/feature/2026-12-03_0952-onepassword-connect/spec.md",
+  "created": "2026-12-03T09:52:00+01:00",
+  "sprint_0": {
+    "title": "Préparation manuelle (Jérôme) : coffres Infra / Infra-Admin, copies des éléments machine, serveur Connect sur le tailnet, jetons par hôte, compte de service opt-in, données op_* sur les hôtes existants",
+    "status": "not_started",
+    "owner": "user",
+    "checklist": "spec.md §20.1 ; portes spec.md §14",
+    "gates": [
+      {
+        "id": "G1",
+        "title": "Hôte du serveur Connect et nom tailnet choisis (ex-Q1 ; jamais écrits dans le dépôt)",
+        "owner": "user",
+        "blocks": "canary",
+        "status": "done",
+        "evidence": "2026-12-03 : hôte choisi par Jérôme (nœud tailnet existant, en ligne). Nom gardé hors dépôt : donnée chezmoi par hôte op_connect_host."
+      },
+      {
+        "id": "G2",
+        "title": "Liste définitive des étiquettes Infra/Shell Secrets vs Private/Shell Secrets (ex-Q2, spec §12.6)",
+        "owner": "user",
+        "blocks": "sprint 3 start",
+        "status": "done",
+        "evidence": "2026-12-03 : découpage proposé en spec §12.6 accepté tel quel par Jérôme."
+      },
+      {
+        "id": "G3",
+        "title": "TOML chiffré media_automation : appelle-t-il onepasswordRead ? (ex-Q4) ; si oui, ajouté au sprint 3",
+        "owner": "user",
+        "blocks": "sprint 3 start",
+        "status": "done",
+        "evidence": "2026-12-03, déchiffré sur omv-nice (noms de clés seulement) : 0 appel onepassword, 15 directives = variables de modèle locales ($inbox, $lib, $sujet). Secrets (tmdb, telegram, emby, ntfy) chiffrés age dans le fichier : aucun ajout au sprint 3."
+      },
+      {
+        "id": "G4",
+        "title": "Syntaxe exacte op connect token create / op service-account create, lecture seule Infra seul (ex-Q8)",
+        "owner": "user",
+        "blocks": "token creation",
+        "status": "done",
+        "evidence": "2026-12-03, op 2.42.0 (--help) : `op connect vault grant --server <srv> --vault Infra` ; `op connect token create <hôte> --server <srv> --vault Infra,r [--expires-in 30d]` ; `op service-account create <nom> --vault Infra:read_items [--expires-in …]`. Le jeton sort une seule fois sur stdout : à rediriger vers l'hôte, jamais affiché."
+      },
+      {
+        "id": "G5",
+        "title": "Portée de chaque jeton Connect et du compte de service = Infra lecture seule (preuve sans valeur)",
+        "owner": "user",
+        "blocks": "merge to main",
+        "status": "done",
+        "evidence": "2026-12-03 : un seul serveur Connect (pi-connect, ACTIVE) ; `op connect vault grant --vault Infra` OK ; Jérôme a confirmé dans la console web que pi-connect n'a accès qu'à Infra. Jetons par hôte (Infra,r) créés au déploiement."
+      },
+      {
+        "id": "G6",
+        "title": "Infra-Admin accordé à aucun jeton, serveur Connect ni compte de service",
+        "owner": "user",
+        "blocks": "merge to main",
+        "status": "done",
+        "evidence": "2026-12-03 : règle confirmée par Jérôme ; Infra-Admin n'existe pas encore ; pi-connect n'a accès qu'à Infra (console web). Aucun compte de service ni jeton machine créé à ce jour."
+      },
+      {
+        "id": "G7",
+        "title": "ACL Tailscale du port HTTPS (8443 constaté) du serveur Connect relue et appliquée",
+        "owner": "user",
+        "blocks": "canary",
+        "status": "done",
+        "evidence": "2026-12-03 : politique appliquée par Jérôme (grants ; dst « * » remplacés par la liste explicite, tag:op-connect ; copie hors dépôt). satanas tagué tag:op-connect. Depuis un appareil membre : Connect :8443 heartbeat 200, Paseo :443 200, DNS :53 UDP+TCP OK, SSH :22 OK, Dozzle :47002 200, :8080 injoignable. Non testé depuis un hôte tag:infra/tag:cloud (tests de politique de la console seulement)."
+      },
+      {
+        "id": "G8",
+        "title": "Revue de Jérôme : changement authorized_keys (sprint 4) et toute règle sudoers (aucune prévue)",
+        "owner": "user",
+        "blocks": "sprint 4 merge",
+        "status": "pending",
+        "evidence": null
+      }
+    ]
+  },
+  "sprints": [
+    {
+      "id": 1,
+      "file": "sprints/01-secret-read-coeur.md",
+      "title": "Lecteur unique secret-read",
+      "status": "not_started",
+      "depends_on": [],
+      "batch": 1,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 2,
+      "file": "sprints/02-donnees-chezmoi-op-backend.md",
+      "title": "Données chezmoi op_backend et configuration par hôte",
+      "status": "not_started",
+      "depends_on": [
+        1
+      ],
+      "batch": 2,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 3,
+      "file": "sprints/03-config-generee-infra.md",
+      "title": "Configuration générée depuis Infra",
+      "status": "not_started",
+      "depends_on": [
+        1,
+        2
+      ],
+      "batch": 3,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false,
+      "gates": [
+        "G2",
+        "G3"
+      ]
+    },
+    {
+      "id": 4,
+      "file": "sprints/04-fleet-infra-windows.md",
+      "title": "Fleet sur Infra et contrat Windows",
+      "status": "not_started",
+      "depends_on": [
+        1,
+        2
+      ],
+      "batch": 3,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false,
+      "review": "required: Jérôme (authorized_keys source change) before merge to main",
+      "gates": [
+        "G8"
+      ]
+    },
+    {
+      "id": 5,
+      "file": "sprints/05-garde-fous-docs-bascule.md",
+      "title": "Garde-fous dépôt, documentation, bascule",
+      "status": "not_started",
+      "depends_on": [
+        3,
+        4
+      ],
+      "batch": 4,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    }
+  ],
+  "follow_ups": [
+    "Plan LiveSync (build-candidate/livesync-cli-v2) : LiveSync-Noxys/Jsoyer dans Infra, lus via secret-read --item ; LiveSync-Varonis reste Private (spec §20.3)",
+    "Entrée Telegram de la checklist manuelle (locale, hors dépôt) -> op://Infra/Telegram",
+    "Après bascule complète (spec §20.2 étape 7) : supprimer les copies Private des éléments machine",
+    "Windows : port éventuel de secret-read en PowerShell (spec D16), hors de ce plan"
+  ]
+}
