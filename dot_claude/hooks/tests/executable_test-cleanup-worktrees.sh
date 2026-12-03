@@ -15,9 +15,14 @@ set -uo pipefail
 #   - Uses `git branch -d` (safe) not `git branch -D` (force)
 #   - Exits 0 always (best-effort)
 
-HOOK="$HOME/.claude/hooks/cleanup-worktrees.sh"
+HOOK="${CLEANUP_WORKTREES_HOOK:-$HOME/.claude/hooks/cleanup-worktrees.sh}"
 STATE_DIR="$HOME/.claude/state"
 TEST_SESSION="cleanup-wt-$$"
+
+# Age threshold (hours) handed to the hook. Default 0 so the pre-existing cases
+# (merged worktrees created seconds ago) keep exercising the merge logic; the
+# freshness cases below override it via RUN_MIN_AGE.
+RUN_MIN_AGE=0
 
 PASS=0
 FAIL=0
@@ -73,7 +78,7 @@ run_hook() {
   json=$(printf '%s' "{\"session_id\":\"$TEST_SESSION\",\"stop_hook_active\":false,\"transcript\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\"}]}]}")
   tmpout=$(mktemp)
   tmperr=$(mktemp)
-  CLAUDE_PROJECT_DIR="$repo" printf '%s' "$json" | env CLAUDE_PROJECT_DIR="$repo" bash "$HOOK" >"$tmpout" 2>"$tmperr" || exit_code=$?
+  CLAUDE_PROJECT_DIR="$repo" printf '%s' "$json" | env CLAUDE_PROJECT_DIR="$repo" CLEANUP_WORKTREES_MIN_AGE_HOURS="$RUN_MIN_AGE" bash "$HOOK" >"$tmpout" 2>"$tmperr" || exit_code=$?
   HOOK_OUT=$(cat "$tmpout")
   HOOK_ERR=$(cat "$tmperr")
   HOOK_EXIT=$exit_code
@@ -272,6 +277,79 @@ if [ "$ec" -eq 0 ]; then
   pass "CLAUDE_PROJECT_DIR=\$HOME → refuses, exits 0"
 else
   fail "HOME skip" "exit=$ec"
+fi
+
+# ─── 10. Fresh worktree at main HEAD (no commits of its own) → kept ─────────
+section "10. Fresh worktree at main HEAD: kept"
+REPO=$(make_repo "repo-fresh")
+(
+  cd "$REPO"
+  git worktree add -q -b agent/fresh "$SCRATCH_ROOT/wt-fresh"
+)
+RUN_MIN_AGE=0
+run_hook "$REPO"
+WT_AFTER=$(cd "$REPO" && git worktree list --porcelain 2>/dev/null | grep -c "^worktree " || echo 0)
+BRANCH_EXISTS=$(cd "$REPO" && git branch --list agent/fresh | wc -l | tr -d ' ')
+if [ "$HOOK_EXIT" -eq 0 ] && [ "$WT_AFTER" -eq 2 ] && [ "$BRANCH_EXISTS" -eq 1 ] && [ -d "$SCRATCH_ROOT/wt-fresh" ]; then
+  pass "worktree whose tip equals main HEAD is kept (even with threshold 0)"
+else
+  fail "fresh worktree kept" "exit=$HOOK_EXIT worktrees_after=$WT_AFTER branch_exists=$BRANCH_EXISTS (expected 2, 1)"
+fi
+
+# ─── 11. Merged but younger than threshold → kept; threshold 0 → removed ────
+section "11. Merged worktree younger than age threshold: kept; threshold 0: removed"
+REPO=$(make_repo "repo-young")
+(
+  cd "$REPO"
+  git checkout -q -b sprint/young
+  echo "young" > y.txt
+  git add y.txt
+  git commit -q -m "add y.txt"
+  git checkout -q main
+  git worktree add -q "$SCRATCH_ROOT/wt-young" sprint/young
+  git merge -q --no-ff sprint/young -m "merge young"
+)
+RUN_MIN_AGE=24
+run_hook "$REPO"
+WT_AFTER=$(cd "$REPO" && git worktree list --porcelain 2>/dev/null | grep -c "^worktree " || echo 0)
+BRANCH_EXISTS=$(cd "$REPO" && git branch --list sprint/young | wc -l | tr -d ' ')
+if [ "$HOOK_EXIT" -eq 0 ] && [ "$WT_AFTER" -eq 2 ] && [ "$BRANCH_EXISTS" -eq 1 ]; then
+  pass "merged worktree younger than 24h is kept"
+else
+  fail "young worktree kept" "exit=$HOOK_EXIT worktrees_after=$WT_AFTER branch_exists=$BRANCH_EXISTS (expected 2, 1)"
+fi
+
+RUN_MIN_AGE=0
+run_hook "$REPO"
+WT_AFTER=$(cd "$REPO" && git worktree list --porcelain 2>/dev/null | grep -c "^worktree " || echo 0)
+BRANCH_EXISTS=$(cd "$REPO" && git branch --list sprint/young | wc -l | tr -d ' ')
+if [ "$HOOK_EXIT" -eq 0 ] && [ "$WT_AFTER" -eq 1 ] && [ "$BRANCH_EXISTS" -eq 0 ]; then
+  pass "same worktree removed when threshold is 0"
+else
+  fail "threshold 0 removes" "exit=$HOOK_EXIT worktrees_after=$WT_AFTER branch_exists=$BRANCH_EXISTS (expected 1, 0)"
+fi
+
+# ─── 12. Dirty merged worktree still kept under default-style threshold ─────
+section "12. Dirty merged worktree stays kept (threshold 0)"
+REPO=$(make_repo "repo-dirty2")
+(
+  cd "$REPO"
+  git checkout -q -b sprint/dirty2
+  echo "d" > d.txt
+  git add d.txt
+  git commit -q -m "add d.txt"
+  git checkout -q main
+  git worktree add -q "$SCRATCH_ROOT/wt-dirty2" sprint/dirty2
+  git merge -q --no-ff sprint/dirty2 -m "merge dirty2"
+  echo "uncommitted" > "$SCRATCH_ROOT/wt-dirty2/dirty.txt"
+)
+RUN_MIN_AGE=0
+run_hook "$REPO"
+WT_AFTER=$(cd "$REPO" && git worktree list --porcelain 2>/dev/null | grep -c "^worktree " || echo 0)
+if [ "$HOOK_EXIT" -eq 0 ] && [ "$WT_AFTER" -eq 2 ]; then
+  pass "dirty worktree still kept"
+else
+  fail "dirty still kept" "exit=$HOOK_EXIT worktrees_after=$WT_AFTER (expected 2)"
 fi
 
 # ─── Summary ────────────────────────────────────────────────────────────────
