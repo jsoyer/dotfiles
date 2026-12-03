@@ -95,6 +95,21 @@ encryption = "age"
     # Technical configuration and package scope are independent.
     machine_profile = {{ $mp | quote }}
     package_profile = {{ $pp | quote }}
+{{- /* 1Password backend for automation (secret-read). Existing hosts do not re-run init:
+       consumers call includeTemplate "op-backend" . instead of reading .op_backend. */}}
+{{- $opDefault := includeTemplate "op-backend-default" (dict "machine_profile" $mp) }}
+{{- $opAsk := not (env "CI") }}
+{{- $opBackend := index . "op_backend" | default $opDefault }}
+{{- if $opAsk }}{{ $opBackend = promptChoiceOnce . "op_backend" "1Password backend for automation (auto/connect/cloud)" (list "auto" "connect" "cloud") $opDefault }}{{ end }}
+    op_backend = {{ $opBackend | quote }}
+{{- if and (ne $opBackend "cloud") (ne $mp "mac-pro") }}
+    op_connect_host = {{ if $opAsk }}{{ promptStringOnce . "op_connect_host" "1Password Connect URL (https://<name>.<tailnet>.ts.net, empty = none)" "" | quote }}{{ else }}{{ index . "op_connect_host" | default "" | quote }}{{ end }}
+{{- end }}
+{{- if and (eq $opBackend "auto") (ne $mp "mac-pro") }}
+    op_service_account = {{ if $opAsk }}{{ promptBoolOnce . "op_service_account" "Fallback to a read-only Infra service account when Connect is unreachable (travel host / fleet master)?" false }}{{ else }}{{ index . "op_service_account" | default false }}{{ end }}
+{{- else }}
+    op_service_account = false
+{{- end }}
 {{- if eq $pp "base" }}
     install_ocx = false
     install_mas = false
@@ -129,6 +144,12 @@ encryption = "age"
 {{-   if or (stat "/Applications/1Password.app") (stat "/Applications/1Password 7.app") }}
 {{-     $opReady = true }}
 {{-   end }}
+{{- end }}
+
+{{- if $opReady }}
+
+[onepassword]
+    mode = "account"
 {{- end }}
 
 [age]
