@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+#
+# livesync — instance-aware wrapper around the Self-hosted LiveSync CLI payload.
+# Agents call this, never `node .../index.cjs`: destructive commands are refused,
+# writes are confined to a path prefix list, and the LevelDB of an instance is
+# never opened by two Node processes at once (per-instance lock).
+# Runs on Linux and macOS (bash 3.2).
+#
+# Usage: livesync [--instance N] [--pause-daemon] <command> [args...]
+#   --instance N    vault instance (default: the only one present, else $LIVESYNC_INSTANCE)
+#   --pause-daemon  accepted, no effect until the daemon mode (Sprint 3)
+#
+# Runs:  <node-path> ~/.local/lib/livesync-cli/current/dist/index.cjs <db> --settings
+#        ~/.config/livesync-cli/<N>/settings.json <command> [args...]
+#        with the Node recorded by livesync-update in current/node-path (never `node`
+#        from PATH); instance.env is parsed, never sourced.
+#
+# Allowlist (anything else: exit 2; mirror: exit 4 in cli mode, no daemon on this host),
+#   with exact arguments:  sync | ls [vault-prefix] | cat <vault> | info <vault> |
+#   put <vault> | rm <vault> | cat-rev <vault> <rev> | resolve <vault> <rev> |
+#   pull <vault> <name> | pull-rev <vault> <name> <rev> | push <name> <vault-dest>.
+#   A wrong argument count is exit 2. No argument after the command may start with "-"
+#   (the CLI reads --settings, --vault, --force, --write-settings... anywhere): exit 2,
+#   and "--" is only accepted before the command.
+# Vault paths: non-empty, relative, no . or .. component, no control character.
+#   put, rm, resolve and the push destination (all writes into the vault) must also start
+#   with a LIVESYNC_WRITE_PREFIXES prefix (instance.env, ":"-separated, default
+#   "Robot Workspace/:21 - AI-Memory/"). <rev> must match ^[0-9]+-[0-9a-f]+$.
+# Local files (pull, pull-rev, push): <name> is a relative name inside the per-instance
+#   exchange directory ~/.local/share/livesync-cli/<instance>/exchange/ (created 0700);
+#   no leading /, no . or .. component, no component starting with ".", parent directory
+#   must exist and resolve inside the exchange dir, symlink targets refused, push needs a
+#   regular file. node receives the absolute path. Residual risk: same-user race only.
+# Refused (exit 4): mirror in cli mode; --vault is never passed.
+#
+# Exit codes: the command's own code; 1 payload or settings missing (run livesync-setup);
+# 2 usage / forbidden / bad path; 3 instance lock busy beyond LIVESYNC_LOCK_WAIT (120 s);
+# 4 refusal.
+
+set -u
+umask 077
+
+SELF="livesync"
+LIB="$HOME/.local/lib/livesync-cli"
+STATE="$HOME/.local/state/livesync-cli"
+CONF="$HOME/.config/livesync-cli"
+DATA="$HOME/.local/share/livesync-cli"
+DEFAULT_PREFIXES="Robot Workspace/:21 - AI-Memory/"
+
+INSTANCE=""
+HELD=0
+LOCKDIR=""
+
+usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
+warn() { printf '%s\n' "$SELF: $*" >&2; }
+
+valid_instance() {
+  case "$1" in '' | -* | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;; esac
+  [ "${#1}" -le 32 ]
+}
+
+# ---------------------------------------------------------------- arguments
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --instance)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then warn "--instance needs a value"; exit 2; fi
+      INSTANCE="$2"; shift ;;
+    --pause-daemon) ;;
+    --daemon-exec) warn "mode daemon: sprint 3"; exit 2 ;;
+    --) shift; break ;;
+    -*) warn "unknown option"; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+  shift
+done
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+CMD="$1"; shift
+
+# ---------------------------------------------------------------- instance
+if [ -z "$INSTANCE" ]; then
+  if [ -n "${LIVESYNC_INSTANCE:-}" ]; then
+    INSTANCE="$LIVESYNC_INSTANCE"
+  else
+    COUNT=0
+    for d in "$CONF"/*; do
+      [ -f "$d/instance.env" ] || continue
+      COUNT=$((COUNT + 1)); ONLY="${d##*/}"
+    done
+    [ "$COUNT" = 1 ] || { warn "choose the vault: --instance N or LIVESYNC_INSTANCE ($COUNT instances found)"; exit 2; }
+    INSTANCE="$ONLY"
+  fi
+fi
+valid_instance "$INSTANCE" || { warn "invalid instance name"; exit 2; }
+[ -f "$CONF/$INSTANCE/instance.env" ] || { warn "unknown instance: $INSTANCE (livesync-setup --instance $INSTANCE)"; exit 2; }
+
+# instance.env is parsed, never sourced; the environment never provides these values
+E_MODE="" E_DB="" E_PREFIXES=""
+while IFS= read -r line || [ -n "$line" ]; do
+  v="${line#*=}"; v="${v#\"}"; v="${v%\"}"
+  case "$line" in
+    LIVESYNC_MODE=*) E_MODE="$v" ;;
+    LIVESYNC_DB=*) E_DB="$v" ;;
+    LIVESYNC_WRITE_PREFIXES=*) E_PREFIXES="$v" ;;
+  esac
+done < "$CONF/$INSTANCE/instance.env"
+MODE="${E_MODE:-cli}"
+DB="${E_DB:-$DATA/$INSTANCE/db}"
+case "$DB" in /*) ;; *) warn "LIVESYNC_DB in instance.env must be an absolute path"; exit 2 ;; esac
+PREFIXES="${E_PREFIXES:-$DEFAULT_PREFIXES}"
+
+# ---------------------------------------------------------------- policy
+# Allowlist: anything not listed is refused. The CLI parses its global options
+# anywhere in argv, so every argument after the command that starts with "-"
+# (--settings, --vault, --force, --write-settings, ...) is refused too.
+case "$CMD" in
+  mirror) warn "mirror refused: no daemon on this host (mode $MODE)"; exit 4 ;;
+  sync | ls | cat | cat-rev | info | put | rm | resolve | pull | pull-rev | push) ;;
+  daemon | rebuild | fetch | init-settings | setup | p2p-host | remote-*)
+    warn "destructive or daemon-only command refused: $CMD"; exit 2 ;;
+  *) warn "command refused: $CMD"; exit 2 ;;
+esac
+
+for a in "$@"; do
+  case "$a" in -*) warn "option refused after the command: $a"; exit 2 ;; esac
+done
+
+refuse() { warn "$CMD refused: $*"; exit 2; }
+
+# vault_path <path>: relative, no . or .. component, no control character
+vault_path() {
+  [ -n "$1" ] || refuse "empty path"
+  case "$1" in /*) refuse "absolute path" ;; esac
+  case "$1" in *[[:cntrl:]]*) refuse "control character in path" ;; esac
+  case "/$1/" in */../* | */./*) refuse "path with . or .. component" ;; esac
+}
+
+# write_path <path>: vault path under one of LIVESYNC_WRITE_PREFIXES
+write_path() {
+  local ok=0 p oldifs="$IFS"
+  vault_path "$1"
+  IFS=':'
+  set -f
+  for p in $PREFIXES; do
+    [ -n "$p" ] || continue
+    case "$1" in "$p"*) ok=1 ;; esac
+  done
+  set +f
+  IFS="$oldifs"
+  [ "$ok" = 1 ] || refuse "path outside LIVESYNC_WRITE_PREFIXES"
+}
+
+rev_id() {
+  [[ "$1" =~ ^[0-9]+-[0-9a-f]+$ ]] || refuse "bad revision"
+}
+
+# local_path <name> <pull|push>: sets LOCAL_ABS inside the instance exchange dir
+LOCAL_ABS=""
+local_path() {
+  local ex="$DATA/$INSTANCE/exchange" realex realpar target parent
+  [ -n "$1" ] || refuse "empty local name"
+  case "$1" in /*) refuse "absolute local path" ;; esac
+  case "$1" in *[[:cntrl:]]*) refuse "control character in local path" ;; esac
+  case "/$1/" in */.* | *//*) refuse "local path with a dot component or empty component" ;; esac
+  case "$1" in */) refuse "local path ends with /" ;; esac
+  mkdir -p "$ex" || { warn "cannot create the exchange directory"; exit 1; }
+  chmod 700 "$ex"
+  realex="$(cd -P -- "$ex" && pwd -P)" || refuse "exchange directory unusable"
+  target="$ex/$1"
+  parent="${target%/*}"
+  realpar="$(cd -P -- "$parent" 2>/dev/null && pwd -P)" || refuse "local parent directory missing"
+  case "$realpar/" in "$realex"/*) ;; *) refuse "local path escapes the exchange directory" ;; esac
+  [ ! -L "$target" ] || refuse "local target is a symlink"
+  if [ "$2" = push ]; then
+    [ -f "$target" ] || refuse "push source is not a regular file"
+  elif [ -e "$target" ] && [ ! -f "$target" ]; then
+    refuse "pull target exists and is not a regular file"
+  fi
+  LOCAL_ABS="$target"
+}
+
+arity() { # arity <min> <max>
+  [ "$NARGS" -ge "$1" ] && [ "$NARGS" -le "$2" ] || refuse "wrong number of arguments"
+}
+
+NARGS=$#
+case "$CMD" in
+  sync) arity 0 0 ;;
+  ls) arity 0 1; [ "$NARGS" = 0 ] || vault_path "$1" ;;
+  cat | info) arity 1 1; vault_path "$1" ;;
+  put | rm) arity 1 1; write_path "$1" ;;
+  cat-rev) arity 2 2; vault_path "$1"; rev_id "$2" ;;
+  resolve) arity 2 2; write_path "$1"; rev_id "$2" ;;
+  pull) arity 2 2; vault_path "$1"; local_path "$2" pull; set -- "$1" "$LOCAL_ABS" ;;
+  pull-rev) arity 3 3; vault_path "$1"; rev_id "$3"; local_path "$2" pull; set -- "$1" "$LOCAL_ABS" "$3" ;;
+  push) arity 2 2; write_path "$2"; local_path "$1" push; set -- "$LOCAL_ABS" "$2" ;;
+esac
+
+# ---------------------------------------------------------------- payload
+NODE="$(cat "$LIB/current/node-path" 2>/dev/null)"
+if [ ! -f "$LIB/current/dist/index.cjs" ] || [ -z "$NODE" ] || [ ! -x "$NODE" ]; then
+  warn "non installé : lancer livesync-setup"; exit 1
+fi
+[ -f "$CONF/$INSTANCE/settings.json" ] || { warn "no settings: livesync-settings render --instance $INSTANCE --from-op"; exit 1; }
+mkdir -p "$DB" || { warn "cannot create the database directory"; exit 1; }
+
+# ---------------------------------------------------------------- lock
+# The lock is a directory holding `pid` (this wrapper) and `node` (its Node child).
+# It is stale only when neither process is alive. Reaping a stale lock is serialized
+# by a second directory ($LOCKDIR.reap): under it the pid is re-read and the staleness
+# re-checked, so a fresh lock taken by another contender is never moved away.
+# shellcheck disable=SC2329  # invoked through trap
+release_lock() {
+  # only remove a lock that still carries our pid
+  if [ "$HELD" = 1 ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
+    rm -rf "$LOCKDIR"
+  fi
+  HELD=0
+  return 0
+}
+
+pid_alive() { # pid_alive <pid>: kill -0, then ps (kill -0 fails on another user's process)
+  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+
+lock_is_stale() {
+  local pid npid
+  pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+  npid="$(cat "$LOCKDIR/node" 2>/dev/null)"
+  case "$pid" in
+    '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
+    *[!0-9]*) return 0 ;;
+    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
+  esac
+}
+
+# reap_stale_lock: returns 0 once the lock is gone or was moved away by us
+reap_stale_lock() {
+  local guard="$LOCKDIR.reap"
+  if ! mkdir "$guard" 2>/dev/null; then
+    # a guard left by a crashed contender expires after about a minute
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rmdir "$guard" 2>/dev/null
+    fi
+    return 1
+  fi
+  if [ -d "$LOCKDIR" ] && lock_is_stale; then
+    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
+  return 0
+}
+
+acquire_lock() {
+  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
+  case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
+  LOCKDIR="$STATE/$INSTANCE.lock"
+  mkdir -p "$STATE" || { warn "cannot create $STATE"; exit 1; }
+  chmod 700 "$STATE"
+  while :; do
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCKDIR/pid"
+      HELD=1
+      return 0
+    fi
+    if [ -d "$LOCKDIR" ] && lock_is_stale; then
+      reap_stale_lock
+      continue
+    fi
+    if [ "$waited" -ge "$wait" ]; then
+      pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+      warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s"
+      exit 3
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
+NPID=""
+# shellcheck disable=SC2329  # invoked through trap
+stop_node() { # stop_node <exit code>: forward the signal to Node, wait for it, then leave
+  if [ -n "$NPID" ]; then
+    kill -TERM "$NPID" 2>/dev/null
+    wait "$NPID" 2>/dev/null
+  fi
+  exit "$1"
+}
+
+acquire_lock
+trap release_lock EXIT
+trap 'stop_node 143' TERM
+trap 'stop_node 130' INT HUP
+
+# Node runs as a child (not exec) so that the lock is released on every path; its pid is
+# recorded so that the lock stays valid if this wrapper is killed (SIGKILL) while Node runs.
+exec 3<&0
+"$NODE" "$LIB/current/dist/index.cjs" "$DB" --settings "$CONF/$INSTANCE/settings.json" "$CMD" "$@" <&3 &
+NPID=$!
+printf '%s\n' "$NPID" > "$LOCKDIR/node"
+wait "$NPID"
+rc=$?
+NPID=""
+release_lock
+exit "$rc"
