@@ -11,17 +11,18 @@
       "id": 1,
       "file": "sprints/01-charge-utile-livesync-update.md",
       "title": "Charge utile épinglée — livesync-update",
-      "status": "not_started",
+      "status": "complete",
       "depends_on": [],
       "batch": 1,
       "model": "sonnet",
-      "branch": null,
-      "merged": false,
+      "branch": "feat/livesync-s1",
+      "merged": true,
       "pr90_reuse": [
         "dot_local/bin/executable_livesync-update",
         "scripts/test_livesync_update.py",
         "hunks: dot_local/bin/executable_agents-update, scripts/test_obsidian_update.py, .github/workflows/validate.yml"
-      ]
+      ],
+      "completed_tasks": "24/24"
     },
     {
       "id": 2,
