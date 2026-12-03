@@ -16,6 +16,7 @@ Python 3.9-compatible, stdlib only.
 import http.server
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # never leave __pycache__ next to deployed sources
@@ -81,6 +83,9 @@ with open(os.path.join(d, "calls.jsonl"), "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
 if cfg.get("sleep"):
     time.sleep(cfg["sleep"])
+if cfg.get("bg"):
+    import subprocess
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(4)"], stdin=subprocess.DEVNULL)
 a = sys.argv[1:]
 if a[:1] == ["whoami"]:
     sys.exit(0 if cfg.get("whoami", True) else 1)
@@ -325,7 +330,7 @@ class Box:
             "SECRET_READ_CONFIG": self.cfg, "SECRET_READ_STATE_DIR": self.state,
             "SECRET_READ_AGENT_ALERT": os.path.join(self.bin, "agent-alert"),
             "FAKE_OP_DIR": self.opdir, "FAKE_ALERT_DIR": self.alertdir,
-            "SECRET_READ_SESSION": "gui",
+            "SECRET_READ_TESTING": "1", "SECRET_READ_SESSION": "gui",
             "SECRET_READ_CA_FILE": CERT["cert"], "SECRET_READ_CONNECT_ADDR": "127.0.0.1",
         }
         e.update(env or {})
@@ -745,12 +750,14 @@ class TestCloud(BoxCase):
     def test_env_isolation_desktop_and_sa(self):
         self.box.op_cfg(values={REF: VALUE})
         leak = {"OP_CONNECT_HOST": "https://leak.ts.net", "OP_CONNECT_TOKEN": "leak-c",
-                "OP_SERVICE_ACCOUNT_TOKEN": "leak-sa", "OP_SESSION_x": "sess"}
+                "OP_SERVICE_ACCOUNT_TOKEN": "leak-sa", "OP_SESSION_x": "sess",
+                "OP_CONNECT_FOO": "leak-foo", "OP_ACCOUNT": "acct"}
         self.box.config("cloud", mode="desktop")
         self.assertEqual(self.box.run([REF], env=leak).code, 0)
         env = self.box.op_calls()[-1]["env"]
-        for k in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN", "OP_SERVICE_ACCOUNT_TOKEN"):
+        for k in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_FOO"):
             self.assertNotIn(k, env)
+        self.assertEqual(env["OP_ACCOUNT"], "acct")
         self.assertEqual(env["OP_SESSION_x"], "sess")
         self.box.token("service-account-token", SA_TOK)
         self.box.token("connect-token", CONNECT_TOK)
@@ -761,6 +768,7 @@ class TestCloud(BoxCase):
         self.assertEqual(call["env"]["OP_SERVICE_ACCOUNT_TOKEN"], SA_TOK)
         self.assertNotIn("OP_CONNECT_TOKEN", call["env"])
         self.assertNotIn("OP_CONNECT_HOST", call["env"])
+        self.assertEqual([k for k in call["env"] if k.startswith("OP_")], ["OP_SERVICE_ACCOUNT_TOKEN"])
         self.assertNotIn(CONNECT_TOK, json.dumps(call))
         self.assertRegex(self.box.log(), r"backend=cloud-sa ")
         self.assert_clean(res, VALUE, SA_TOK, CONNECT_TOK)
@@ -816,6 +824,182 @@ class TestCloud(BoxCase):
         self.box.op_cfg(values={REF: VALUE})
         res = self.box.run([REF], env={"SECRET_READ_OP": alt})
         self.assertEqual((res.code, res.out), (0, VALUE + "\n"))
+
+
+class TestHardening(BoxCase):
+    """Review fixes: test knobs need the opt-in, config perms, clamps, guard, TOCTOU, pumps."""
+
+    def _prod(self, args, env=None):
+        e = {"SECRET_READ_TESTING": ""}
+        e.update(env or {})
+        return self.box.run(args, env=e)
+
+    def test_knobs_ignored_without_opt_in(self):
+        srv = self.connect()
+        self.box.token()
+        self.box.config("connect", srv.url)
+        # Reference point: the same setup is served with the opt-in.
+        self.assertEqual(self.box.run([REF]).code, 0)
+        srv.requests.clear()
+        res = self._prod([REF])
+        self.assertEqual((res.code, res.out), (3, ""))
+        self.assertEqual(srv.requests, [])  # CA_FILE / CONNECT_ADDR ignored: real resolution, no hit
+        self.assertNotIn(CONNECT_TOK, res.err + self.box.log())
+
+    def test_op_override_ignored_without_opt_in(self):
+        alt = os.path.join(self.box.tmp, "alt-op")
+        shutil.copy(os.path.join(self.box.bin, "op"), alt)
+        os.chmod(alt, 0o755)
+        os.unlink(os.path.join(self.box.bin, "op"))
+        self.box.config("cloud", mode="service-account")
+        self.box.token("service-account-token", SA_TOK)
+        self.box.op_cfg(values={REF: VALUE})
+        res = self._prod([REF], {"SECRET_READ_OP": alt})
+        self.assertEqual((res.code, res.out), (3, ""))
+        self.assertEqual(self.box.op_calls(), [])  # the fake at SECRET_READ_OP never ran
+        self.assert_clean(res, SA_TOK)
+
+    def test_agent_alert_ignored_without_opt_in(self):
+        self.box.token()
+        self.box.config("connect", "https://fake.ts.net:%d" % free_port())
+        res = self._prod([REF], {"PATH": "/usr/bin:/bin"})
+        self.assertEqual(res.code, 3)
+        self.assertEqual(self.box.alerts(), [])  # override ignored, not on PATH
+        self.assertEqual(self.box.stamps(), [])
+
+    def test_test_knob_gate(self):
+        m = load_module()
+        names = ("SECRET_READ_CA_FILE", "SECRET_READ_CONNECT_ADDR", "SECRET_READ_OP",
+                 "SECRET_READ_AGENT_ALERT", "SECRET_READ_SESSION")
+        env = dict.fromkeys(names, "x")
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop("SECRET_READ_TESTING", None)
+            self.assertEqual([m.test_knob(n) for n in names], [None] * 5)
+            self.assertEqual(m.detect_session() in ("gui", "terminal", "none"), True)
+            os.environ["SECRET_READ_TESTING"] = "yes"
+            self.assertEqual([m.test_knob(n) for n in names], [None] * 5)
+            os.environ["SECRET_READ_TESTING"] = "1"
+            self.assertEqual([m.test_knob(n) for n in names], ["x"] * 5)
+
+    def test_connect_addr_must_be_loopback_even_with_opt_in(self):
+        srv = self.connect()
+        self.box.token()
+        self.box.config("connect", srv.url)
+        for addr in ("10.1.2.3", "fake.ts.net", "8.8.8.8", "not-an-ip"):
+            with self.subTest(addr=addr):
+                res = self.box.run([REF], env={"SECRET_READ_CONNECT_ADDR": addr})
+                self.assertEqual((res.code, res.out), (3, ""))
+        self.assertEqual(srv.requests, [])
+        res = self.box.run([REF], env={"SECRET_READ_CONNECT_ADDR": "127.0.0.1"})
+        self.assertEqual(res.code, 0)
+
+    def test_loopback_helper(self):
+        m = load_module()
+        self.assertTrue(all(m._is_loopback(a) for a in ("127.0.0.1", "127.9.9.9", "::1")))
+        self.assertFalse(any(m._is_loopback(a) for a in ("10.0.0.1", "0.0.0.0", "x", "::2")))
+
+    def test_config_permissions_fail_closed(self):
+        srv = self.connect()
+        self.box.token()
+        self.box.op_cfg(values={REF: VALUE})
+        self.box.config("auto", srv.url, mode="desktop")
+        os.chmod(self.box.cfg, 0o644)  # readable by others is fine
+        self.assertEqual(self.box.run([REF]).code, 0)
+        for mode in (0o664, 0o602, 0o666):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.box.cfg, mode)
+                srv.requests.clear()
+                res = self.box.run([REF])
+                self.assertEqual((res.code, res.out), (3, ""))
+                self.assertIn("reason=unconfigured", self.box.log())
+                self.assertEqual(srv.requests, [])
+        os.chmod(self.box.cfg, 0o600)
+        real = os.path.join(self.box.tmp, "real-config")
+        os.replace(self.box.cfg, real)
+        os.symlink(real, self.box.cfg)
+        self.assertEqual(self.box.run([REF]).code, 3)
+        self.assertEqual(srv.requests, [])
+
+    def test_clamps(self):
+        m = load_module()
+        env = {"SECRET_READ_CONNECT_TIMEOUT": "100", "SECRET_READ_CONNECT_BUDGET": "999",
+               "SECRET_READ_OP_BUDGET": "500"}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual((m.connect_timeout(), m.connect_budget_override(), m.op_budget()),
+                             (3.0, 20.0, 15.0))
+        env = {"SECRET_READ_CONNECT_TIMEOUT": "0.5", "SECRET_READ_CONNECT_BUDGET": "2",
+               "SECRET_READ_OP_BUDGET": "1.5"}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual((m.connect_timeout(), m.connect_budget_override(), m.op_budget()),
+                             (0.5, 2.0, 1.5))
+        env = {"SECRET_READ_CONNECT_TIMEOUT": "nan", "SECRET_READ_CONNECT_BUDGET": "-1",
+               "SECRET_READ_OP_BUDGET": "junk"}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual((m.connect_timeout(), m.connect_budget_override(), m.op_budget()),
+                             (3.0, None, 15.0))
+
+    def test_non_ascii_token_no_traceback(self):
+        srv = self.connect()
+        p = os.path.join(self.box.conf, "connect-token")
+        Path(p).write_bytes(("t\u00f6k-" + CONNECT_TOK).encode("utf-8"))
+        os.chmod(p, 0o600)
+        self.box.config("connect", srv.url)
+        res = self.box.run([REF])
+        self.assertEqual((res.code, res.out), (3, ""))
+        self.assertNotIn("Traceback", res.err)
+        self.assertNotIn(CONNECT_TOK, res.err + self.box.log())
+        self.assertIn("reason=token-invalid", self.box.log())
+        self.assertEqual(srv.requests, [])
+        Path(p).write_bytes(b"ab\x07cd")
+        self.assertEqual(self.box.run([REF]).code, 3)
+        self.assertEqual(srv.requests, [])
+
+    def test_install_token_rejects_non_ascii(self):
+        res = self.box.run(["--install-token", "connect"], stdin="t\u00f6k" + CONNECT_TOK)
+        self.assertEqual((res.code, res.out), (2, ""))
+        self.assertNotIn(CONNECT_TOK, res.err)
+        self.assertFalse(os.path.exists(os.path.join(self.box.conf, "connect-token")))
+
+    def test_bad_ca_file_no_traceback(self):
+        srv = self.connect()
+        self.box.token()
+        self.box.config("connect", srv.url)
+        bad = os.path.join(self.box.tmp, "bad-ca.pem")
+        Path(bad).write_text("not a certificate " + CONNECT_TOK)
+        res = self.box.run([REF], env={"SECRET_READ_CA_FILE": bad})
+        self.assertEqual((res.code, res.out), (3, ""))
+        self.assertNotIn("Traceback", res.err)
+        self.assertRegex(res.err, r"internal error \(\w+\)")
+        self.assertNotIn(CONNECT_TOK, res.err)
+
+    def test_guarded_main_reports_class_only(self):
+        m = load_module()
+        m.main = lambda argv=None: (_ for _ in ()).throw(ValueError("SENTINEL-" + CONNECT_TOK))
+        buf = io.StringIO()
+        with mock.patch.object(sys, "stderr", buf):
+            code = m.guarded_main([])
+        self.assertEqual(code, 3)
+        self.assertIn("ValueError", buf.getvalue())
+        self.assertNotIn("SENTINEL", buf.getvalue())
+
+    def test_op_background_holder_is_a_failure(self):
+        self.box.config("cloud", mode="desktop")
+        self.box.op_cfg(values={REF: VALUE}, bg=True)
+        res = self.box.run([REF], env={"SECRET_READ_OP_BUDGET": "5"})
+        self.assertEqual((res.code, res.out), (3, ""))
+        self.assertIn("reason=bad-response", self.box.log())
+
+    def test_alert_stamp_symlink_not_followed(self):
+        self.box.token()
+        self.box.config("connect", "https://fake.ts.net:%d" % free_port())
+        os.makedirs(self.box.state, mode=0o700)
+        victim = os.path.join(self.box.tmp, "victim")
+        Path(victim).write_text("keep")
+        os.utime(victim, (1, 1))
+        os.symlink(victim, os.path.join(self.box.state, "alert-connect-down.stamp"))
+        self.assertEqual(self.box.run([REF], env={"SECRET_READ_ALERT_INTERVAL": "0"}).code, 3)
+        self.assertEqual(Path(victim).read_text(), "keep")
+        self.assertEqual(int(os.stat(victim).st_mtime), 1)
 
 
 class TestBatch(BoxCase):
@@ -1007,7 +1191,8 @@ class TestSessions(BoxCase):
         env = dict(os.environ, PATH=self.box.bin + ":/usr/bin:/bin", HOME=self.box.home,
                    SECRET_READ_CONFIG=self.box.cfg, SECRET_READ_STATE_DIR=self.box.state,
                    SECRET_READ_AGENT_ALERT=os.path.join(self.box.bin, "agent-alert"),
-                   FAKE_OP_DIR=self.box.opdir, FAKE_ALERT_DIR=self.box.alertdir)
+                   FAKE_OP_DIR=self.box.opdir, FAKE_ALERT_DIR=self.box.alertdir,
+                   SECRET_READ_TESTING="1")
         env.pop("SECRET_READ_SESSION", None)
         p = subprocess.run([sys.executable, str(SCRIPT), REF], env=env, start_new_session=True,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
@@ -1042,6 +1227,7 @@ class TestSessions(BoxCase):
                "SECRET_READ_CONFIG": self.box.cfg, "SECRET_READ_STATE_DIR": self.box.state,
                "SECRET_READ_AGENT_ALERT": os.path.join(self.box.bin, "agent-alert"),
                "FAKE_OP_DIR": self.box.opdir, "FAKE_ALERT_DIR": self.box.alertdir,
+               "SECRET_READ_TESTING": "1",
                "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22", "OP_BIOMETRIC_UNLOCK_ENABLED": "true",
                "OP_SESSION_x": "s"}
         pid, fd = pty.fork()
