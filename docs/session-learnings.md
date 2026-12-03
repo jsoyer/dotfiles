@@ -228,3 +228,7 @@
 - Open (user): `--from-op` still reads `op item get --vault Private` → move to `secret-read --item` with the Infra migration; `livesync-update --install` ignores per-vault opt-out (could reinstall the payload after the last vault is uninstalled); 6 upstream must-match settings (e.g. chunkSplitterVersion) await a decision.
 - [ENV] general-purpose subagents hit the main-agent read soft-block after 4 reads: use sprint-executor for implementation.
 - [LOGIC] Before turning a denylist into an allowlist, keep tokens the invariant greps look for (e.g. `rebuild`).
+
+## Ship Pipeline State — 2026-12-03 (batch 2)
+- PRs from base `834c8d3c` (rollback point): #107 `feat/op-connect-s2`, #108 `feat/livesync-s2`, #109 `docs/session-learnings-batch2`. CI green on all three (validate + Package layers ubuntu/macos/windows); this closes op-connect S2's "CI green" criterion.
+- Phase: waiting for the user to merge on GitHub (merge = fleet rollout). #107 and #108 both add a line to `validate.yml`: after the first merges, merge `main` into the other and resolve.
