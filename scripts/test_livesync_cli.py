@@ -1074,6 +1074,8 @@ class SourceTest(unittest.TestCase):
         text = WRAP.read_text()
         for token in ("pull-rev", "LIVESYNC_WRITE_PREFIXES", ".lock", "node-path"):
             self.assertIn(token, text)
+        # INVARIANTS.md "Commandes destructrices bloquées" greps for the word rebuild
+        self.assertRegex(text, r"\brebuild\b")
 
     def test_help_is_in_the_header_of_every_script(self):
         for f in SCRIPTS:

@@ -115,6 +115,8 @@ PREFIXES="${E_PREFIXES:-$DEFAULT_PREFIXES}"
 case "$CMD" in
   mirror) warn "mirror refused: no daemon on this host (mode $MODE)"; exit 4 ;;
   sync | ls | cat | cat-rev | info | put | rm | resolve | pull | pull-rev | push) ;;
+  daemon | rebuild | fetch | init-settings | setup | p2p-host | remote-*)
+    warn "destructive or daemon-only command refused: $CMD"; exit 2 ;;
   *) warn "command refused: $CMD"; exit 2 ;;
 esac
 
