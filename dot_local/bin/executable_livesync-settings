@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""livesync-settings -- generate and check the per-vault LiveSync CLI settings.
+
+Usage:
+  livesync-settings render --instance <vault> (--from-op [ITEM] | --from-stdin)
+  livesync-settings check  --instance <vault>
+
+  render   build ~/.config/livesync-cli/<vault>/settings.json (0600) from the
+           non-secret common model (settings.base.json) plus the CouchDB and
+           E2EE fields of the 1Password item `LiveSync-<Name>` (--from-op, read
+           through `op item get ... --reveal --format json`, never on argv) or of
+           stdin (the same JSON list of {"label","value"} or an object
+           {"uri","user","password","dbname","passphrase"}).
+  check    print settings=0600|bad|missing, uri=<scheme>://<host>[:port] (no
+           credentials, no path), dbname=, encrypt=, passphrase=set|missing.
+
+ITEM is an item name, never a URI (exit 2); default LiveSync-<Name> with
+an initial capital (noxys -> LiveSync-Noxys). The vault name is [a-z0-9][a-z0-9-]{0,31}.
+The previous file is kept as settings.json.bak (0600); a failed write leaves it
+untouched. No value is ever printed: errors cite field names only.
+
+Environment: LIVESYNC_SHARE (default ~/.local/share/livesync-cli, holds
+settings.base.json).
+
+Exit codes: 0 ok, 1 failure (missing or invalid field, op failure, write failure),
+2 usage (bad instance name, bad item reference, bad option).
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+ITEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
+FIELDS = ("uri", "user", "password", "dbname", "passphrase")
+OP_FIELDS = ",".join("label=" + f for f in FIELDS)
+OP_TIMEOUT = 60
+
+
+class Fail(Exception):
+    """A failure whose message is safe to print (field names only)."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def home() -> str:
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def paths(instance: str) -> dict:
+    h = home()
+    return {
+        "share": os.environ.get("LIVESYNC_SHARE") or os.path.join(h, ".local/share/livesync-cli"),
+        "state": os.path.join(h, ".local/state/livesync-cli"),
+        "confroot": os.path.join(h, ".config/livesync-cli"),
+        "conf": os.path.join(h, ".config/livesync-cli", instance),
+    }
+
+
+def short_hostname() -> str:
+    candidates = []
+    try:
+        proc = subprocess.run(["hostname", "-s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=10)
+        if proc.returncode == 0:
+            candidates.append(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    candidates.append(socket.gethostname().split(".")[0])
+    for name in candidates:
+        if HOST_RE.match(name):
+            return name
+    raise Fail("invalid hostname")
+
+
+# ------------------------------------------------------------------ input
+def read_op(item: str) -> str:
+    cmd = ["op", "item", "get", item, "--vault", "Private", "--fields", OP_FIELDS,
+           "--reveal", "--format", "json"]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=OP_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        raise Fail("cannot run op (is 1Password signed in?)")
+    if proc.returncode != 0:
+        raise Fail("op item get failed (exit %d); is the item present and the session open?" % proc.returncode)
+    return proc.stdout
+
+
+def parse_fields(text: str) -> dict:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise Fail("input is not valid JSON")
+    values = {}
+    if isinstance(data, list):
+        for entry in data:
+            if isinstance(entry, dict) and isinstance(entry.get("label"), str):
+                values[entry["label"]] = entry.get("value")
+    elif isinstance(data, dict):
+        values = {k: v for k, v in data.items() if isinstance(k, str)}
+    else:
+        raise Fail("input must be a list of {label,value} or an object")
+    return values
+
+
+def validate(values: dict, encrypt: bool) -> dict:
+    clean = {}
+    for name in FIELDS:
+        v = values.get(name)
+        if not isinstance(v, str) or not v.strip():
+            if name == "passphrase" and not encrypt:
+                clean[name] = ""
+                continue
+            suffix = " (required when encrypt is true)" if name == "passphrase" else ""
+            raise Fail("missing or empty field: %s%s" % (name, suffix))
+        clean[name] = v if name in ("password", "passphrase") else v.strip()
+    check_uri(clean["uri"])
+    return clean
+
+
+def check_uri(uri: str) -> None:
+    try:
+        parts = urlsplit(uri)
+        valid = (parts.scheme in ("http", "https") and bool(parts.hostname)
+                 and "@" not in parts.netloc)
+        parts.port  # raises ValueError on a bad or out-of-range port
+    except ValueError:
+        valid = False
+    if not valid:
+        raise Fail("invalid field: uri (http or https URL without credentials expected)")
+
+
+def load_base(share: str) -> dict:
+    path = os.path.join(share, "settings.base.json")
+    try:
+        with open(path) as fh:
+            base = json.load(fh)
+    except (OSError, ValueError):
+        raise Fail("cannot read the common model settings.base.json")
+    if not isinstance(base, dict):
+        raise Fail("settings.base.json must be a JSON object")
+    return base
+
+
+def compose(base: dict, f: dict, instance: str) -> dict:
+    out = dict(base)
+    out.update({
+        "couchDB_URI": f["uri"],
+        "couchDB_USER": f["user"],
+        "couchDB_PASSWORD": f["password"],
+        "couchDB_DBNAME": f["dbname"],
+        "passphrase": f["passphrase"],
+        "deviceAndVaultName": "%s-%s-cli" % (short_hostname(), instance),
+        "isConfigured": True,
+        "usePluginSync": False,
+    })
+    return out
+
+
+# ------------------------------------------------------------- publication
+def ensure_dir(path: str) -> None:
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):  # a symlink or a file is never followed
+        raise Fail("cannot write settings.json (unsafe directory); previous file kept")
+    if st.st_mode & 0o077:  # only ever tighten
+        os.chmod(path, 0o700)
+
+
+def write_private(path: str, data: bytes, directory: str) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".settings.", dir=directory)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def backup(final: str, directory: str) -> None:
+    """Copy the current settings.json to .bak without following links."""
+    try:
+        st = os.lstat(final)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(st.st_mode):
+        raise Fail("cannot write settings.json (not a regular file); previous file kept")
+    fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as old:
+        write_private(final + ".bak", old.read(), directory)
+
+
+def publish(p: dict, settings: dict) -> None:
+    final = os.path.join(p["conf"], "settings.json")
+    payload = (json.dumps(settings, indent=2, sort_keys=True) + "\n").encode()
+    try:
+        ensure_dir(p["state"])
+        ensure_dir(p["confroot"])
+        ensure_dir(p["conf"])
+        fd = os.open(os.path.join(p["state"], "settings.lock"),
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "r+") as lock:
+            os.fchmod(lock.fileno(), 0o600)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            backup(final, p["conf"])
+            write_private(final, payload, p["conf"])
+    except OSError as exc:
+        raise Fail("cannot write settings.json (%s); previous file kept" % type(exc).__name__)
+
+
+# ---------------------------------------------------------------- commands
+def cmd_render(args: argparse.Namespace) -> int:
+    if args.from_op is not None and args.from_stdin:
+        raise Fail("choose one of --from-op and --from-stdin", 2)
+    if args.from_op is None and not args.from_stdin:
+        raise Fail("one of --from-op or --from-stdin is required", 2)
+    p = paths(args.instance)
+    if args.from_op is not None:
+        item = args.from_op or "LiveSync-" + args.instance.capitalize()
+        if "://" in item or not ITEM_RE.match(item):
+            raise Fail("--from-op takes an item name, not a URI", 2)
+        text = read_op(item)
+    else:
+        text = sys.stdin.read()
+    base = load_base(p["share"])
+    fields = validate(parse_fields(text), base.get("encrypt") is True)
+    publish(p, compose(base, fields, args.instance))
+    print("settings.json written for %s" % args.instance)
+    return 0
+
+
+def redact_uri(uri: object) -> str:
+    if not isinstance(uri, str):
+        return "missing"
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "invalid"
+    if parts.scheme not in ("http", "https") or not host:
+        return "invalid"
+    if ":" in host:
+        host = "[%s]" % host
+    return "%s://%s%s" % (parts.scheme, host, ":%d" % port if port else "")
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    path = os.path.join(paths(args.instance)["conf"], "settings.json")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        print("settings=missing")
+        return 0
+    except OSError:
+        print("settings=bad")
+        return 0
+    if not stat.S_ISREG(st.st_mode):
+        print("settings=bad")
+        return 0
+    mode = st.st_mode & 0o777
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        print("settings=bad")
+        return 0
+    print("settings=%s" % ("0600" if mode == 0o600 else "bad"))
+    dbname = data.get("couchDB_DBNAME")
+    print("uri=%s" % redact_uri(data.get("couchDB_URI")))
+    print("dbname=%s" % (dbname if isinstance(dbname, str) and dbname else "missing"))
+    print("encrypt=%s" % ("true" if data.get("encrypt") is True else "false"))
+    pp = data.get("passphrase")
+    print("passphrase=%s" % ("set" if isinstance(pp, str) and pp else "missing"))
+    return 0
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:  # never echo option values
+        raise Fail("usage error (see --help)", 2)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = Parser(prog="livesync-settings", add_help=True,
+                description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("render", add_help=False)
+    r.add_argument("--instance", required=True)
+    r.add_argument("--from-op", nargs="?", const="", default=None)
+    r.add_argument("--from-stdin", action="store_true")
+    c = sub.add_parser("check", add_help=False)
+    c.add_argument("--instance", required=True)
+    return ap
+
+
+def main(argv: list) -> int:
+    try:
+        ap = build_parser()
+        args = ap.parse_args(argv)
+        if args.cmd is None:
+            ap.print_usage(sys.stderr)
+            return 2
+        if not INSTANCE_RE.match(args.instance):
+            raise Fail("invalid instance name (expected [a-z0-9][a-z0-9-]{0,31})", 2)
+        return cmd_render(args) if args.cmd == "render" else cmd_check(args)
+    except Fail as exc:
+        print("livesync-settings: %s" % exc, file=sys.stderr)
+        return exc.code
+    except KeyboardInterrupt:
+        return 1
+    except Exception as exc:  # last resort: no traceback, no values
+        print("livesync-settings: internal error (%s)" % type(exc).__name__, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
