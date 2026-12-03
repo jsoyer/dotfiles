@@ -70,10 +70,15 @@ def _load_secret_read():
     return mod
 
 
-@unittest.skipUnless(CHEZMOI, "chezmoi not installed")
 class OpBackend(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not CHEZMOI:
+            # Local runs without chezmoi skip; CI installs chezmoi first, so a
+            # missing binary there is a failure, never a silent skip.
+            if os.environ.get("CI"):
+                raise AssertionError("chezmoi is required when CI is set")
+            raise unittest.SkipTest("chezmoi not installed")
         cls.tmp = tempfile.mkdtemp(prefix="op-backend-")
         cls.cfg = os.path.join(cls.tmp, "chezmoi.toml")
         Path(cls.cfg).write_text("")
@@ -269,15 +274,17 @@ class OpBackend(unittest.TestCase):
     # ignore file
     def test_ignore_only_on_windows(self):
         text = IGNORE.read_text()
-        self.assertRegex(
-            text,
-            r'(?s)\{\{-? if eq \.chezmoi\.os "windows" \}\}[^{]*?\.config/secret-read/',
-        )
-        out = self.ok(text, {"machine_profile": "rpi", "package_profile": "base"})
-        self.assertNotIn("secret-read", out)  # the test host is never windows
+        base = {"machine_profile": "rpi", "package_profile": "base"}
+        win = self.ok(text, dict(base, chezmoi={"os": "windows"})).splitlines()
+        linux = self.ok(text, dict(base, chezmoi={"os": "linux"})).splitlines()
+        darwin = self.ok(text, dict(base, chezmoi={"os": "darwin"})).splitlines()
+        for entry in (".local/bin/secret-read", ".config/secret-read/"):
+            self.assertIn(entry, win, entry)
+            self.assertNotIn(entry, linux, entry)
+            self.assertNotIn(entry, darwin, entry)
 
     # init questions
-    def init_render(self, profile, *flags, ci=False):
+    def init_render(self, profile, *flags, ci=False, data=None):
         cfg = Path(self.tmp) / "init.toml"
         cfg.write_text("")
         env = {k: v for k, v in os.environ.items() if k != "CI"}
@@ -293,7 +300,7 @@ class OpBackend(unittest.TestCase):
             "--config",
             str(cfg),
             "--override-data",
-            json.dumps({"machine_profile": profile}),
+            json.dumps(dict(data or {}, machine_profile=profile)),
             "--promptString",
             "age public key (age1...)=age1test",
         ] + list(flags)
@@ -308,9 +315,22 @@ class OpBackend(unittest.TestCase):
 
     def test_init_prompt_choice_and_default(self):
         label = "1Password backend for automation (auto/connect/cloud)"
-        r = self.init_render("rpi", "--promptChoice", "%s=auto" % label)
+        r = self.init_render(
+            "rpi",
+            "--no-tty",
+            "--promptChoice",
+            "%s=auto" % label,
+            "--promptBool",
+            "Fallback to a read-only Infra service account when Connect is "
+            "unreachable (travel host / fleet master)?=false",
+            # the host prompt label contains a comma, which --promptString
+            # cannot express: pre-seed the data key (promptStringOnce skips it)
+            data={"op_connect_host": HOST},
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('op_backend = "auto"', r.stdout)
+        self.assertIn('op_connect_host = "%s"' % HOST, r.stdout)
+        self.assertIn("op_service_account = false", r.stdout)
         r = self.init_render("rpi", "--no-tty")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('op_backend = "connect"', r.stdout)
@@ -336,39 +356,65 @@ class OpBackend(unittest.TestCase):
         return out
 
     def probe(self, shell, script, env_extra):
-        env = {"PATH": os.environ["PATH"], "HOME": self.tmp, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": self.tmp,
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        }
         env.update(env_extra)
         snippet = (
-            '. "%s" >/dev/null 2>&1; printf "%%s" "${OP_BIOMETRIC_UNLOCK_ENABLED-unset}"'
-            % script
+            '. "%s" >/dev/null 2>&1; rc=$?; '
+            'printf "%%s|%%s" "$rc" "${OP_BIOMETRIC_UNLOCK_ENABLED-unset}"' % script
         )
         r = subprocess.run(
             [shell, "-c", snippet], capture_output=True, text=True, env=env, timeout=60
         )
-        return r.stdout
+        rc, _, value = r.stdout.partition("|")
+        # Sourcing must succeed: "unset" is only meaningful if the file ran.
+        self.assertEqual(rc, "0", (shell, "sourcing the rendered 00-env failed"))
+        return value
 
     def test_ssh_guard(self):
         for shell, tmpl in (("bash", BASH_ENV), ("zsh", ZSH_ENV)):
-            if not shutil.which(shell):
-                continue
-            script = self.rendered_env(tmpl, "env." + shell)
-            for var in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
-                self.assertEqual(
-                    self.probe(shell, script, {var: "x"}), "false", (shell, var)
+            with self.subTest(shell=shell):
+                if not shutil.which(shell):
+                    self.skipTest("%s not installed" % shell)
+                script = self.rendered_env(tmpl, "env." + shell)
+                for var in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+                    self.assertEqual(
+                        self.probe(shell, script, {var: "x"}), "false", (shell, var)
+                    )
+                self.assertEqual(self.probe(shell, script, {}), "unset", shell)
+                kept = self.probe(
+                    shell,
+                    script,
+                    {"SSH_CONNECTION": "x", "OP_BIOMETRIC_UNLOCK_ENABLED": "true"},
                 )
-            self.assertEqual(self.probe(shell, script, {}), "unset", shell)
-            kept = self.probe(
-                shell,
-                script,
-                {"SSH_CONNECTION": "x", "OP_BIOMETRIC_UNLOCK_ENABLED": "true"},
-            )
-            self.assertEqual(kept, "true", shell)
+                self.assertEqual(kept, "true", shell)
 
-    def test_no_hardcoded_hostnames(self):
-        for f in list((ROOT / ".chezmoitemplates").glob("op-backend*")) + [CONFIG_TMPL]:
-            self.assertIsNone(
-                re.search(r"looping|diabolo|penelope", f.read_text()), f.name
-            )
+    def test_no_real_hostnames_or_ips(self):
+        new_files = list((ROOT / ".chezmoitemplates").glob("op-backend*")) + [
+            CONFIG_TMPL
+        ]
+        touched = [TOML_TMPL, IGNORE, ZSH_ENV, BASH_ENV]
+        placeholder = re.compile(
+            r"(?:example|<tailnet>)\.ts\.net|<name>\.<tailnet>\.ts\.net"
+        )
+        ts_name = re.compile(r"[\w<>.-]+\.ts\.net")
+        ipv4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+        for f in new_files + touched:
+            # Pre-existing content of the touched files is out of scope: only
+            # their op_/OP_ lines are checked; new files are checked whole.
+            lines = f.read_text().splitlines()
+            if f in touched:
+                lines = [ln for ln in lines if re.search(r"op_|OP_", ln)]
+            for ln in lines:
+                for m in ts_name.findall(ln):
+                    self.assertRegex(m, placeholder, (f.name, ln))
+                self.assertIsNone(ipv4.search(ln), (f.name, ln))
+        for f in new_files:
+            self.assertNotIn(".chezmoi.hostname", f.read_text(), f.name)
 
 
 if __name__ == "__main__":

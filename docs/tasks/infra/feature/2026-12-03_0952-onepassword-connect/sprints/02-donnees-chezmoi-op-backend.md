@@ -133,3 +133,11 @@ autre variable `OP_*` n'est posée ; rien en session locale. Compatible bash 3.2
 - Test gotchas: zsh `00-env` needs a UTF-8 locale (`$'\ue62a'`), so the SSH probe sets LANG/LC_ALL=C.UTF-8. Local repro of CI init needs `DOTFILES_REUSE_HOST_PACKAGES=1` because this host name already owns package lists (unrelated).
 - Assumption (high): OP_CLOUD_MODE/OP_BACKEND vocab matches secret-read BACKENDS/CLOUD_MODES; test loads secret-read and runs `load_config` on every rendered file.
 - No out-of-boundary edits.
+
+### Fix round 1 (code review)
+
+- Hostnames: `test_no_real_hostnames_or_ips` replaces the hardcoded real-name regex. New templates are checked whole (only `example.ts.net` / `<name>.<tailnet>.ts.net` placeholders, no IPv4, no `.chezmoi.hostname`); pre-existing files touched by the sprint (`.chezmoi.toml.tmpl`, `.chezmoiignore.tmpl`, both `00-env`) are scoped to their `op_`/`OP_` lines because they legitimately use `.chezmoi.hostname` elsewhere.
+- Windows ignore: `.chezmoi.os` is overridable with `--override-data '{"chezmoi":{"os":"windows"}}'`; the test renders `.chezmoiignore.tmpl` as windows/linux/darwin and asserts the secret-read entries appear only on windows (rule is inside the Windows block, lines ~151-189; no template change).
+- CI: with `CI` set and chezmoi missing, `setUpClass` raises (suite fails); without `CI` it skips. `validate.yml` installs chezmoi (line ~37) before the test steps. Proved with `CI=1 PATH=/nonexist` (error) vs no CI (skipped).
+- Init test: first case now uses `--no-tty`, explicit `--promptChoice` and `--promptBool`. The host prompt label contains a comma that `--promptString` (CSV-parsed) cannot match even when quoted, so `op_connect_host` is pre-seeded via `--override-data` (promptStringOnce honours existing data). Asserts backend/host/service-account land in the output.
+- SSH guard: bash/zsh parts are `subTest`s calling `skipTest` when the shell is missing; `probe` echoes the source exit code and asserts it is 0, so "unset" cannot pass when sourcing failed.
