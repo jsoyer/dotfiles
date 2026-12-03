@@ -78,12 +78,14 @@
       "id": 1,
       "file": "sprints/01-secret-read-coeur.md",
       "title": "Lecteur unique secret-read",
-      "status": "not_started",
+      "status": "complete",
       "depends_on": [],
       "batch": 1,
       "model": "sonnet",
-      "branch": null,
-      "merged": false
+      "branch": "sprint/op-connect-s1 (+ sprint/op-connect-s1-fix1)",
+      "merged": true,
+      "merge_commit": "95a5986a (sprint) + 8d4c49b5 (fix round 1) on feat/op-connect-s1",
+      "notes": "66 unittest OK (py3.15 + py3.9). Live 1Password/Connect not exercised: real op error wording and Connect title filter syntax to confirm at canary (sprint 0)."
     },
     {
       "id": 2,
