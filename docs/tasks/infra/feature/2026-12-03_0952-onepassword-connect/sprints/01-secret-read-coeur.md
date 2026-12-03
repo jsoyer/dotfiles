@@ -251,3 +251,14 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 ### Anti-Goodhart
 
 Les tests vérifient des comportements observables (compteurs de requêtes/connexions du faux serveur, environ et argv réellement reçus par le faux `op`, modes et rotation de fichiers via `os.stat`, absence de sentinelles dans stderr/journal/argv). Le chemin pty `SSH_CONNECTION` et le cas « sans terminal de contrôle » (`start_new_session`) utilisent de vrais processus. Limite : les durées par défaut ne sont testées en réel que pour le cas « Connect muet » (3 s) ; les budgets 9/15/20/15 s sont vérifiés par formule et à échelle réduite.
+
+### Fix round 1 (code review)
+
+- **Knobs d'essai** : `SECRET_READ_CA_FILE`, `SECRET_READ_CONNECT_ADDR`, `SECRET_READ_OP`, `SECRET_READ_AGENT_ALERT` et `SECRET_READ_SESSION` ne sont honorés que si `SECRET_READ_TESTING=1` ; sinon `op` / `agent-alert` sont résolus via PATH et la session est détectée. `SECRET_READ_CONNECT_ADDR` doit de plus être une adresse loopback (127.0.0.0/8, ::1), sinon le client refuse tout envoi (`unreachable`, aucune connexion). Le harnais (`Box.run`) pose `SECRET_READ_TESTING=1`.
+- **Config** : `load_config` applique les mêmes contrôles que `read_token` via `read_checked` (fichier régulier, pas de lien symbolique, propriétaire = euid), mais n'interdit que les bits d'écriture groupe/autres (0644 accepté, aucun secret). Échec = `None` => motif `unconfigured` (pas de motif distinct).
+- **Plafonds** : `SECRET_READ_CONNECT_TIMEOUT` <= 3 s, `SECRET_READ_CONNECT_BUDGET` <= 20 s, `SECRET_READ_OP_BUDGET` <= 15 s (valeurs plus petites permises, plus grandes ramenées au plafond). Note : le délai Connect s'applique par opération socket (connexion/lecture), pas en mur ; pas de watchdog ajouté, le budget global (`deadline`) borne le nombre de requêtes.
+- **Env** : mode service-account = tous les `OP_*` retirés puis seul `OP_SERVICE_ACCOUNT_TOKEN` ; mode desktop = préfixe `OP_CONNECT_*` + `OP_SERVICE_ACCOUNT_TOKEN` retirés, `OP_SESSION_*`/`OP_ACCOUNT` conservés, `OP_BIOMETRIC_UNLOCK_ENABLED=false` en terminal.
+- **Garde globale** : `guarded_main` => exit 3 et message `internal error (<ClasseException>)`, jamais `str(exc)`. Jetons : seuls les ASCII imprimables (0x21-0x7e) sont acceptés ; sinon motif `token-invalid` (lecture) ou exit 2 (`--install-token`), sans contenu du jeton.
+- **Pompes `op`** : si un thread de lecture vit encore après le join (descendant tenant le tube), statut `truncated` => `bad-response` (échec). Testé avec un faux `op` qui lance un petit-enfant (`bg`).
+- **TOCTOU** : après `open`, `fstat` du descripteur comparé au `lstat` (même inode/device, fichier régulier, mêmes bits/propriétaire) ; fichier tampon d'alerte ouvert en `O_NOFOLLOW` (+ `lstat` pour la lecture, `utime` sur le descripteur).
+- Non modifiés : comportement `auto` sans jeton Connect (décision ouverte), codes de sortie batch, hôtes IP littéraux acceptés.
