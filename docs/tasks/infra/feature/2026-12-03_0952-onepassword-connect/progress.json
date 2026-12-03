@@ -91,14 +91,17 @@
       "id": 2,
       "file": "sprints/02-donnees-chezmoi-op-backend.md",
       "title": "Données chezmoi op_backend et configuration par hôte",
-      "status": "not_started",
+      "status": "complete",
       "depends_on": [
         1
       ],
       "batch": 2,
       "model": "sonnet",
       "branch": null,
-      "merged": false
+      "merged": true,
+      "tip_commit": "0deae757",
+      "completed_tasks": "8/8",
+      "notes": "Local only: 11/12 acceptance criteria met (17 unittest OK on py3 + py3.9, chezmoi init/apply in a temp dir, bash+zsh SSH probes). Not verified: GitHub CI run (validate.yml step added), macOS $opReady render, live op/Connect. Review NEEDS CHANGES, 5 findings fixed in 0deae757; 3 low left (see sprint Agent Notes)."
     },
     {
       "id": 3,
