@@ -165,6 +165,7 @@ ver_ge() {
 }
 
 # nice (+ ionice when it exists) in front of a heavy command
+# shellcheck disable=SC2329  # invoked through run_logged
 lowprio() {
   if command -v nice >/dev/null 2>&1; then
     if command -v ionice >/dev/null 2>&1; then nice -n 19 ionice -c 3 "$@"; else nice -n 19 "$@"; fi
@@ -180,7 +181,9 @@ link_target() { local t; t="$(readlink "$LIB/$1" 2>/dev/null)" || return 0; prin
 
 set_link() { # set_link <name> <release|"">
   if [ -z "$2" ]; then rm -f "$LIB/$1"; return 0; fi
-  ln -s "releases/$2" "$LIB/.$1.$$" && replace "$LIB/.$1.$$" "$LIB/$1" || { rm -f "$LIB/.$1.$$"; return 1; }
+  if ! { ln -s "releases/$2" "$LIB/.$1.$$" && replace "$LIB/.$1.$$" "$LIB/$1"; }; then
+    rm -f "$LIB/.$1.$$"; return 1
+  fi
 }
 
 node_version() { "$1" --version 2>/dev/null | sed 's/^v//'; }
