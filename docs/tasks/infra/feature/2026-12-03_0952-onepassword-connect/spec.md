@@ -254,6 +254,16 @@ accès d'administration (⇒ `Infra-Admin`).
 - **US8** — GIVEN un hôte Windows du fleet, WHEN l'agent pull notifie, THEN il lit
   son jeton dans `TELEGRAM_TOKEN_FILE` comme aujourd'hui ; ni `fleet-agent.ps1` ni
   `fleet-bootstrap.ps1` n'appellent `op`, Connect ou une variable `OP_*`.
+- **US9 (machine mixte à distance)** — GIVEN un poste `op_backend=auto` (bureau +
+  shell) où Jérôme est connecté en SSH, sans accès à l'écran, WHEN Connect sert,
+  THEN aucune demande n'apparaît nulle part ; WHEN Connect est injoignable, THEN
+  `secret-read` n'utilise **pas** l'application 1Password (sa demande s'afficherait sur
+  un écran invisible) : il appelle `op` avec `OP_BIOMETRIC_UNLOCK_ENABLED=false` et la
+  session `op signin` du terminal ; sans session, code 3 `signin-required` et un message
+  sur stderr (`eval "$(op signin)"` puis relancer). Un `chezmoi apply` lancé en SSH
+  demande le mot de passe maître dans le terminal (shells SSH :
+  `OP_BIOMETRIC_UNLOCK_ENABLED=false`). Sans terminal (minuteur, autoupdate), aucune
+  demande : Connect ou compte de service, sinon fichiers conservés.
 
 ## 6. Acceptance Criteria
 
@@ -278,6 +288,12 @@ accès d'administration (⇒ `Infra-Admin`).
       ≤ 15 s pour tout `op` dans un appel ; URL Connect
       `https://` obligatoire, hôte `*.ts.net` ou IP `100.64.0.0/10` (avec fichier CA) ;
       toute autre URL ⇒ code 2.
+- [ ] Contexte de session en mode `desktop` (D19) : `gui` ⇒ application 1Password ;
+      `terminal` (SSH, ou ni `DISPLAY` ni `WAYLAND_DISPLAY` sous Linux, avec `/dev/tty`
+      ouvrable) ⇒ `op` avec `OP_BIOMETRIC_UNLOCK_ENABLED=false` et session existante,
+      sinon code 3 `signin-required` ; `none` (pas de `/dev/tty`) ⇒ backend bureau
+      sauté, code 3 `no-session`, jamais de demande. Shells SSH :
+      `OP_BIOMETRIC_UNLOCK_ENABLED=false` exporté par `00-env`.
 - [ ] `secret-read --batch` lit N références sur stdin et renvoie un JSON
       **par référence** `{"<réf>": {"ok": true, "value": "…"} | {"ok": false, "reason": "<code>"}}`
       en **un** seul tour de backends ; code 0 si tout est servi, 4 si partiel, 3 (ou 2
@@ -393,6 +409,7 @@ accès d'administration (⇒ `Infra-Admin`).
 | D16 | **Tranché par Jérôme (ex-Q6)** : Windows reste en contrat seul dans ce plan ; un `secret-read.ps1` éventuel est un suivi (`progress.json` `follow_ups`) | Bas | Port maintenant | Pas de besoin actuel |
 | D17 | Fermeture par défaut : config absente/illisible ⇒ code 3 `unconfigured` ; aucun backend implicite | Bas | Défaut « cloud bureau » quand la config manque | Revue de spec : un défaut implicite pourrait lire hors de la politique de l'hôte |
 | D18 | Lecture groupée `--batch` (références sur stdin, JSON **par référence** sur stdout, code 0/4/3) ; fleet pré-lit toutes ses références en un appel par run ; Connect ≤ `1 + 2n` requêtes, budget `min(20, 3 + 6n)` s ; pire cas 35 s, run fleet 30 s ; minuteur appelant 40 s | Moyen | Un appel par référence (≤ 10 × 24 s au pire) | Budget de délai borné par run ; un seul tour de repli, une seule alerte |
+| D19 | **Tranché par Jérôme (2026-12-03)** : sur une machine mixte, le mode `desktop` dépend de la session. GUI locale ⇒ application (biométrie) ; SSH ou sans affichage avec terminal ⇒ `op` sans l'application (`OP_BIOMETRIC_UNLOCK_ENABLED=false`, session `op signin`, mot de passe maître) ; sans terminal ⇒ jamais de demande. Prérequis unique par poste : `op account add` (documenté dans `docs/SECRETS.md`) | Bas | Toujours l'application | En SSH la demande de l'application s'affiche sur un écran que Jérôme ne voit pas (ou bloque jusqu'au délai) |
 
 ## 10. Security Boundaries
 

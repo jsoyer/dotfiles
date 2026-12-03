@@ -34,6 +34,7 @@ aucun nom d'hôte n'est codé comme « de voyage ».
 
 - `.chezmoi.toml.tmpl` — questions `op_backend` / `op_connect_host` / `op_service_account` ; section `[onepassword] mode = "account"` sur les postes macOS qui lisent la clé age
 - `.chezmoiignore.tmpl` — ignorer `.config/secret-read/` (et `.local/bin/secret-read` s'il n'est pas déjà couvert) sur Windows **seulement** ; aucune exclusion par `package_profile` (le fichier est rendu sur tous les profils Unix, `base` compris)
+- `dot_zsh/00-env.zsh.tmpl`, `dot_bash/00-env.bash.tmpl` — shells SSH : `OP_BIOMETRIC_UNLOCK_ENABLED=false` (spec D19)
 - `.github/workflows/validate.yml` — ajouter `python3 scripts/test_op_backend.py` ; garder vert le `chezmoi init --no-tty` existant (l.~92) et la config simulée (l.~101)
 
 ### Read-Only (reference but do NOT modify)
@@ -81,6 +82,14 @@ sans fichier serait un hôte non configuré.
 existante (macOS + application 1Password) ; aucune section ailleurs (aucun modèle ne
 lit de secret machine, spec D6).
 
+**Shells SSH (spec D19, US9)** : dans `00-env` (zsh et bash, tous profils Unix), si
+`SSH_CONNECTION`, `SSH_CLIENT` ou `SSH_TTY` est présent **et** que
+`OP_BIOMETRIC_UNLOCK_ENABLED` n'est pas déjà défini ⇒
+`export OP_BIOMETRIC_UNLOCK_ENABLED=false`. Effet : `op` et les modèles chezmoi
+(`onepasswordRead`, `[onepassword]` avec `prompt` par défaut) demandent le mot de
+passe maître dans le terminal (`op signin`) au lieu d'attendre l'application. Aucune
+autre variable `OP_*` n'est posée ; rien en session locale. Compatible bash 3.2.
+
 ## Tasks
 
 - [ ] Écrire `scripts/test_op_backend.py` (rouge) : rendu des modèles avec `chezmoi execute-template` (sauter proprement si `chezmoi` absent localement ; la CI l'installe).
@@ -89,6 +98,7 @@ lit de secret machine, spec D6).
 - [ ] Créer `dot_config/secret-read/private_config.tmpl`.
 - [ ] Ignorer `.config/secret-read/` sur Windows dans `.chezmoiignore.tmpl`.
 - [ ] Ajouter `[onepassword] mode = "account"` dans la branche `$opReady`.
+- [ ] Ajouter le bloc SSH dans `dot_zsh/00-env.zsh.tmpl` et `dot_bash/00-env.bash.tmpl`.
 - [ ] Ajouter le test à la CI ; vérifier que `chezmoi init --no-tty` de la CI passe toujours (défauts).
 
 ## Acceptance Criteria
@@ -102,6 +112,7 @@ lit de secret machine, spec D6).
 - [ ] `op_backend = "bogus"` ⇒ le rendu de `op-backend` échoue (code ≠ 0, message clair).
 - [ ] Cas voyage : profil `rpi` + `op_backend = "auto"` + `op_service_account = true` ⇒ fichier rendu `OP_BACKEND=auto`, `OP_CLOUD_MODE=service-account`, `ALERTS=1`.
 - [ ] `mac-pro` ⇒ `ALERTS=0` ; poste sans compte de service ⇒ `OP_CLOUD_MODE=desktop` ; serveur, `toolbox` ou `fedora-atomic` sans compte de service ⇒ `OP_CLOUD_MODE=none`.
+- [ ] Shells SSH : `00-env` rendu puis sourcé (`bash` et `zsh` si présent) avec `SSH_CONNECTION=…` ⇒ `OP_BIOMETRIC_UNLOCK_ENABLED=false` ; sans variable SSH ⇒ non défini ; valeur `true` déjà exportée ⇒ conservée.
 - [ ] Aucun nom d'hôte codé dans les nouveaux modèles (`grep -E 'looping|diabolo|penelope' .chezmoitemplates/op-backend*` vide).
 - [ ] CI `validate.yml` verte (dont `chezmoi init --no-tty` et `test_chezmoi_consistency.py`).
 

@@ -126,6 +126,21 @@ jamais `CERT_NONE`. Redirections refusées : un gestionnaire `urllib` qui lève 
   15 s par appel** pour toutes les invocations `op` (chacune reçoit le reste ; `kill` à
   l'échéance). Pire cas d'un appel `auto` : n=1 9 + 15 = 24 s ; n=2 (run fleet)
   15 + 15 = 30 s ; n≥3 20 + 15 = **35 s** (pire cas absolu).
+- **Contexte de session en mode `desktop` (spec D19, US9)**, déterminé à chaque appel :
+  - `none` : `/dev/tty` ne s'ouvre pas (minuteur systemd/launchd, autoupdate, CI) ⇒
+    backend bureau **sauté** sans lancer `op`, motif `no-session` ; aucune demande.
+  - `terminal` : `SSH_CONNECTION`, `SSH_CLIENT` ou `SSH_TTY` présent, **ou** Linux sans
+    `DISPLAY` ni `WAYLAND_DISPLAY` ⇒ enfant `op` avec `OP_BIOMETRIC_UNLOCK_ENABLED=false`
+    (forcé, même si l'appelant a mis `true`), variables `OP_SESSION_*`/`OP_ACCOUNT`
+    héritées. D'abord `op whoami` (dans le budget de 15 s) : échec ⇒ code 3
+    `signin-required` et, sur stderr, `secret-read: 1Password CLI not signed in; run: eval "$(op signin)"`.
+    `stdin=DEVNULL` : `secret-read` ne demande **jamais** de mot de passe lui-même.
+  - `gui` : sinon ⇒ application 1Password (comportement actuel).
+  - Le motif est journalisé (`session=gui|terminal|none`) ; `--status` affiche
+    `session=…`. `SECRET_READ_SESSION=gui|terminal|none` force le contexte (tests ;
+    ne change que la façon de déverrouiller, jamais les coffres autorisés).
+  - En `auto`, un échec `no-session`/`signin-required` après Connect en échec est un
+    échec cloud ordinaire (code 3, fichiers conservés, alerte `connect-down` limitée).
 - `secret-read` retire aussi ces trois variables de **son propre** `os.environ` au
   démarrage (un appelant ne peut pas forcer un backend par l'environnement).
 
@@ -161,7 +176,7 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 - [ ] Implémenter l'analyse de référence `op://` (3 ou 4 segments, refus des segments vides, des `..`, des caractères de contrôle).
 - [ ] Implémenter le chargement de configuration (lecture ligne à ligne, validation des valeurs, défauts).
 - [ ] Implémenter le backend Connect (stdlib, TLS, délai, plafond, refus de redirection, validation de l'URL).
-- [ ] Implémenter le backend cloud (`op`, environnement isolé, plafond, délai).
+- [ ] Implémenter le backend cloud (`op`, environnement isolé, plafond, délai) et le contexte de session `gui|terminal|none` du mode `desktop`.
 - [ ] Implémenter l'orchestration `connect|cloud|auto` + règles de coffre + codes de sortie.
 - [ ] Implémenter le journal (0600, rotation) et les alertes limitées.
 - [ ] Implémenter `--install-token`, `--status` et `--batch`.
@@ -192,6 +207,9 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 - [ ] **Résultats partiels** : lot de 3 références dont 1 introuvable ⇒ code **4**, 2 entrées `{"ok": true, "value": …}` et 1 entrée `{"ok": false, "reason": "not-found"}` sans clé `value` ; aucune chaîne du corps de réponse du faux Connect (sentinelle) dans stdout/stderr/journal ; lot dont toutes les références échouent ⇒ code 3 ; lot entièrement `Infra-Admin`/coffre hors liste ⇒ code 2.
 - [ ] Journal : fichier créé 0600 dans un répertoire 0700 (vérifié par `os.stat`, umask 022 dans le test) ; journal pré-rempli à 256 KiB ⇒ après un appel, `secret-read.log.1` existe en 0600 et `secret-read.log` est petit.
 - [ ] `ALERTS=0` + Connect arrêté en `auto` et en `connect` ⇒ le faux `agent-alert` (qui note ses appels) n'est **jamais** invoqué, aucun fichier `alert-*.stamp` créé.
+- [ ] **Session `terminal`** (`SECRET_READ_SESSION=terminal`, puis cas réel `SSH_CONNECTION=1.2.3.4 1 5.6.7.8 22` sous un pty `pty.fork`) : le faux `op` reçoit `OP_BIOMETRIC_UNLOCK_ENABLED=false` même si l'appelant avait exporté `true`, et `OP_SESSION_x` hérité ; faux `op whoami` en échec ⇒ code 3 `signin-required`, stderr contient `op signin`, `op read` jamais appelé.
+- [ ] **Session `none`** (sous-processus sans terminal de contrôle : `start_new_session=True`, stdin/stdout/stderr redirigés) en `desktop` ⇒ faux `op` **jamais** appelé, code 3 `no-session` ; en `auto` avec faux Connect OK ⇒ servi par Connect, rien d'autre.
+- [ ] **Session `gui`** (`SECRET_READ_SESSION=gui`) ⇒ `OP_BIOMETRIC_UNLOCK_ENABLED` absent de l'environnement du faux `op` (sauf si l'appelant l'avait mis), pas de `op whoami` préalable.
 - [ ] Le code s'analyse (`ast.parse`) sous 3.9 ; aucun `match`, aucune annotation PEP 604 évaluée à l'exécution.
 
 ## Verification

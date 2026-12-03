@@ -22,7 +22,7 @@ jour des références de documentation restantes. Aucun changement de comporteme
 ### Creates (new files)
 
 - `scripts/test_secret_refs.py` — garde-fous dépôt (unittest, `git grep` dans le dépôt)
-- `docs/SECRETS.md` — runbook 1Password Connect / coffres / jetons / voyage / révocation / bascule
+- `docs/SECRETS.md` — runbook 1Password Connect / coffres / jetons / voyage / accès SSH à une machine mixte (`op account add` une fois par poste, `eval "$(op signin)"`, motifs `signin-required`/`no-session`) / révocation / bascule
 
 ### Modifies (can touch)
 

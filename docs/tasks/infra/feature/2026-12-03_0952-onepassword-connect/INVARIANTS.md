@@ -147,3 +147,12 @@ indique le sprint après lequel la commande doit passer et rester verte.
 - **Verify:** `python3 scripts/test_secret_read.py && grep -q 'prefetch_secrets' dot_local/share/fleet/lib/notify.py && uvx pytest -q scripts/test_fleet_report.py`
 - **Fix:** rétablir 3 s/requête, `1 + 2n`, `min(20, 3 + 6n)`, 15 s et 40 s et l'appel groupé unique dans `orchestrate.py`.
 - **Cible:** sprints 1 et 4.
+
+## Déverrouillage selon la session (machine mixte)
+- **Owner:** `dot_local/bin/executable_secret-read` ; shells : `dot_zsh/00-env.zsh.tmpl`, `dot_bash/00-env.bash.tmpl`
+- **Preconditions:** `OP_CLOUD_MODE=desktop` ; l'appelant peut être en session graphique, en SSH ou sans terminal.
+- **Postconditions:** `gui` ⇒ application 1Password ; `terminal` (SSH ou sans affichage) ⇒ `op` avec `OP_BIOMETRIC_UNLOCK_ENABLED=false` et session `op signin`, sinon code 3 `signin-required` ; `none` (pas de `/dev/tty`) ⇒ `op` jamais lancé, code 3 `no-session`.
+- **Invariants:** aucune demande de l'application 1Password n'est déclenchée depuis une session SSH ou sans terminal ; `secret-read` ne lit jamais de mot de passe lui-même ; ce contexte ne change jamais les coffres autorisés.
+- **Verify:** `python3 scripts/test_secret_read.py && grep -q OP_BIOMETRIC_UNLOCK_ENABLED dot_local/bin/executable_secret-read dot_zsh/00-env.zsh.tmpl dot_bash/00-env.bash.tmpl`
+- **Fix:** rétablir la détection `gui|terminal|none` et le forçage `OP_BIOMETRIC_UNLOCK_ENABLED=false` hors session graphique.
+- **Cible:** sprints 1 et 2.
