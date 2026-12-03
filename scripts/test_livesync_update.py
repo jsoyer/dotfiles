@@ -387,6 +387,15 @@ class Guards(Base):
         self.ok(self.box().run("--install", LIVESYNC_PUSH_TO="ok-host bad;host"), 2)
 
 
+class HostArgs(Base):
+    def test_push_target_starting_with_a_dash_is_refused(self):
+        b = self.box(fakes=("rsync", "ssh"))
+        r = b.run("--install", LIVESYNC_PUSH_TO="-oProxyCommand=touch")
+        self.ok(r, 2)
+        self.assertEqual(b.log(), "")
+        self.ok(b.run("--install", LIVESYNC_PUSH_TO="user@host-1.example"), 0)
+
+
 class Check(Base):
     def test_check_lines_and_no_writes(self):
         b = self.box()
@@ -411,6 +420,25 @@ class Check(Base):
         self.assertIn("upstream_latest=unknown", r.stdout)
         self.assertIn("build=no-receiver", r.stdout)
         self.assertNotIn("ls-remote", b.log())
+
+    def test_refresh_lock_dry_run_writes_and_fetches_nothing(self):
+        b = self.box(fakes=("curl",))
+        before = b.snapshot()
+        pin = (b.share / "pin.env").read_text()
+        r = b.run("--refresh-lock", "--dry-run")
+        self.ok(r)
+        self.assertIn("dry-run", r.stdout)
+        self.assertEqual(before, b.snapshot())
+        self.assertEqual((b.share / "pin.env").read_text(), pin)
+        self.assertEqual(b.log(), "")
+
+    def test_check_offline_does_not_query_package_managers(self):
+        b = self.box()
+        b.write_exe(b.tools / "dnf", '#!/bin/sh\necho "dnf $*" >> "$CALLS"\n')
+        self.ok(b.run("--check", LIVESYNC_OFFLINE="1"))
+        self.assertNotIn("dnf", b.log())
+        self.ok(b.run("--check"))
+        self.assertIn("dnf info nodejs", b.log())
 
     def test_dry_run_writes_nothing(self):
         b = self.box()
@@ -889,6 +917,17 @@ class Activate(Base):
         self.ok(b.run("--activate-incoming"), 4)
         self.assertIsNone(b.current())
 
+    def test_pushed_node_path_symlink_is_not_written_through(self):
+        b = self.box()
+        victim = b.root / "victim"
+        victim.write_text("TEST-untouched\n")
+        push = b.add_incoming()
+        (push / "node-path").unlink()
+        os.symlink(str(victim), push / "node-path")
+        self.ok(b.run("--activate-incoming"))
+        self.assertEqual(victim.read_text(), "TEST-untouched\n")
+        self.assertEqual((b.lib / "releases" / REL / "node-path").read_text().strip(), str(b.tools / "node"))
+
     def test_ready_file_is_never_executed(self):
         b = self.box()
         b.add_incoming(ready_extra="X=$(touch pwned)\n`touch pwned2`\n")
@@ -972,6 +1011,21 @@ class Migration(Base):
         self.assertEqual(b.current(), REL)
         self.assertEqual([p.name for p in b.lib.parent.glob("livesync-cli.legacy-*")], [])
         self.assertFalse((b.lib / "dist").exists())
+
+    def test_cleanup_only_touches_versioned_pr90_dirs_and_legacy_sets(self):
+        b = self.box()
+        lib = b.home / ".local/lib"
+        (lib / "livesync-cli-1.0.40-cli/dist").mkdir(parents=True)
+        (lib / "livesync-cli.legacy-20260101000000").mkdir(parents=True)
+        (lib / "livesync-cli-backup").mkdir(parents=True)
+        (lib / "livesync-cli-notes.txt").write_text("mine")
+        (lib / "livesync-cli-2.0.0-cli").write_text("a plain file")
+        self.ok(b.run("--install"))
+        self.assertFalse((lib / "livesync-cli-1.0.40-cli").exists())
+        self.assertFalse((lib / "livesync-cli.legacy-20260101000000").exists())
+        self.assertTrue((lib / "livesync-cli-backup").is_dir())
+        self.assertEqual((lib / "livesync-cli-notes.txt").read_text(), "mine")
+        self.assertTrue((lib / "livesync-cli-2.0.0-cli").is_file())
 
     def test_foreign_wrapper_and_upstream_service_are_left_alone(self):
         b = self.box()

@@ -301,8 +301,8 @@ resolve_node() {
     warn "$SELF: LIVESYNC_NODE unusable (missing, shim or < $NODE_MIN), trying the chain"
   fi
   # (2) system package manager, even when mise exists
-  pm_detect
-  cand="$(pm_candidate)"
+  PM=""; cand=""
+  if [ "${SKIP_PM_QUERY:-0}" != 1 ]; then pm_detect; cand="$(pm_candidate)"; fi
   if [ -n "$PM" ] && [ -n "$cand" ] && ver_ge "$cand" "$NODE_MIN"; then
     n="$(command -v node 2>/dev/null)"
     if [ -n "$n" ] && node_ok "$n"; then NODE_BIN="$n"; return 0; fi
@@ -380,8 +380,8 @@ post_switch_cleanup() {
     [ -e "$d" ] || continue
     [ "${d##*/}" = "$LIVESYNC_TAG" ] || rm -rf "$d"
   done
-  for d in "$HOME"/.local/lib/livesync-cli-* "$HOME"/.local/lib/livesync-cli.legacy-*; do
-    [ -e "$d" ] || [ -L "$d" ] || continue
+  for d in "$HOME"/.local/lib/livesync-cli-[0-9]*-cli "$HOME"/.local/lib/livesync-cli.legacy-*; do
+    [ -d "$d" ] || [ -L "$d" ] || continue
     rm -rf "$d"
   done
   w="$HOME/.local/bin/livesync-cli"
@@ -573,6 +573,7 @@ activate_one() {
     drop_incoming "$rel"; return 4
   fi
   [ -d "$INCOMING/$rel.push" ] || { alert "incoming $rel has no payload; run livesync-update --force on the builder"; drop_incoming "$rel"; return 1; }
+  rm -f "$INCOMING/$rel.push/node-path"
   printf '%s\n' "$NODE_BIN" > "$INCOMING/$rel.push/node-path"
   if ! startup_test "$INCOMING/$rel.push"; then
     alert "startup test of incoming $rel failed; run livesync-update --force on the builder"
@@ -630,6 +631,7 @@ setup_receiver_units() {
 do_check() {
   local inst prev build up pt nv
   inst="$(link_target current)"; prev="$(link_target previous)"
+  [ "${LIVESYNC_OFFLINE:-0}" = 1 ] && SKIP_PM_QUERY=1  # no package-manager network query
   resolve_node >/dev/null 2>&1
   if [ -n "$NODE_BIN" ]; then nv="$NODE_BIN $(node_version "$NODE_BIN")"; else nv="none"; fi
   build="$(build_state)"
@@ -682,12 +684,15 @@ load_conf
 
 if [ -n "${LIVESYNC_PUSH_TO:-}" ]; then
   for _h in $LIVESYNC_PUSH_TO; do
-    printf '%s\n' "$_h" | grep -Eq '^[A-Za-z0-9._@-]+$' || { warn "$SELF: invalid LIVESYNC_PUSH_TO entry"; exit 2; }
+    printf '%s\n' "$_h" | grep -Eq '^[A-Za-z0-9._@][A-Za-z0-9._@-]*$' || { warn "$SELF: invalid LIVESYNC_PUSH_TO entry"; exit 2; }
   done
 fi
 
 [ "$CHECK" = 1 ] && { do_check; exit 0; }
-[ "$REFRESH" = 1 ] && { do_refresh; exit 0; }
+if [ "$REFRESH" = 1 ]; then
+  [ "$DRY" = 1 ] && { say "dry-run: would regenerate runtime/ lockfile and the pin hash from $LIVESYNC_COMMIT"; exit 0; }
+  do_refresh; exit 0
+fi
 
 # deny / opt-out
 if [ -e "$CONF/deny" ] || [ -e "$STATE/opt-out" ]; then
