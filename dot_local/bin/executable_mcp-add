@@ -29,6 +29,7 @@ suffix><MCP_PATH>, MCP_PATH default /mcp) or MCP_URL, MCP_KEY (instead of stdin)
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -45,6 +46,9 @@ MCP_PATH = os.environ.get("MCP_PATH", "/mcp")
 if not NAME or not (MCP_HOST or os.environ.get("MCP_URL")):
     if not any(a in ("-h", "--help") for a in sys.argv[1:]):
         sys.exit("mcp-add: set MCP_NAME and MCP_HOST (+ MCP_PATH) or MCP_URL")
+if NAME and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", NAME):
+    # becomes a file name (~/.config/mcp-keys/<name>.key) and a bare TOML/YAML key
+    sys.exit(f"mcp-add: MCP_NAME {NAME!r}: use lowercase letters, digits, - and _ only")
 
 
 def default_url():
@@ -164,6 +168,22 @@ def toml_append(agent, rel, test, block, create=False):
     report(agent, f"added ({rel})")
 
 
+def hermes_servers(txt):
+    """Names under the top-level `mcp_servers:` block mapping of a hermes config.yaml."""
+    names, inside = set(), False
+    for line in txt.splitlines():
+        if line.rstrip() == "mcp_servers:":
+            inside = True
+            continue
+        if inside:
+            if line.strip() and not line[0].isspace() and not line.lstrip().startswith("#"):
+                break
+            m = re.match(r"^  (?! )([^:#]+?)\s*:", line)
+            if m:
+                names.add(m.group(1).strip().strip("'\""))
+    return names
+
+
 def chezmoi_managed(rel):
     """True when chezmoi manages ~/<rel> (its next apply would overwrite our edit)."""
     cz = which("chezmoi")
@@ -254,7 +274,7 @@ def main():
         report("hermes", "absent")
     else:
         txt = hy.read_text()
-        if URL in txt:
+        if NAME in hermes_servers(txt):
             report("hermes", "present (.hermes/config.yaml)")
         elif CHECK:
             report("hermes", "MISSING (.hermes/config.yaml)")

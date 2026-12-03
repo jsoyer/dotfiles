@@ -164,6 +164,77 @@ class VaultReorg(unittest.TestCase):
         self.assertTrue((self.v / "Projects/Beta/Spec.md").exists())
         self.assertEqual(sh(self.v, "git", "status", "--porcelain").stdout, "")
 
+    # ------------------------------------------------------------------ review findings
+    def test_md_link_with_parentheses(self):
+        self.write({"Inbox/Report(v2).md": "r\n",
+                    "Inbox/Links.md": "[report](Report(v2).md) [esc](Report\\(v2\\).md)\n"})
+        sh(self.v, "git", "add", "-A"); sh(self.v, "git", "commit", "-qm", "parens")
+        self.run_tool("start", "parens")
+        self.run_tool("mv", "Inbox/Report(v2).md", "Inbox/Report(v3).md")
+        text = self.read("Inbox/Links.md")
+        self.assertIn("[report](Report(v3).md)", text)
+        self.assertNotIn("v2", text)
+        self.assertEqual(self.unresolved_new().returncode, 0)
+
+    def test_symlinked_note_refused(self):
+        outside = Path(self.tmp.name) / "outside.md"
+        outside.write_text("[[Spec]]\n")
+        os.symlink(outside, self.v / "Inbox/Link.md")
+        sh(self.v, "git", "add", "-A"); sh(self.v, "git", "commit", "-qm", "symlink")
+        r = self.run_tool("start", "sym", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("symbolic link", r.stderr)
+        self.assertEqual(outside.read_text(), "[[Spec]]\n")
+
+    def test_failing_commit_hook_rolls_back(self):
+        self.run_tool("start", "hook")
+        head = sh(self.v, "git", "rev-parse", "HEAD").stdout
+        hook = self.v / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n"); hook.chmod(0o755)
+        r = self.run_tool("mv", "Projects/Beta", "Archive/Beta", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("rolled back", r.stderr)
+        self.assertEqual(sh(self.v, "git", "rev-parse", "HEAD").stdout, head)
+        self.assertEqual(sh(self.v, "git", "status", "--porcelain").stdout, "")
+        self.assertTrue((self.v / "Projects/Beta/Spec.md").exists())
+
+    def test_baseline_is_per_note(self):
+        self.run_tool("start", "base")          # Plan.md already has [[Missing note]]
+        (self.v / "Inbox/Todo.md").write_text("[[Missing note]]\n")   # same text, other note
+        sh(self.v, "git", "commit", "-qam", "edit")
+        self.assertEqual(self.unresolved_new().returncode, 1)
+        # and the known one is still known after its note moved
+        sh(self.v, "git", "checkout", "-q", "--", "."); sh(self.v, "git", "reset", "-q", "--hard", "HEAD~1")
+        self.run_tool("mv", "Projects/Alpha", "Archive/Alpha")
+        self.assertEqual(self.unresolved_new().returncode, 0)
+
+    def test_folder_with_hidden_descendant_refused(self):
+        self.write({"Projects/Beta/.cache/x": "x"})
+        sh(self.v, "git", "add", "-A", "-f"); sh(self.v, "git", "commit", "-qm", "hidden")
+        self.run_tool("start", "hid")
+        r = self.run_tool("mv", "Projects/Beta", "Archive/Beta", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("hidden", r.stderr)
+        self.assertTrue((self.v / "Projects/Beta/.cache/x").exists())
+
+    def test_abort_refused_off_branch_keeps_main_edits(self):
+        self.run_tool("start", "off")
+        sh(self.v, "git", "checkout", "-q", "main")
+        (self.v / "Inbox/Todo.md").write_text("precious edit\n")
+        r = self.run_tool("abort", "--yes", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.read("Inbox/Todo.md"), "precious edit\n")
+
+    def test_sync_name_validated(self):
+        self.run_tool("start", "inj")
+        self.run_tool("mv", "Inbox", "Archive/Inbox")
+        head = sh(self.v, "git", "rev-parse", "origin/main").stdout
+        for args in (["--sync-name", "x;touch /tmp/pwned"], ["--sync-ssh", "-oProxyCommand=x", "--sync-name", "j"]):
+            r = self.run_tool("finish", "--merge", *args, check=False)
+            self.assertNotEqual(r.returncode, 0)
+        sh(self.v, "git", "fetch", "-q")
+        self.assertEqual(sh(self.v, "git", "rev-parse", "origin/main").stdout, head)
+
     # ------------------------------------------------------------------ finish / abort
     def test_finish_merge_pushes(self):
         self.run_tool("start", "fin")

@@ -105,6 +105,21 @@ class McpAdd(unittest.TestCase):
         self.assertNotIn("obsidian-jsoyer", oc["mcp"])
         self.assertTrue((self.h / ".config/mcp-keys/obsidian-jsoyer.key").exists())
 
+    def test_invalid_names_refused(self):
+        for name in ("../evil", "a.b", "A", "x/y", ""):
+            r = self.run_tool(MCP_NAME=name)
+            self.assertNotEqual(r.returncode, 0, name)
+        self.assertFalse((self.h / ".config/mcp-keys").exists())
+        self.assertEqual((self.h / ".claude.json").read_text(), "{}")
+
+    def test_hermes_same_url_other_name(self):
+        url = "https://obsidian-mcp.example.ts.net/jsoyer/mcp"
+        (self.h / ".hermes/config.yaml").write_text(f"mcp_servers:\n  other:\n    url: \"{url}\"\n")
+        r = self.run_tool()
+        self.assertIn("hermes    added", r.stdout)
+        r = self.run_tool()
+        self.assertIn("hermes    present", r.stdout)
+
     def test_proxmox_wrapper(self):
         r = self.run_tool(tool=WRAPPER, MCP_NAME="ignored", PROXMOX_MCP_URL="https://proxmox-mcp.x.ts.net/mcp")
         self.assertEqual(r.returncode, 0, r.stderr)
