@@ -28,8 +28,8 @@
         "title": "TOML chiffré media_automation : appelle-t-il onepasswordRead ? (ex-Q4) ; si oui, ajouté au sprint 3",
         "owner": "user",
         "blocks": "sprint 3 start",
-        "status": "pending",
-        "evidence": null
+        "status": "done",
+        "evidence": "2026-12-03, déchiffré sur omv-nice (noms de clés seulement) : 0 appel onepassword, 15 directives = variables de modèle locales ($inbox, $lib, $sujet). Secrets (tmdb, telegram, emby, ntfy) chiffrés age dans le fichier : aucun ajout au sprint 3."
       },
       {
         "id": "G4",
@@ -44,8 +44,8 @@
         "title": "Portée de chaque jeton Connect et du compte de service = Infra lecture seule (preuve sans valeur)",
         "owner": "user",
         "blocks": "merge to main",
-        "status": "pending",
-        "evidence": null
+        "status": "partial",
+        "evidence": "2026-12-03 : un seul serveur Connect (pi-connect, ACTIVE) ; `op connect vault grant --vault Infra` OK. Reste : Jérôme confirme dans la console web que pi-connect n'a QUE Infra (la CLI ne liste pas les coffres accordés). Jetons par hôte créés au déploiement."
       },
       {
         "id": "G6",
