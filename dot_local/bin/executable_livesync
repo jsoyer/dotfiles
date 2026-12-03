@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+#
+# livesync — instance-aware wrapper around the Self-hosted LiveSync CLI payload.
+# Agents call this, never `node .../index.cjs`: destructive commands are refused,
+# writes are confined to a path prefix list, and the LevelDB of an instance is
+# never opened by two Node processes at once (per-instance lock).
+# Runs on Linux and macOS (bash 3.2).
+#
+# Usage: livesync [--instance N] [--pause-daemon] <command> [args...]
+#   --instance N    vault instance (default: the only one present, else $LIVESYNC_INSTANCE)
+#   --pause-daemon  accepted, no effect until the daemon mode (Sprint 3)
+#
+# Runs:  <node-path> ~/.local/lib/livesync-cli/current/dist/index.cjs <db> --settings
+#        ~/.config/livesync-cli/<N>/settings.json <command> [args...]
+#        with the Node recorded by livesync-update in current/node-path (never `node`
+#        from PATH); instance.env is parsed, never sourced.
+#
+# Refused (exit 2): daemon, rebuild, fetch, init-settings, setup, remote-*, p2p-host;
+#   a path that starts with / or holds a .. component (cat cat-rev put rm resolve info
+#   pull pull-rev push); put/rm/resolve outside LIVESYNC_WRITE_PREFIXES (instance.env,
+#   ":"-separated, default "Robot Workspace/:21 - AI-Memory/").
+# Refused (exit 4): mirror in cli mode (no daemon on this host); --vault is never passed.
+#
+# Exit codes: the command's own code; 1 payload or settings missing (run livesync-setup);
+# 2 usage / forbidden / bad path; 3 instance lock busy beyond LIVESYNC_LOCK_WAIT (120 s);
+# 4 refusal.
+
+set -u
+umask 077
+
+SELF="livesync"
+LIB="$HOME/.local/lib/livesync-cli"
+STATE="$HOME/.local/state/livesync-cli"
+CONF="$HOME/.config/livesync-cli"
+DATA="$HOME/.local/share/livesync-cli"
+DEFAULT_PREFIXES="Robot Workspace/:21 - AI-Memory/"
+
+INSTANCE=""
+HELD=0
+LOCKDIR=""
+
+usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
+warn() { printf '%s\n' "$SELF: $*" >&2; }
+
+valid_instance() {
+  case "$1" in '' | -* | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;; esac
+  [ "${#1}" -le 32 ]
+}
+
+# ---------------------------------------------------------------- arguments
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --instance)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then warn "--instance needs a value"; exit 2; fi
+      INSTANCE="$2"; shift ;;
+    --pause-daemon) ;;
+    --daemon-exec) warn "mode daemon: sprint 3"; exit 2 ;;
+    --) shift; break ;;
+    -*) warn "unknown option"; usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+  shift
+done
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+CMD="$1"; shift
+
+# ---------------------------------------------------------------- instance
+if [ -z "$INSTANCE" ]; then
+  if [ -n "${LIVESYNC_INSTANCE:-}" ]; then
+    INSTANCE="$LIVESYNC_INSTANCE"
+  else
+    COUNT=0
+    for d in "$CONF"/*; do
+      [ -f "$d/instance.env" ] || continue
+      COUNT=$((COUNT + 1)); ONLY="${d##*/}"
+    done
+    [ "$COUNT" = 1 ] || { warn "choose the vault: --instance N or LIVESYNC_INSTANCE ($COUNT instances found)"; exit 2; }
+    INSTANCE="$ONLY"
+  fi
+fi
+valid_instance "$INSTANCE" || { warn "invalid instance name"; exit 2; }
+[ -f "$CONF/$INSTANCE/instance.env" ] || { warn "unknown instance: $INSTANCE (livesync-setup --instance $INSTANCE)"; exit 2; }
+
+# instance.env is parsed, never sourced; the environment never provides these values
+E_MODE="" E_DB="" E_PREFIXES=""
+while IFS= read -r line || [ -n "$line" ]; do
+  v="${line#*=}"; v="${v#\"}"; v="${v%\"}"
+  case "$line" in
+    LIVESYNC_MODE=*) E_MODE="$v" ;;
+    LIVESYNC_DB=*) E_DB="$v" ;;
+    LIVESYNC_WRITE_PREFIXES=*) E_PREFIXES="$v" ;;
+  esac
+done < "$CONF/$INSTANCE/instance.env"
+MODE="${E_MODE:-cli}"
+DB="${E_DB:-$DATA/$INSTANCE/db}"
+PREFIXES="${E_PREFIXES:-$DEFAULT_PREFIXES}"
+
+# ---------------------------------------------------------------- policy
+case "$CMD" in
+  daemon | rebuild | fetch | init-settings | setup | p2p-host | remote-*)
+    warn "command refused: $CMD"; exit 2 ;;
+  mirror)
+    warn "mirror refused: no daemon on this host (mode $MODE)"; exit 4 ;;
+esac
+
+case "$CMD" in
+  cat | cat-rev | put | rm | resolve | info | pull | pull-rev | push)
+    for a in "$@"; do
+      case "$a" in -*) continue ;; esac
+      case "$a" in /*) warn "absolute path refused"; exit 2 ;; esac
+      case "/$a/" in */../*) warn "path with .. refused"; exit 2 ;; esac
+    done ;;
+esac
+
+case "$CMD" in
+  put | rm | resolve)
+    TARGET=""
+    for a in "$@"; do
+      case "$a" in -*) continue ;; esac
+      TARGET="$a"; break
+    done
+    [ -n "$TARGET" ] || { warn "$CMD needs a path"; exit 2; }
+    OK=0
+    OLDIFS="$IFS"; IFS=':'
+    for p in $PREFIXES; do
+      [ -n "$p" ] || continue
+      case "$TARGET" in "$p"*) OK=1 ;; esac
+    done
+    IFS="$OLDIFS"
+    [ "$OK" = 1 ] || { warn "$CMD refused: path outside LIVESYNC_WRITE_PREFIXES"; exit 2; } ;;
+esac
+
+# ---------------------------------------------------------------- payload
+NODE="$(cat "$LIB/current/node-path" 2>/dev/null)"
+if [ ! -f "$LIB/current/dist/index.cjs" ] || [ -z "$NODE" ] || [ ! -x "$NODE" ]; then
+  warn "non installé : lancer livesync-setup"; exit 1
+fi
+[ -f "$CONF/$INSTANCE/settings.json" ] || { warn "no settings: livesync-settings render --instance $INSTANCE --from-op"; exit 1; }
+mkdir -p "$DB" || { warn "cannot create the database directory"; exit 1; }
+
+# ---------------------------------------------------------------- lock
+# shellcheck disable=SC2329  # invoked through trap
+release_lock() { [ "$HELD" = 1 ] && rm -rf "$LOCKDIR"; HELD=0; return 0; }
+
+lock_is_stale() { # lock_is_stale <pid|"">
+  case "$1" in
+    '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
+    *[!0-9]*) return 0 ;;
+    *) ! kill -0 "$1" 2>/dev/null ;;
+  esac
+}
+
+acquire_lock() {
+  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
+  case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
+  LOCKDIR="$STATE/$INSTANCE.lock"
+  mkdir -p "$STATE" || { warn "cannot create $STATE"; exit 1; }
+  chmod 700 "$STATE"
+  while :; do
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCKDIR/pid"
+      HELD=1
+      return 0
+    fi
+    pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+    if lock_is_stale "$pid"; then
+      # only the winner of the rename proceeds; the others loop and retry mkdir
+      mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+      continue
+    fi
+    if [ "$waited" -ge "$wait" ]; then
+      warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s"
+      exit 3
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
+acquire_lock
+trap release_lock EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT HUP
+
+# Node runs as a child (not exec) so that the lock is released on every path.
+"$NODE" "$LIB/current/dist/index.cjs" "$DB" --settings "$CONF/$INSTANCE/settings.json" "$CMD" "$@"
+rc=$?
+release_lock
+exit "$rc"

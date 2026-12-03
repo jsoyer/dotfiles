@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+#
+# livesync-setup — per-vault instance installer for the Self-hosted LiveSync CLI.
+# Never builds anything: the payload (~/.local/lib/livesync-cli/current) belongs to
+# `livesync-update`, which this script calls with --install before creating the
+# instance. Runs on Linux and macOS (bash 3.2).
+#
+# Usage: livesync-setup [--mode cli|daemon] [--instance N] [--vault P] [--interval S]
+#                       [--no-node-install] [--force] [--dry-run] [--clear-host-opt-out]
+#        livesync-setup --check [--instance N]   one key=value line per check, no secret
+#   --mode      cli (default, or the mode already in instance.env) or daemon (never on a
+#               workstation; the daemon mode arrives with Sprint 3: exit 2 elsewhere)
+#   --instance  vault name [a-z0-9][a-z0-9-]{0,31} (required to install)
+#   --vault     absolute vault folder (information only in cli mode)
+#   --interval  seconds, stored as LIVESYNC_INTERVAL
+#   --force     lift this vault's opt-out marker (never the host marker, never deny)
+#   --dry-run   print the actions, write nothing under HOME, livesync-update --dry-run
+#   --clear-host-opt-out  manual: remove the host-wide opt-out marker only
+#
+# Files:  ~/.config/livesync-cli/<N>/{settings.json,instance.env}   0700 / 0600
+#         ~/.local/share/livesync-cli/<N>/db/                       0700
+#         ~/.local/state/livesync-cli/{opt-out,opt-out.d/<N>}       markers
+#         ~/.config/livesync-cli/deny                               denied host
+# Settings are produced by `livesync-settings render`; instance.env is parsed, never sourced.
+#
+# Exit codes: 0 ok, 1 failure (livesync-update failed: its code is in the message),
+# 2 usage, 3 instance lock busy beyond 120 s (reserved: daemon bootstrap, Sprint 3),
+# 4 security refusal (deny, opt-out, excluded profile, workstation, workstation-only vault).
+#
+# Environment: LIVESYNC_SYSTEM_UPDATER (path of the system copy of livesync-update
+# compared by --check, default /usr/local/bin/livesync-update).
+
+set -u
+umask 077
+
+SELF="livesync-setup"
+SHARE="${LIVESYNC_SHARE:-$HOME/.local/share/livesync-cli}"
+LIB="$HOME/.local/lib/livesync-cli"
+STATE="$HOME/.local/state/livesync-cli"
+CONF="$HOME/.config/livesync-cli"
+DATA="$HOME/.local/share/livesync-cli"
+
+# Workstation profiles never run a daemon (the Obsidian plugin is the only syncer).
+POSTE_PROFILES="mac-personal mac-pro fedora-desktop fedora-atomic toolbox ubuntu-desktop arch-desktop omarchy"
+# Vaults reserved for workstations (U14).
+POSTE_ONLY_VAULTS="varonis"
+# Profiles on which this tool installs nothing at all.
+EXCLUDED_PROFILES="mac-pro"
+
+MODE_ARG="" INSTANCE="" VAULT_ARG="" INTERVAL_ARG=""
+NO_NODE_INSTALL=0 FORCE=0 DRY=0 CLEAR_HOST=0 CHECK=0
+PROFILE=""
+
+usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
+say() { printf '%s\n' "$*"; }
+warn() { printf '%s\n' "$SELF: $*" >&2; }
+die() { warn "$*"; exit 1; }
+
+need_val() { # need_val <option> [value]
+  if [ $# -lt 2 ] || [ -z "$2" ]; then warn "$1 needs a value"; exit 2; fi
+}
+
+# a value that can end up in instance.env: nothing a shell or EnvironmentFile would expand
+NL=$'\n'
+CR=$'\r'
+safe_value() {
+  case "$1" in
+    *\"* | *\$* | *\`* | *\\* | *"$NL"* | *"$CR"*) return 1 ;;
+  esac
+  return 0
+}
+
+valid_instance() {
+  case "$1" in '' | -* | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;; esac
+  [ "${#1}" -le 32 ]
+}
+
+# ---------------------------------------------------------------- arguments
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode) need_val "$@"; MODE_ARG="$2"; shift ;;
+    --instance) need_val "$@"; INSTANCE="$2"; shift ;;
+    --vault) need_val "$@"; VAULT_ARG="$2"; shift ;;
+    --interval) need_val "$@"; INTERVAL_ARG="$2"; shift ;;
+    --no-node-install) NO_NODE_INSTALL=1 ;;
+    --force) FORCE=1 ;;
+    --dry-run) DRY=1 ;;
+    --clear-host-opt-out) CLEAR_HOST=1 ;;
+    --check) CHECK=1 ;;
+    -h | --help) usage; exit 0 ;;
+    *) warn "unknown option"; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [ -n "$MODE_ARG" ]; then
+  case "$MODE_ARG" in cli | daemon) ;; *) warn "--mode must be cli or daemon"; exit 2 ;; esac
+fi
+if [ -n "$INSTANCE" ] && ! valid_instance "$INSTANCE"; then
+  warn "invalid instance name (expected [a-z0-9][a-z0-9-]{0,31})"; exit 2
+fi
+if [ -n "$VAULT_ARG" ]; then
+  case "$VAULT_ARG" in /*) ;; *) warn "--vault must be an absolute path"; exit 2 ;; esac
+  safe_value "$VAULT_ARG" || { warn "--vault contains a forbidden character (quote, \$, backtick, backslash, newline)"; exit 2; }
+fi
+if [ -n "$INTERVAL_ARG" ]; then
+  case "$INTERVAL_ARG" in *[!0-9]*) warn "--interval must be a number of seconds"; exit 2 ;; esac
+fi
+
+# ---------------------------------------------------------------- helpers
+find_tool() { # find_tool <name>: PATH first, then ~/.local/bin
+  command -v "$1" 2>/dev/null && return 0
+  [ -x "$HOME/.local/bin/$1" ] && { printf '%s\n' "$HOME/.local/bin/$1"; return 0; }
+  return 1
+}
+
+# instance.env is parsed line by line, never sourced
+E_MODE="" E_VAULT="" E_DB="" E_INTERVAL="" E_PREFIXES=""
+read_instance_env() { # read_instance_env <instance>
+  local f="$CONF/$1/instance.env" line v
+  E_MODE="" E_VAULT="" E_DB="" E_INTERVAL="" E_PREFIXES=""
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    v="${line#*=}"; v="${v#\"}"; v="${v%\"}"
+    case "$line" in
+      LIVESYNC_MODE=*) E_MODE="$v" ;;
+      LIVESYNC_VAULT=*) E_VAULT="$v" ;;
+      LIVESYNC_DB=*) E_DB="$v" ;;
+      LIVESYNC_INTERVAL=*) E_INTERVAL="$v" ;;
+      LIVESYNC_WRITE_PREFIXES=*) E_PREFIXES="$v" ;;
+    esac
+  done < "$f"
+  return 0
+}
+
+machine_profile() {
+  command -v chezmoi >/dev/null 2>&1 || return 0
+  chezmoi data --format json 2>/dev/null |
+    sed -n 's/.*"machine_profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# prints why this host is a workstation, nothing otherwise
+poste_reason() {
+  local d
+  [ "$(uname -s 2>/dev/null)" = Darwin ] && { echo "macOS"; return 0; }
+  if [ -n "$PROFILE" ] && in_list "$PROFILE" "$POSTE_PROFILES"; then echo "workstation profile $PROFILE"; return 0; fi
+  if [ -n "${XDG_CURRENT_DESKTOP:-}${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then echo "graphical session"; return 0; fi
+  for d in "$HOME/.config/obsidian" "$HOME/Library/Application Support/obsidian" "$HOME/.var/app/md.obsidian.Obsidian"; do
+    [ -d "$d" ] && { echo "Obsidian configuration"; return 0; }
+  done
+  return 0
+}
+
+opt_out_state() { # yes when the host or the given vault is opted out
+  if [ -e "$STATE/opt-out" ] || { [ -n "$1" ] && [ -e "$STATE/opt-out.d/$1" ]; }; then echo yes; else echo no; fi
+}
+
+# ------------------------------------------------------------------- check
+release_of_pin() {
+  local tag="" commit="" line
+  [ -f "$SHARE/pin.env" ] || { echo unknown; return 0; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in LIVESYNC_TAG=*) tag="${line#*=}" ;; LIVESYNC_COMMIT=*) commit="${line#*=}" ;; esac
+  done < "$SHARE/pin.env"
+  [ -n "$tag" ] && [ -n "$commit" ] && echo "$tag-${commit:0:12}" || echo unknown
+}
+
+check_global() {
+  local link version nodep nodev up_local up_sys updater
+  version=missing
+  if [ -f "$LIB/current/COMMIT" ]; then
+    link="$(readlink "$LIB/current" 2>/dev/null)"
+    version="${link##*/}"
+    [ -n "$version" ] || version=unknown
+  fi
+  say "version=$version"
+  say "pinned=$(release_of_pin)"
+  nodep="$(cat "$LIB/current/node-path" 2>/dev/null)"
+  if [ -n "$nodep" ] && [ -x "$nodep" ]; then
+    nodev="$("$nodep" --version 2>/dev/null | sed 's/^v//')"
+    say "node=$nodep $nodev"
+  else
+    say "node=none"
+  fi
+  up_local="$HOME/.local/bin/livesync-update"
+  up_sys="${LIVESYNC_SYSTEM_UPDATER:-/usr/local/bin/livesync-update}"
+  if [ ! -f "$up_local" ]; then updater=absent
+  elif [ -f "$up_sys" ] && ! cmp -s "$up_local" "$up_sys"; then updater=stale
+  else updater=current; fi
+  say "updater=$updater"
+}
+
+check_instance() { # check_instance <name>
+  local n="$1" st
+  read_instance_env "$n"
+  say "instance=$n"
+  say "mode=${E_MODE:-cli}"
+  say "unit=absent"
+  if st="$(find_tool livesync-settings)"; then
+    "$st" check --instance "$n" 2>/dev/null || say "settings=missing"
+  else
+    say "settings=unknown"
+  fi
+  say "vault=$E_VAULT"
+  say "opt_out=$(opt_out_state "$n")"
+}
+
+do_check() {
+  local d n found=0
+  check_global
+  if [ -n "$INSTANCE" ]; then check_instance "$INSTANCE"; return 0; fi
+  for d in "$CONF"/*; do
+    [ -f "$d/instance.env" ] || continue
+    n="${d##*/}"
+    valid_instance "$n" || continue
+    found=1
+    check_instance "$n"
+  done
+  [ "$found" = 1 ] || say "instances=none"
+  say "host_opt_out=$(opt_out_state "")"
+}
+
+# -------------------------------------------------------------------- main
+if [ "$CHECK" = 1 ]; then do_check; exit 0; fi
+
+if [ "$CLEAR_HOST" = 1 ]; then
+  if [ "$DRY" = 1 ]; then say "dry-run: would remove $STATE/opt-out"; exit 0; fi
+  rm -f "$STATE/opt-out"
+  say "host opt-out marker removed (opt-out.d/* untouched)"
+  exit 0
+fi
+
+[ -n "$INSTANCE" ] || { warn "--instance is required"; usage >&2; exit 2; }
+
+# security refusals, in this order; none of them can be lifted by --force except the vault marker
+if [ -e "$CONF/deny" ]; then warn "this host is denied (livesync-cli/deny): nothing installed"; exit 4; fi
+PROFILE="$(machine_profile)"
+if [ -n "$PROFILE" ] && in_list "$PROFILE" "$EXCLUDED_PROFILES"; then
+  warn "profile $PROFILE is excluded from LiveSync: nothing installed"; exit 4
+fi
+if [ -e "$STATE/opt-out" ]; then
+  warn "this host is opted out of LiveSync (uninstall --all): run first livesync-setup --clear-host-opt-out"; exit 4
+fi
+VAULT_OPT_OUT=0
+if [ -e "$STATE/opt-out.d/$INSTANCE" ]; then
+  [ "$FORCE" = 1 ] || { warn "vault $INSTANCE is opted out (livesync-uninstall): rerun with --force --instance $INSTANCE to reinstall"; exit 4; }
+  VAULT_OPT_OUT=1
+fi
+
+read_instance_env "$INSTANCE"
+MODE="${MODE_ARG:-${E_MODE:-cli}}"
+case "$MODE" in cli | daemon) ;; *) warn "instance.env holds an invalid mode"; exit 2 ;; esac
+REASON="$(poste_reason)"
+
+if [ "$MODE" = daemon ]; then
+  [ -z "$REASON" ] || { warn "daemon refused: this host is a workstation ($REASON)"; exit 4; }
+  in_list "$INSTANCE" "$POSTE_ONLY_VAULTS" && { warn "vault $INSTANCE is reserved to workstations: no daemon"; exit 4; }
+  warn "mode daemon: sprint 3"
+  exit 2
+fi
+if in_list "$INSTANCE" "$POSTE_ONLY_VAULTS" && [ -z "$REASON" ]; then
+  warn "vault $INSTANCE is reserved to workstations and this host is not one"; exit 4
+fi
+
+VAULT="${VAULT_ARG:-$E_VAULT}"
+INTERVAL="${INTERVAL_ARG:-$E_INTERVAL}"
+DB="${E_DB:-$DATA/$INSTANCE/db}"
+PREFIXES="$E_PREFIXES"
+for v in "$VAULT" "$INTERVAL" "$DB" "$PREFIXES"; do
+  safe_value "$v" || { warn "a value for instance.env contains a forbidden character (quote, \$, backtick, backslash, newline)"; exit 2; }
+done
+
+UPDATER="$(find_tool livesync-update)" || die "livesync-update not found (PATH or ~/.local/bin)"
+UARGS="--install"
+[ "$DRY" = 1 ] && UARGS="$UARGS --dry-run"
+[ "$NO_NODE_INSTALL" = 1 ] && UARGS="$UARGS --no-node-install"
+
+if [ "$DRY" = 1 ]; then
+  say "dry-run: livesync-update $UARGS"
+  # shellcheck disable=SC2086  # UARGS is a fixed list of options
+  "$UPDATER" $UARGS || die "livesync-update failed (exit $?)"
+  [ "$VAULT_OPT_OUT" = 1 ] && say "dry-run: would remove $STATE/opt-out.d/$INSTANCE"
+  say "dry-run: would create $CONF/$INSTANCE/instance.env (mode $MODE) and $DB"
+  exit 0
+fi
+
+# the payload belongs to livesync-update; nothing is written for the instance before it succeeds
+# shellcheck disable=SC2086
+"$UPDATER" $UARGS
+urc=$?
+[ "$urc" = 0 ] || die "livesync-update failed (exit $urc): no instance written"
+
+[ "$VAULT_OPT_OUT" = 1 ] && rm -f "$STATE/opt-out.d/$INSTANCE"
+
+mkdir -p "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db" || die "cannot create the instance directories"
+chmod 700 "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db"
+
+TMP="$(mktemp "$CONF/$INSTANCE/.instance.env.XXXXXX")" || die "cannot create a temporary file"
+{
+  printf 'LIVESYNC_MODE="%s"\n' "$MODE"
+  printf 'LIVESYNC_VAULT="%s"\n' "$VAULT"
+  printf 'LIVESYNC_DB="%s"\n' "$DB"
+  printf 'LIVESYNC_INTERVAL="%s"\n' "$INTERVAL"
+  printf 'LIVESYNC_WRITE_PREFIXES="%s"\n' "$PREFIXES"
+} > "$TMP" || { rm -f "$TMP"; die "cannot write instance.env"; }
+chmod 600 "$TMP"
+mv -f "$TMP" "$CONF/$INSTANCE/instance.env" || { rm -f "$TMP"; die "cannot place instance.env"; }
+
+say "instance $INSTANCE ready (mode $MODE)"
+if [ ! -f "$CONF/$INSTANCE/settings.json" ]; then
+  say "no settings yet: run livesync-settings render --instance $INSTANCE --from-op (or --from-stdin)"
+fi
+exit 0

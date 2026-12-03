@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+#
+# livesync-uninstall — definitive removal of a LiveSync CLI vault instance (or of the
+# whole host) with an opt-out marker, so that no automatic path reinstalls it.
+# Never touches the vault folder, nor the ~/.local/bin/livesync wrapper.
+# Runs on Linux and macOS (bash 3.2).
+#
+# Usage: livesync-uninstall [--instance N | --all] [--purge] [--yes]
+#   --instance N  opt vault N out: writes ~/.local/state/livesync-cli/opt-out.d/N
+#                 (only livesync-setup --force --instance N reinstalls it)
+#   --all         every vault: writes ~/.local/state/livesync-cli/opt-out (only
+#                 livesync-setup --clear-host-opt-out lifts it; opt-out.d/* stay)
+#   --purge       also remove ~/.config/livesync-cli/<N> and ~/.local/share/livesync-cli/<N>
+#                 (settings, instance.env, local database); asks first unless --yes
+#   --yes         no confirmation prompt
+# One of --instance / --all is required (exit 2). The shared payload
+# (~/.local/lib/livesync-cli) is removed with --all, or when no other vault keeps an
+# instance.env (the instance being removed does not count). livesync-mirror@*.service
+# user units are stopped when systemctl exists (absent units are not an error).
+#
+# Exit codes: 0 ok, 1 aborted or failed, 2 usage.
+
+set -u
+umask 077
+
+SELF="livesync-uninstall"
+LIB="$HOME/.local/lib/livesync-cli"
+STATE="$HOME/.local/state/livesync-cli"
+CONF="$HOME/.config/livesync-cli"
+DATA="$HOME/.local/share/livesync-cli"
+
+INSTANCE="" ALL=0 PURGE=0 YES=0
+
+usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
+say() { printf '%s\n' "$*"; }
+warn() { printf '%s\n' "$SELF: $*" >&2; }
+
+valid_instance() {
+  case "$1" in '' | -* | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;; esac
+  [ "${#1}" -le 32 ]
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --instance)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then warn "--instance needs a value"; exit 2; fi
+      INSTANCE="$2"; shift ;;
+    --all) ALL=1 ;;
+    --purge) PURGE=1 ;;
+    --yes) YES=1 ;;
+    -h | --help) usage; exit 0 ;;
+    *) warn "unknown option"; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [ -z "$INSTANCE" ] && [ "$ALL" = 0 ]; then warn "choose --instance N or --all"; usage >&2; exit 2; fi
+if [ -n "$INSTANCE" ] && [ "$ALL" = 1 ]; then warn "--instance and --all are exclusive"; exit 2; fi
+if [ -n "$INSTANCE" ] && ! valid_instance "$INSTANCE"; then warn "invalid instance name"; exit 2; fi
+
+# instances currently installed (an instance.env under ~/.config/livesync-cli/<name>/)
+list_instances() {
+  local d n
+  for d in "$CONF"/*; do
+    [ -f "$d/instance.env" ] || continue
+    n="${d##*/}"
+    valid_instance "$n" && printf '%s\n' "$n"
+  done
+  return 0
+}
+
+stop_units() { # stop_units <name...>; names may be globs, absent units are fine
+  local n uid
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then uid="$(id -u 2>/dev/null)"; XDG_RUNTIME_DIR="/run/user/$uid"; export XDG_RUNTIME_DIR; fi
+  for n in "$@"; do
+    systemctl --user stop "livesync-mirror@$n.service" >/dev/null 2>&1 || true
+  done
+  return 0
+}
+
+write_marker() { # write_marker <file>
+  mkdir -p "$STATE" || { warn "cannot create $STATE"; exit 1; }
+  chmod 700 "$STATE"
+  printf '%s\nreason=uninstall\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$1" || { warn "cannot write the opt-out marker"; exit 1; }
+  chmod 600 "$1"
+}
+
+purge_instance() { # purge_instance <name>
+  valid_instance "$1" || return 0
+  rm -rf "${CONF:?}/$1" "${DATA:?}/$1" "$STATE/$1.alerted"
+}
+
+if [ "$ALL" = 1 ]; then TARGETS="$(list_instances)"; else TARGETS="$INSTANCE"; fi
+
+if [ "$PURGE" = 1 ] && [ "$YES" = 0 ]; then
+  printf '%s' "Remove settings, instance.env and local database of: ${TARGETS:-nothing} ? [y/N] " >&2
+  ANS=""
+  read -r ANS || ANS=""
+  case "$ANS" in y | Y | yes | YES) ;; *) warn "aborted"; exit 1 ;; esac
+fi
+
+# stop first, then mark, then remove: a crash in between never leaves a restartable vault
+if [ "$ALL" = 1 ]; then
+  # shellcheck disable=SC2086  # instance names hold no blanks or globs
+  stop_units $TARGETS '*'
+else
+  stop_units "$INSTANCE"
+fi
+
+if [ "$ALL" = 1 ]; then
+  write_marker "$STATE/opt-out"
+else
+  mkdir -p "$STATE/opt-out.d" || { warn "cannot create $STATE/opt-out.d"; exit 1; }
+  chmod 700 "$STATE/opt-out.d"
+  write_marker "$STATE/opt-out.d/$INSTANCE"
+fi
+
+if [ "$PURGE" = 1 ]; then
+  for n in $TARGETS; do purge_instance "$n"; done
+  if [ "$ALL" = 1 ]; then
+    for d in "$DATA"/*; do
+      [ -d "$d/db" ] && purge_instance "${d##*/}"
+    done
+  fi
+fi
+
+REMOVE_LIB=0
+if [ "$ALL" = 1 ]; then
+  REMOVE_LIB=1
+else
+  OTHERS=0
+  for n in $(list_instances); do
+    [ "$n" = "$INSTANCE" ] || OTHERS=$((OTHERS + 1))
+  done
+  [ "$OTHERS" = 0 ] && REMOVE_LIB=1
+fi
+if [ "$REMOVE_LIB" = 1 ]; then
+  rm -rf "$LIB"
+  say "payload removed ($LIB)"
+else
+  say "payload kept: another vault still uses it"
+fi
+
+if [ "$ALL" = 1 ]; then say "all vaults opted out (livesync-setup --clear-host-opt-out to lift)"
+else say "vault $INSTANCE opted out (livesync-setup --force --instance $INSTANCE to reinstall)"; fi
+exit 0
