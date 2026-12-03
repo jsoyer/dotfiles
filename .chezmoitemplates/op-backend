@@ -1,0 +1,9 @@
+{{- /* Effective 1Password backend: host data op_backend if present, else the profile
+       default. Existing hosts never re-run init, so always call this
+       (includeTemplate "op-backend" .) instead of reading .op_backend directly. */ -}}
+{{- $v := index . "op_backend" | default "" -}}
+{{- if not $v -}}{{- $v = includeTemplate "op-backend-default" . -}}{{- end -}}
+{{- if not (has $v (list "auto" "connect" "cloud")) -}}
+{{- fail (printf "Invalid op_backend %q: choose auto, connect or cloud (edit [data] in chezmoi.toml)" $v) -}}
+{{- end -}}
+{{- $v -}}
