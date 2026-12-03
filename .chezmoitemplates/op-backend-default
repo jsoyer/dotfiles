@@ -1,0 +1,8 @@
+{{- /* Pure function: machine profile -> default 1Password backend (auto | connect | cloud).
+       Call: includeTemplate "op-backend-default" (dict "machine_profile" $mp)
+       Unknown profiles get the strictest value (connect). */ -}}
+{{- $mp := includeTemplate "machine-profile" . -}}
+{{- if has $mp (list "mac-personal" "fedora-desktop" "ubuntu-desktop" "arch-desktop" "omarchy" "windows") -}}auto
+{{- else if eq $mp "mac-pro" -}}cloud
+{{- else -}}connect
+{{- end -}}
