@@ -15,11 +15,23 @@
 #        with the Node recorded by livesync-update in current/node-path (never `node`
 #        from PATH); instance.env is parsed, never sourced.
 #
-# Refused (exit 2): daemon, rebuild, fetch, init-settings, setup, remote-*, p2p-host;
-#   a path that starts with / or holds a .. component (cat cat-rev put rm resolve info
-#   pull pull-rev push); put/rm/resolve outside LIVESYNC_WRITE_PREFIXES (instance.env,
-#   ":"-separated, default "Robot Workspace/:21 - AI-Memory/").
-# Refused (exit 4): mirror in cli mode (no daemon on this host); --vault is never passed.
+# Allowlist (anything else: exit 2; mirror: exit 4 in cli mode, no daemon on this host),
+#   with exact arguments:  sync | ls [vault-prefix] | cat <vault> | info <vault> |
+#   put <vault> | rm <vault> | cat-rev <vault> <rev> | resolve <vault> <rev> |
+#   pull <vault> <name> | pull-rev <vault> <name> <rev> | push <name> <vault-dest>.
+#   A wrong argument count is exit 2. No argument after the command may start with "-"
+#   (the CLI reads --settings, --vault, --force, --write-settings... anywhere): exit 2,
+#   and "--" is only accepted before the command.
+# Vault paths: non-empty, relative, no . or .. component, no control character.
+#   put, rm, resolve and the push destination (all writes into the vault) must also start
+#   with a LIVESYNC_WRITE_PREFIXES prefix (instance.env, ":"-separated, default
+#   "Robot Workspace/:21 - AI-Memory/"). <rev> must match ^[0-9]+-[0-9a-f]+$.
+# Local files (pull, pull-rev, push): <name> is a relative name inside the per-instance
+#   exchange directory ~/.local/share/livesync-cli/<instance>/exchange/ (created 0700);
+#   no leading /, no . or .. component, no component starting with ".", parent directory
+#   must exist and resolve inside the exchange dir, symlink targets refused, push needs a
+#   regular file. node receives the absolute path. Residual risk: same-user race only.
+# Refused (exit 4): mirror in cli mode; --vault is never passed.
 #
 # Exit codes: the command's own code; 1 payload or settings missing (run livesync-setup);
 # 2 usage / forbidden / bad path; 3 instance lock busy beyond LIVESYNC_LOCK_WAIT (120 s);
@@ -97,38 +109,86 @@ DB="${E_DB:-$DATA/$INSTANCE/db}"
 PREFIXES="${E_PREFIXES:-$DEFAULT_PREFIXES}"
 
 # ---------------------------------------------------------------- policy
+# Allowlist: anything not listed is refused. The CLI parses its global options
+# anywhere in argv, so every argument after the command that starts with "-"
+# (--settings, --vault, --force, --write-settings, ...) is refused too.
 case "$CMD" in
-  daemon | rebuild | fetch | init-settings | setup | p2p-host | remote-*)
-    warn "command refused: $CMD"; exit 2 ;;
-  mirror)
-    warn "mirror refused: no daemon on this host (mode $MODE)"; exit 4 ;;
+  mirror) warn "mirror refused: no daemon on this host (mode $MODE)"; exit 4 ;;
+  sync | ls | cat | cat-rev | info | put | rm | resolve | pull | pull-rev | push) ;;
+  *) warn "command refused: $CMD"; exit 2 ;;
 esac
 
-case "$CMD" in
-  cat | cat-rev | put | rm | resolve | info | pull | pull-rev | push)
-    for a in "$@"; do
-      case "$a" in -*) continue ;; esac
-      case "$a" in /*) warn "absolute path refused"; exit 2 ;; esac
-      case "/$a/" in */../*) warn "path with .. refused"; exit 2 ;; esac
-    done ;;
-esac
+for a in "$@"; do
+  case "$a" in -*) warn "option refused after the command: $a"; exit 2 ;; esac
+done
 
+refuse() { warn "$CMD refused: $*"; exit 2; }
+
+# vault_path <path>: relative, no . or .. component, no control character
+vault_path() {
+  [ -n "$1" ] || refuse "empty path"
+  case "$1" in /*) refuse "absolute path" ;; esac
+  case "$1" in *[[:cntrl:]]*) refuse "control character in path" ;; esac
+  case "/$1/" in */../* | */./*) refuse "path with . or .. component" ;; esac
+}
+
+# write_path <path>: vault path under one of LIVESYNC_WRITE_PREFIXES
+write_path() {
+  local ok=0 p oldifs="$IFS"
+  vault_path "$1"
+  IFS=':'
+  for p in $PREFIXES; do
+    [ -n "$p" ] || continue
+    case "$1" in "$p"*) ok=1 ;; esac
+  done
+  IFS="$oldifs"
+  [ "$ok" = 1 ] || refuse "path outside LIVESYNC_WRITE_PREFIXES"
+}
+
+rev_id() {
+  [[ "$1" =~ ^[0-9]+-[0-9a-f]+$ ]] || refuse "bad revision"
+}
+
+# local_path <name> <pull|push>: sets LOCAL_ABS inside the instance exchange dir
+LOCAL_ABS=""
+local_path() {
+  local ex="$DATA/$INSTANCE/exchange" realex realpar target parent
+  [ -n "$1" ] || refuse "empty local name"
+  case "$1" in /*) refuse "absolute local path" ;; esac
+  case "$1" in *[[:cntrl:]]*) refuse "control character in local path" ;; esac
+  case "/$1/" in */.* | *//*) refuse "local path with a dot component or empty component" ;; esac
+  case "$1" in */) refuse "local path ends with /" ;; esac
+  mkdir -p "$ex" || { warn "cannot create the exchange directory"; exit 1; }
+  chmod 700 "$ex"
+  realex="$(cd -P -- "$ex" && pwd -P)" || refuse "exchange directory unusable"
+  target="$ex/$1"
+  parent="${target%/*}"
+  realpar="$(cd -P -- "$parent" 2>/dev/null && pwd -P)" || refuse "local parent directory missing"
+  case "$realpar/" in "$realex"/*) ;; *) refuse "local path escapes the exchange directory" ;; esac
+  [ ! -L "$target" ] || refuse "local target is a symlink"
+  if [ "$2" = push ]; then
+    [ -f "$target" ] || refuse "push source is not a regular file"
+  elif [ -e "$target" ] && [ ! -f "$target" ]; then
+    refuse "pull target exists and is not a regular file"
+  fi
+  LOCAL_ABS="$target"
+}
+
+arity() { # arity <min> <max>
+  [ "$NARGS" -ge "$1" ] && [ "$NARGS" -le "$2" ] || refuse "wrong number of arguments"
+}
+
+NARGS=$#
 case "$CMD" in
-  put | rm | resolve)
-    TARGET=""
-    for a in "$@"; do
-      case "$a" in -*) continue ;; esac
-      TARGET="$a"; break
-    done
-    [ -n "$TARGET" ] || { warn "$CMD needs a path"; exit 2; }
-    OK=0
-    OLDIFS="$IFS"; IFS=':'
-    for p in $PREFIXES; do
-      [ -n "$p" ] || continue
-      case "$TARGET" in "$p"*) OK=1 ;; esac
-    done
-    IFS="$OLDIFS"
-    [ "$OK" = 1 ] || { warn "$CMD refused: path outside LIVESYNC_WRITE_PREFIXES"; exit 2; } ;;
+  sync) arity 0 0 ;;
+  ls) arity 0 1; [ "$NARGS" = 0 ] || vault_path "$1" ;;
+  cat | info) arity 1 1; vault_path "$1" ;;
+  put | rm) arity 1 1; write_path "$1" ;;
+  cat-rev) arity 2 2; vault_path "$1"; rev_id "$2" ;;
+  resolve) arity 2 2; write_path "$1"; rev_id "$2" ;;
+  pull) arity 2 2; vault_path "$1"; local_path "$2" pull; set -- "$1" "$LOCAL_ABS" ;;
+  pull-rev) arity 3 3; vault_path "$1"; rev_id "$3"; local_path "$2" pull; set -- "$1" "$LOCAL_ABS" "$3" ;;
+  push) arity 2 2; write_path "$2"; local_path "$1" push; set -- "$LOCAL_ABS" "$2" ;;
 esac
 
 # ---------------------------------------------------------------- payload

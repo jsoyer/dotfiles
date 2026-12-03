@@ -640,6 +640,205 @@ class WrapperTest(Base):
         self.assertEqual(self.box.node_calls(), [])
         self.assertEqual(self.box.wrap("cat", "Robot Workspace/ok..md")[0], 0)
 
+    # ------------------------------------------- security fix round (wrapper)
+    def exchange(self, name="noxys"):
+        d = self.box.share / name / "exchange"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def test_arity_is_exact_per_command(self):
+        self.box.ready("noxys")
+        P = "Robot Workspace/a.md"
+        bad = [
+            ("sync", "x"),
+            ("ls", "a", "b"),
+            ("cat",),
+            ("cat", P, P),
+            ("info",),
+            ("info", P, P),
+            ("put", P, P),
+            ("rm", P, P),
+            ("rm",),
+            ("cat-rev", P),
+            ("cat-rev", P, "1-abc", "x"),
+            ("resolve", P),
+            ("resolve", P, "1-abc", "x"),
+            ("pull", P),
+            ("pull", P, "a", "b"),
+            ("pull-rev", P, "a"),
+            ("pull-rev", P, "a", "1-ab", "z"),
+            ("push", "a"),
+            ("push", "a", P, "z"),
+        ]
+        for argv in bad:
+            self.assertEqual(self.box.wrap(*argv)[0], 2, argv)
+        self.assertEqual(self.box.node_calls(), [])
+        self.assertEqual(self.box.wrap("sync")[0], 0)
+        self.assertEqual(self.box.wrap("ls")[0], 0)
+        self.assertEqual(self.box.wrap("ls", "Robot Workspace/")[0], 0)
+        self.assertEqual(self.box.wrap("cat-rev", P, "1-abc")[0], 0)
+        self.assertEqual(self.box.wrap("resolve", P, "2-0f9")[0], 0)
+
+    def test_put_rm_resolve_validate_every_positional(self):
+        self.box.ready("noxys")
+        # a second, out-of-prefix or non-rev positional must not slip through
+        for argv in (
+            ("put", "Robot Workspace/a.md", "../../x"),
+            ("rm", "Robot Workspace/a.md", "/etc/passwd"),
+            ("resolve", "Robot Workspace/a.md", "../x"),
+            ("resolve", "Robot Workspace/a.md", "latest"),
+            ("cat-rev", "Robot Workspace/a.md", "1-XYZ"),
+            ("cat-rev", "Robot Workspace/a.md", "x"),
+        ):
+            self.assertEqual(self.box.wrap(*argv)[0], 2, argv)
+        self.assertEqual(self.box.node_calls(), [])
+
+    def test_only_allowlisted_commands_reach_node(self):
+        self.box.ready("noxys")
+        for cmd in (
+            "p2p-sync",
+            "p2p-peers",
+            "journal-skip",
+            "mark-resolved",
+            "unlock-remote",
+            "lock-remote",
+            "frobnicate",
+            "LS",
+            "",
+        ):
+            self.assertEqual(self.box.wrap(cmd)[0], 2, cmd)
+            self.assertEqual(self.box.wrap(cmd, "x")[0], 2, cmd)
+        self.assertEqual(self.box.node_calls(), [])
+
+    def test_option_after_the_command_is_refused_and_node_never_called(self):
+        self.box.ready("noxys")
+        opts = (
+            ["--settings", "/tmp/evil.json"],
+            ["-s", "/tmp/evil.json"],
+            ["--settings=/tmp/evil.json"],
+            ["--vault", "/x"],
+            ["-V", "/x"],
+            ["--force"],
+            ["-f"],
+            ["--write-settings"],
+            ["--interval", "1"],
+            ["-i", "1"],
+            ["--debug"],
+            ["-d"],
+            ["--verbose"],
+            ["-v"],
+            ["--include-db-like-dirs"],
+            ["--compat-remote-admin-exit-zero"],
+            ["-h"],
+            ["--help"],
+            ["--zzz"],
+            ["--"],
+        )
+        for o in opts:
+            self.assertEqual(self.box.wrap("ls", *o)[0], 2, o)
+            self.assertEqual(self.box.wrap("sync", *o)[0], 2, o)
+            self.assertEqual(self.box.wrap("cat", "Robot Workspace/a.md", *o)[0], 2, o)
+            self.assertEqual(self.box.wrap("put", "Robot Workspace/a.md", *o)[0], 2, o)
+        self.assertEqual(self.box.wrap("ls", "--", "x")[0], 2)
+        self.assertEqual(self.box.node_calls(), [])
+        # `--` before the command stays allowed
+        self.assertEqual(self.box.wrap("--", "ls")[0], 0)
+
+    def test_vault_paths_reject_dot_control_and_empty(self):
+        self.box.ready("noxys")
+        for cmd in ("ls", "cat", "info"):
+            for bad in ("", "a/./b", "./a", "a/.", "a\nb", "a\tb", "/abs"):
+                self.assertEqual(self.box.wrap(cmd, bad)[0], 2, (cmd, repr(bad)))
+        for bad in ("Robot Workspace/./a.md", "Robot Workspace/a\nb.md"):
+            self.assertEqual(self.box.wrap("put", bad)[0], 2, repr(bad))
+        self.assertEqual(self.box.node_calls(), [])
+
+    def test_pull_and_push_local_paths_are_confined_to_the_exchange_dir(self):
+        self.box.ready("noxys")
+        ex = self.exchange()
+        outside = self.box.root / "outside"
+        outside.mkdir()
+        (outside / "secret").write_text("S")
+        (ex / "lnk-file").symlink_to(outside / "secret")
+        (ex / "lnk-dir").symlink_to(outside)
+        P = "Robot Workspace/a.md"
+        for bad in (
+            "/etc/passwd",
+            str(ex / "out.md"),
+            "../x",
+            "a/../x",
+            ".hidden",
+            "sub/.git/config",
+            "./x",
+            "a\nb",
+            "",
+            "lnk-file",
+            "lnk-dir/out.md",
+        ):
+            self.assertEqual(self.box.wrap("pull", P, bad)[0], 2, ("pull", repr(bad)))
+            self.assertEqual(
+                self.box.wrap("pull-rev", P, bad, "1-ab")[0], 2, ("pull-rev", repr(bad))
+            )
+            self.assertEqual(
+                self.box.wrap("push", bad, "Robot Workspace/x.md")[0],
+                2,
+                ("push", repr(bad)),
+            )
+        self.assertEqual(self.box.node_calls(), [])
+        self.assertEqual((outside / "secret").read_text(), "S")
+
+    def test_pull_gets_the_absolute_exchange_path(self):
+        self.box.ready("noxys")
+        rc, _, err = self.box.wrap("pull", "Robot Workspace/a.md", "out.md")
+        self.assertEqual(rc, 0, err)
+        exd = self.box.share / "noxys/exchange"
+        self.assertEqual(
+            self.box.node_calls()[-1][-3:],
+            ["pull", "Robot Workspace/a.md", str(exd / "out.md")],
+        )
+        self.assertEqual(stat.S_IMODE(exd.stat().st_mode), 0o700)
+        rc, _, err = self.box.wrap(
+            "pull-rev", "Robot Workspace/a.md", "out.md", "3-ab12"
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(
+            self.box.node_calls()[-1][-4:],
+            ["pull-rev", "Robot Workspace/a.md", str(exd / "out.md"), "3-ab12"],
+        )
+        # the parent must already exist: no implicit mkdir of sub-directories
+        self.assertEqual(
+            self.box.wrap("pull", "Robot Workspace/a.md", "nodir/o.md")[0], 2
+        )
+        (exd / "sub").mkdir()
+        self.assertEqual(
+            self.box.wrap("pull", "Robot Workspace/a.md", "sub/o.md")[0], 0
+        )
+
+    def test_push_requires_a_regular_file_inside_exchange_and_a_write_prefix(self):
+        self.box.ready("noxys")
+        ex = self.exchange()
+        (ex / "src.md").write_text("x")
+        (ex / "dir").mkdir()
+        outside = self.box.root / "o.md"
+        outside.write_text("x")
+        (ex / "lnk.md").symlink_to(outside)
+        self.assertEqual(self.box.wrap("push", "lnk.md", "Robot Workspace/x.md")[0], 2)
+        self.assertEqual(self.box.wrap("push", "dir", "Robot Workspace/x.md")[0], 2)
+        self.assertEqual(
+            self.box.wrap("push", "missing.md", "Robot Workspace/x.md")[0], 2
+        )
+        self.assertEqual(self.box.wrap("push", "src.md", "Other/x.md")[0], 2)
+        self.assertEqual(
+            self.box.wrap("push", "src.md", "Robot Workspace/../x.md")[0], 2
+        )
+        self.assertEqual(self.box.node_calls(), [])
+        rc, _, err = self.box.wrap("push", "src.md", "Robot Workspace/x.md")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(
+            self.box.node_calls()[-1][-3:],
+            ["push", str(ex / "src.md"), "Robot Workspace/x.md"],
+        )
+
     def test_instance_resolution(self):
         self.box.ready("noxys")
         self.assertEqual(self.box.wrap("ls")[0], 0)
@@ -873,7 +1072,7 @@ class SourceTest(unittest.TestCase):
 
     def test_wrapper_contract_tokens(self):
         text = WRAP.read_text()
-        for token in ("rebuild", "LIVESYNC_WRITE_PREFIXES", ".lock", "node-path"):
+        for token in ("pull-rev", "LIVESYNC_WRITE_PREFIXES", ".lock", "node-path"):
             self.assertIn(token, text)
 
     def test_help_is_in_the_header_of_every_script(self):
