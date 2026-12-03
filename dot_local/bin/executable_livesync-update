@@ -83,6 +83,19 @@ alert() {
   agent-alert --title "livesync-update $(hostname -s 2>/dev/null)" --priority high "$*" >/dev/null 2>&1 || true
 }
 
+# run a command quietly; on failure append the last 3 output lines (credentials masked) to update.log
+run_logged() {
+  local out rc=0
+  out="$(mktemp)" || return 1
+  "$@" >"$out" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    log "failed ($rc): ${1##*/} ${2:-}: $(tail -n 3 "$out" | tr '\n' ' ' |
+      sed -e 's|://[^/@ ]*@|://***@|g' -e 's|\(_authToken=\)[^ ]*|\1***|g' -e 's|\([Bb]earer \)[^ ]*|\1***|g')"
+  fi
+  rm -f "$out"
+  return "$rc"
+}
+
 die() { alert "$*"; exit 1; }
 refuse() { alert "refused: $*"; exit 4; }
 
@@ -167,7 +180,7 @@ link_target() { local t; t="$(readlink "$LIB/$1" 2>/dev/null)" || return 0; prin
 
 set_link() { # set_link <name> <release|"">
   if [ -z "$2" ]; then rm -f "$LIB/$1"; return 0; fi
-  ln -s "releases/$2" "$LIB/.$1.$$" && replace "$LIB/.$1.$$" "$LIB/$1"
+  ln -s "releases/$2" "$LIB/.$1.$$" && replace "$LIB/.$1.$$" "$LIB/$1" || { rm -f "$LIB/.$1.$$"; return 1; }
 }
 
 node_version() { "$1" --version 2>/dev/null | sed 's/^v//'; }
@@ -457,7 +470,7 @@ build_release() {
   [ -d "$src/.git" ] && head="$(git -C "$src" rev-parse HEAD 2>/dev/null)"
   if [ "$head" != "$LIVESYNC_COMMIT" ]; then
     rm -rf "$src"
-    lowprio git clone --depth 1 --branch "$LIVESYNC_TAG" "$LIVESYNC_REPO" "$src" >/dev/null 2>&1 ||
+    run_logged lowprio git clone --depth 1 --branch "$LIVESYNC_TAG" "$LIVESYNC_REPO" "$src" ||
       die "git clone of $LIVESYNC_TAG failed"
     head="$(git -C "$src" rev-parse HEAD 2>/dev/null)"
   fi
@@ -469,8 +482,8 @@ build_release() {
     cd "$src" || exit 1
     PATH="$(dirname "$NODE_BIN"):$PATH"
     export PATH
-    lowprio npm ci --no-audit --no-fund >/dev/null 2>&1 || exit 1
-    lowprio npm run build -w self-hosted-livesync-cli >/dev/null 2>&1 || exit 1
+    run_logged lowprio npm ci --no-audit --no-fund || exit 1
+    run_logged lowprio npm run build -w self-hosted-livesync-cli || exit 1
   ) || die "build of $RELEASE failed (active version unchanged)"
   [ -f "$src/src/apps/cli/dist/index.cjs" ] || die "build of $RELEASE produced no dist/index.cjs"
   stage="$(mktemp -d "$LIB/releases/.staging.XXXXXX")" || die "cannot create staging"
@@ -479,7 +492,7 @@ build_release() {
   (
     PATH="$(dirname "$NODE_BIN"):$PATH"
     export PATH
-    lowprio npm ci --omit=dev --no-audit --no-fund --prefix "$stage" >/dev/null 2>&1
+    run_logged lowprio npm ci --omit=dev --no-audit --no-fund --prefix "$stage"
   ) || { rm -rf "$stage"; die "npm ci --omit=dev failed (active version unchanged)"; }
   cp -R "$src/src/apps/cli/dist" "$stage/dist"
   printf '%s\n' "$LIVESYNC_COMMIT" > "$stage/COMMIT"
@@ -520,8 +533,8 @@ push_hosts() {
     ready="$(mktemp)"
     printf 'RELEASE=%s\nCOMMIT=%s\nOS=%s\nARCH=%s\nNODE_MAJOR=%s\n' \
       "$RELEASE" "$LIVESYNC_COMMIT" "$(uname -s)" "$(uname -m)" "$nmaj" > "$ready"
-    if lowprio rsync -a --delete --bwlimit=4000 -e "$ssh_cmd" "$rel_dir/" "$h:$RELEASE.push/" >/dev/null 2>&1 &&
-      lowprio rsync -a -e "$ssh_cmd" "$ready" "$h:$RELEASE.ready" >/dev/null 2>&1; then
+    if run_logged lowprio rsync -a --delete --bwlimit=4000 -e "$ssh_cmd" "$rel_dir/" "$h:$RELEASE.push/" &&
+      run_logged lowprio rsync -a -e "$ssh_cmd" "$ready" "$h:$RELEASE.ready"; then
       mkdir -p "$STATE/pushed" && printf '%s\n' "$RELEASE" > "$STATE/pushed/$h"
       say "pushed $RELEASE to $h"
       log "pushed $RELEASE to $h"

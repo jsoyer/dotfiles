@@ -47,6 +47,7 @@ esac
 """,
     "npm": r"""#!/bin/bash
 echo "npm $*" >> "$CALLS"
+[ -n "${FAKE_NPM_MSG:-}" ] && echo "$FAKE_NPM_MSG" >&2
 [ -n "${FAKE_NPM_FAIL:-}" ] && case "$*" in *"$FAKE_NPM_FAIL"*) exit 1 ;; esac
 case "$*" in
   "run build"*) sleep "${FAKE_BUILD_SLEEP:-0}"; mkdir -p src/apps/cli/dist; echo js > src/apps/cli/dist/index.cjs ;;
@@ -88,7 +89,7 @@ for a in "$@"; do
   prev="$a"; src="$last"; last="$a"
 done
 host="${last%%:*}"
-[ "$host" = "${FAKE_RSYNC_FAIL_HOST:-none}" ] && exit 1
+[ "$host" = "${FAKE_RSYNC_FAIL_HOST:-none}" ] && { echo "rsync error: connection unexpectedly closed (https://u:TEST-pw@h/x)" >&2; exit 1; }
 case "$last" in *.ready) cp "$src" "$ASSETS/last.ready" ;; esac
 sh -c "$e $host rsync --server -logDtpre.iLsfxC . dest"
 """,
@@ -630,6 +631,25 @@ class Build(Base):
         self.assertIn("nice -n 19", b.log())
         self.assertNotIn("ionice", b.log())
 
+    def test_failed_npm_tail_is_logged_without_credentials(self):
+        b = self.box()
+        msg = "l1\nl2\nnpm ERR! 404 fetching https://user:TEST-pw@registry.example/x\nnpm ERR! final"
+        self.ok(b.run("--install", FAKE_NPM_FAIL="run build", FAKE_NPM_MSG=msg), 1)
+        log = (b.state / "update.log").read_text()
+        self.assertIn("npm ERR! final", log)
+        self.assertIn("404 fetching", log)
+        self.assertNotIn("l1", log)  # only the last 3 lines
+        self.assertNotIn("TEST-pw", log)
+
+    def test_failed_switch_alerts(self):
+        b = self.box(fakes=("agent-alert",))
+        (b.lib / "releases").mkdir(parents=True)
+        (b.lib / "current").mkdir()
+        (b.lib / "current/keep").write_text("x")  # a non-empty directory cannot be replaced by the symlink
+        self.ok(b.run("--install"), 1)
+        self.assertIn("agent-alert", b.log())
+        self.assertFalse([p for p in b.lib.iterdir() if p.name.startswith(".current.")])
+
     def test_log_has_release_and_no_credentials(self):
         b = self.box()
         self.ok(b.run("--install"))
@@ -802,6 +822,13 @@ class Push(Base):
         self.assertTrue((b.state / "pushed/good2").exists())
         self.assertEqual(b.current(), REL)  # local install is kept
         self.assertIn("agent-alert", b.log())
+
+    def test_failed_rsync_tail_is_logged_without_credentials(self):
+        b = self.box(fakes=("rsync", "ssh"))
+        self.ok(b.run("--install", LIVESYNC_PUSH_TO="bad1", FAKE_RSYNC_FAIL_HOST="bad1"), 1)
+        log = (b.state / "update.log").read_text()
+        self.assertIn("connection unexpectedly closed", log)
+        self.assertNotIn("TEST-pw", log)
 
     def test_push_target_from_update_env_and_env_wins(self):
         b = self.box(fakes=("rsync", "ssh"))
