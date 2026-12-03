@@ -78,11 +78,11 @@
       "id": 1,
       "file": "sprints/01-secret-read-coeur.md",
       "title": "Lecteur unique secret-read",
-      "status": "not_started",
+      "status": "in_progress",
       "depends_on": [],
       "batch": 1,
       "model": "sonnet",
-      "branch": null,
+      "branch": "sprint/op-connect-s1",
       "merged": false
     },
     {
