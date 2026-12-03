@@ -75,6 +75,23 @@ macOS, Fedora, Fedora Atomic, Toolbox, Arch, OmArchy, Ubuntu, RPi, Windows. GUI 
 - MCP tokens use `${ENV_VAR}` resolved at runtime
 - `secrets.zsh` excluded from chezmoi tracking
 
+## Execution Config
+
+Dotfiles repo: no app, dev server, staging or Lighthouse. `.github/workflows/validate.yml` is the source of truth for checks; the keys below map the workflow skills onto it.
+
+- `package_manager`: none (Python 3.9 stdlib + bash 3.2; tools via `uvx`)
+- `github_repo`: jsoyer/dotfiles
+- `test_command`: the `python3 scripts/test_*.py` lines of the CI steps touched by the change (full list: `validate.yml`); fleet: `uvx pytest scripts/test_fleet_*.py`
+- `lint_command`: `uvx --from shellcheck-py shellcheck <changed shell scripts>` and `git diff --check`
+- `typecheck_command`: `python3 -m py_compile <changed Python scripts>`; Python 3.9 check: `uvx --python 3.9 python <test>`
+- `build_command`, `dev`, `kill_command`, `e2e_command`: none
+- `staging`: GitHub CI (`validate.yml`) on the PR must be green
+- `production`: merging into `main`, which chezmoi-autoupdate rolls out to the whole fleet. The user merges on GitHub; never auto-merge without asking
+- `pages_to_audit`: none (skip Lighthouse)
+- `session-learnings-path`: `docs/session-learnings.md`
+- `task-file-location`: `docs/tasks/`
+- `knowledge-files`: `docs/session-learnings.md`, `docs/solutions/`
+
 ## Lua Diagnostics Note
 
 `vim` global warnings in `dot_config/nvim/` are expected — runtime global provided by Neovim.
