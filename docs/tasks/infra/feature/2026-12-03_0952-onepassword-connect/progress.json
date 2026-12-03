@@ -60,8 +60,8 @@
         "title": "ACL Tailscale du port HTTPS (8443 constaté) du serveur Connect relue et appliquée",
         "owner": "user",
         "blocks": "canary",
-        "status": "pending",
-        "evidence": "Brouillon : tailscale-acl-op-connect.hujson (non appliqué ; Connect répond en HTTPS sur :8443 le 2026-12-03). Jérôme l'applique dans la console d'admin."
+        "status": "done",
+        "evidence": "2026-12-03 : politique appliquée par Jérôme (grants ; dst « * » remplacés par la liste explicite, tag:op-connect ; copie hors dépôt). satanas tagué tag:op-connect. Depuis un appareil membre : Connect :8443 heartbeat 200, Paseo :443 200, DNS :53 UDP+TCP OK, SSH :22 OK, Dozzle :47002 200, :8080 injoignable. Non testé depuis un hôte tag:infra/tag:cloud (tests de politique de la console seulement)."
       },
       {
         "id": "G8",
