@@ -405,13 +405,13 @@ class TestUnits(unittest.TestCase):
         self.assertEqual([self.m.connect_budget(n) for n in (1, 2, 3, 10)], [9, 15, 20, 20])
 
     def test_url_validation(self):
-        for ok in ("https://x.ts.net", "https://x.ts.net:8443", "https://100.100.1.2",
-                   "https://a.b.ts.net/"):
+        for ok in ("https://x.ts.net", "https://x.ts.net:8443", "https://a.b.ts.net/"):
             self.m.validate_host(ok)
         for bad in ("http://x.ts.net", "https://exemple.com", "https://100.63.0.1",
                     "https://100.128.0.1", "https://ts.net", "https://u:p@x.ts.net",
                     "https://x.ts.net/path", "ftp://x.ts.net", "https://x.ts.net.evil.com",
-                    "https://[::1]"):
+                    "https://[::1]", "https://100.100.1.2", "https://100.64.0.1:8443",
+                    "https://127.0.0.1", "https://[fd7a:115c:a1e0::1]", "https://[::1]:443"):
             with self.assertRaises(self.m.BadUrl, msg=bad):
                 self.m.validate_host(bad)
 
@@ -545,6 +545,19 @@ class TestConnect(BoxCase):
                     self.box.config(backend, url, mode="desktop")
                     res = self.box.run([REF])
                     self.assertEqual((res.code, res.out), (2, ""))
+                    self.assertIn("reason=bad-url", self.box.log())
+        self.assertEqual(self.box.op_calls(), [])
+
+    def test_ip_hosts_refused_with_ts_net_hint(self):
+        self.box.token()
+        self.box.op_cfg(values={REF: VALUE})
+        for url in ("https://100.100.1.2", "https://[fd7a:115c:a1e0::1]", "https://127.0.0.1:8443"):
+            for backend in ("connect", "auto"):
+                with self.subTest(url=url, backend=backend):
+                    self.box.config(backend, url, mode="desktop")
+                    res = self.box.run([REF])
+                    self.assertEqual((res.code, res.out), (2, ""))
+                    self.assertIn("ts.net", res.err)
                     self.assertIn("reason=bad-url", self.box.log())
         self.assertEqual(self.box.op_calls(), [])
 
@@ -728,6 +741,39 @@ class TestCloud(BoxCase):
         self.assertEqual((res.code, res.out), (0, VALUE + "\n"))
         self.assertEqual(self.box.alerts(), [])
         self.assertEqual(self.box.op_calls()[0]["argv"], ["read", "--no-newline", REF])
+
+    def test_auto_missing_token_falls_back_with_journal_and_alert(self):
+        srv = self.connect()
+        self.box.config("auto", srv.url, mode="desktop")  # no connect-token file
+        self.box.op_cfg(values={REF: VALUE})
+        res = self.box.run([REF])
+        self.assertEqual((res.code, res.out), (0, VALUE + "\n"))
+        self.assertRegex(self.box.log(), r"backend=connect .*result=fail reason=token-missing")
+        self.assertRegex(self.box.log(), r"backend=cloud-desktop .*result=ok")
+        self.assertEqual(len(self.box.alerts()), 1)
+        self.assertIn("fallback", " ".join(self.box.alerts()[0]["argv"]))
+        self.assertIn("token-missing", " ".join(self.box.alerts()[0]["argv"]))
+        self.box.run([REF])  # rate limited: one per type per interval
+        self.assertEqual(len(self.box.alerts()), 1)
+        self.assertEqual(srv.requests, [])
+        self.assert_clean(res, VALUE, CONNECT_TOK, self.box.conf)
+
+    def test_auto_missing_token_cloud_down_raises_connect_down(self):
+        srv = self.connect()
+        self.box.config("auto", srv.url, mode="none")
+        res = self.box.run([REF])
+        self.assertEqual((res.code, res.out), (3, ""))
+        self.assertEqual(len(self.box.alerts()), 1)
+        self.assertIn("connect-down", " ".join(self.box.alerts()[0]["argv"]))
+
+    def test_connect_mode_missing_token_unchanged(self):
+        srv = self.connect()
+        self.box.config("connect", srv.url, mode="desktop")
+        self.box.op_cfg(values={REF: VALUE})
+        res = self.box.run([REF])
+        self.assertEqual((res.code, res.out), (3, ""))
+        self.assertIn("reason=auth", self.box.log())
+        self.assertEqual(self.box.op_calls(), [])
 
     def test_alerts_disabled(self):
         self.box.token()
@@ -1052,6 +1098,24 @@ class TestBatch(BoxCase):
         res = self.box.run(["--batch"], stdin=ADMIN_REF + "\nop://Autre/a/b\n")
         self.assertEqual(res.code, 2)
         self.assertEqual({v["reason"] for v in json.loads(res.out).values()}, {"refused-vault"})
+
+    def test_all_not_found_is_code_4(self):
+        srv = self.connect()
+        self.box.token()
+        self.box.config("connect", srv.url)
+        refs = ["op://Infra/Telegram/nope", "op://Infra/Telegram/nada"]
+        res = self.box.run(["--batch"], stdin="\n".join(refs))
+        self.assertEqual(res.code, 4)
+        self.assertEqual({v["reason"] for v in json.loads(res.out).values()}, {"not-found"})
+
+    def test_mixed_not_found_and_other_failure_keeps_code_3(self):
+        srv = self.connect()
+        self.box.token()
+        self.box.config("connect", srv.url)
+        res = self.box.run(["--batch"], stdin="op://Infra/Telegram/nope\n" + ADMIN_REF)
+        self.assertEqual(res.code, 3)
+        self.assertEqual({v["reason"] for v in json.loads(res.out).values()},
+                         {"not-found", "refused-vault"})
 
     def test_limits_and_usage(self):
         self.box.config("cloud", mode="desktop")
