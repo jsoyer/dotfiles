@@ -52,7 +52,7 @@ indique le sprint après lequel la commande doit passer et rester verte.
 ## Connect = HTTPS sur le tailnet, délai court
 - **Owner:** `dot_local/bin/executable_secret-read`
 - **Preconditions:** `op_connect_host` est une donnée par hôte, jamais codée.
-- **Postconditions:** URL `https://` vers `*.ts.net` ou `100.64.0.0/10`, vérification TLS active, ≤ 3 s par requête, redirections refusées.
+- **Postconditions:** URL `https://` vers `*.ts.net` ou `100.64.0.0/10`, vérification TLS active, ≤ 3 s par requête et ≤ 9 s pour tout Connect dans un appel, redirections (3xx) refusées sans suivre `Location`.
 - **Invariants:** pas de `CERT_NONE`, pas d'`http://`, pas d'hôte Connect codé dans le dépôt.
 - **Verify:** `f=dot_local/bin/executable_secret-read; ! grep -qE 'CERT_NONE|check_hostname *= *False' $f && grep -q SECRET_READ_CONNECT_TIMEOUT $f && python3 scripts/test_secret_read.py`
 - **Fix:** rétablir la validation d'URL et le contexte TLS par défaut.
@@ -129,3 +129,21 @@ indique le sprint après lequel la commande doit passer et rester verte.
 - **Verify:** `f=dot_local/bin/executable_secret-read; grep -q 'from __future__ import annotations' $f && ! grep -qE '^[[:space:]]*match ' $f && python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' $f`
 - **Fix:** réécrire la construction fautive.
 - **Cible:** sprint 1.
+
+## Fermeture par défaut (fail closed)
+- **Owner:** `dot_local/bin/executable_secret-read` ; rendu : `dot_config/secret-read/private_config.tmpl`
+- **Preconditions:** le fichier `~/.config/secret-read/config` est rendu par chezmoi sur **tous** les profils Unix (aucune exclusion par `package_profile`), en 0600.
+- **Postconditions:** config absente ou illisible ⇒ code 3 `unconfigured`, stdout vide, aucun backend essayé.
+- **Invariants:** aucun défaut implicite vers le cloud ou l'application de bureau ; le cloud n'est utilisé que si la config le dit explicitement.
+- **Verify:** `python3 scripts/test_secret_read.py && python3 scripts/test_op_backend.py`
+- **Fix:** retirer tout défaut de backend du code de chargement ; retirer toute branche qui vide le modèle de config.
+- **Cible:** sprints 1 et 2.
+
+## Budgets de délai et lecture groupée
+- **Owner:** `dot_local/bin/executable_secret-read` ; appelant : `dot_local/share/fleet/lib/notify.py`
+- **Preconditions:** un run fleet pré-lit toutes ses références par un seul `secret-read --batch` (références sur stdin).
+- **Postconditions:** Connect ≤ 9 s et `op` ≤ 15 s par appel (≤ 24 s) ; minuteur appelant fleet ≥ 30 s ; un run fleet = au plus un appel `secret-read`.
+- **Invariants:** cache des identifiants/valeurs dans l'appel (ou le run) seulement, jamais sur disque ; jamais de référence ni de valeur en argv pour `--batch`.
+- **Verify:** `python3 scripts/test_secret_read.py && grep -q 'prefetch_secrets' dot_local/share/fleet/lib/notify.py && uvx pytest -q scripts/test_fleet_report.py`
+- **Fix:** rétablir les constantes 3/9/15/30 et l'appel groupé unique dans `orchestrate.py`.
+- **Cible:** sprints 1 et 4.

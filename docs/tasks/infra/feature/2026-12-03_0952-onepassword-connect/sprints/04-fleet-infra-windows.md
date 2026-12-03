@@ -29,7 +29,8 @@ porte le jeton, provisionné à la main depuis `op://Infra/Telegram/bot-token`.
 
 ### Modifies (can touch)
 
-- `dot_local/share/fleet/lib/notify.py` — `default_op_runner` appelle `secret-read`
+- `dot_local/share/fleet/lib/notify.py` — `default_op_runner` appelle `secret-read` ; `prefetch_secrets` (lecture groupée, cache du run) ; minuteur 30 s
+- `dot_local/share/fleet/lib/orchestrate.py` — au début d'un run qui notifie ou appelle une API, un seul `notify.prefetch_secrets(refs, env)` avec toutes les références `*_ref` de l'inventaire utilisées par ce run
 - `dot_local/share/fleet/lib/bootstrap.py` — `OP_ITEM = "op://Infra/Fleet"`
 - `dot_local/share/fleet/fleet.yml` — références `op://Infra/Telegram/…`, `op://Infra/Fleet/…`
 - `.chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl` — lecture des clés publiques via `secret-read`, `OP_ITEM="op://Infra/Fleet"`, empreinte
@@ -45,7 +46,7 @@ porte le jeton, provisionné à la main depuis `op://Infra/Telegram/bot-token`.
 
 - `dot_local/bin/executable_secret-read` — CLI (sprint 1)
 - `dot_local/share/fleet/lib/inventory.py` — validation `op://` (préfixe seulement : inchangé)
-- `dot_local/share/fleet/lib/api_opnsense.py`, `dot_local/share/fleet/lib/api_homeassistant.py`, `dot_local/share/fleet/lib/orchestrate.py` — appellent `notify.default_op_runner` (aucun changement attendu)
+- `dot_local/share/fleet/lib/api_opnsense.py`, `dot_local/share/fleet/lib/api_homeassistant.py` — appellent `notify.default_op_runner` (servi par le cache du run, aucun changement)
 - `dot_local/share/fleet/agent/fleet-agent.sh`, `dot_local/share/fleet/agent/fleet-agent.ps1` — lecture du fichier jeton (inchangée)
 - `.chezmoitemplates/op-backend` — valeur effective (sprint 2)
 
@@ -60,8 +61,23 @@ porte le jeton, provisionné à la main depuis `op://Infra/Telegram/bot-token`.
 2. sinon `env["FLEET_OP"]` posé ⇒ `[FLEET_OP, "read", ref]` (faux `op` des tests existants, inchangé) ;
 3. sinon `~/.local/bin/secret-read` (chemin absolu, les unités systemd n'ont pas `~/.local/bin` dans `PATH`) s'il est exécutable ⇒ `[ce chemin, ref]` ;
 4. sinon `["secret-read", ref]`.
-Plafond 4096 o, stderr jeté, `stdin=DEVNULL`, minuteur 20 s : inchangés. Code ≠ 0 ⇒
-`OSError("secret read failed")` (message sans référence ni valeur).
+Plafond 4096 o, stderr jeté, `stdin=DEVNULL` inchangés ; **minuteur porté de 20 s à
+30 s** (un appel `secret-read` dure au plus 9 s Connect + 15 s `op` = 24 s, spec §8).
+Code ≠ 0 ⇒ `OSError("secret read failed")` (message sans référence ni valeur).
+
+**Lecture groupée (spec §12.7, D18)** — `notify.prefetch_secrets(refs, env) -> None` :
+- dédoublonne `refs`, appelle **une** fois le même exécutable que le runner (ordre 1/3/4
+  ci-dessus) avec `--batch`, les références écrites sur **stdin** (jamais argv), sortie
+  JSON plafonnée à 64 KiB, minuteur 30 s ; avec `FLEET_OP` (2), pas de lot : le cache
+  reste vide et le runner garde l'appel `op read` à l'unité (tests existants inchangés) ;
+- remplit un cache **en mémoire du processus**, vidé en fin de run (jamais sur disque,
+  jamais dans `state/`) ; `default_op_runner` sert d'abord ce cache ;
+- échec du lot (code ≠ 0, JSON invalide, délai) ⇒ cache vide, pas de nouvel essai
+  groupé ; les lectures suivantes du run échouent proprement comme aujourd'hui
+  (`resolve_telegram` désactive le canal avec un motif sans valeur) — elles **ne**
+  relancent **pas** une lecture à l'unité si la référence faisait partie du lot raté ;
+- un run = au plus **un** appel `secret-read` (donc un tour de Connect et au plus une
+  alerte de repli).
 
 **Références (spec §11)** :
 ```
@@ -91,7 +107,8 @@ Windows : lecture sur un poste, copie par stdin SSH, ACL restreinte (procédure 
 ## Tasks
 
 - [ ] Tests d'abord : `test_fleet_report.py` (runner : ordre `FLEET_SECRET_READ` > `FLEET_OP` > `~/.local/bin/secret-read` > `PATH`, argv attendu, plafond, message d'erreur sans réf.), `test_fleet_inventory.py` (réf. `Infra`), `test_fleet_windows_contract.py` (motifs interdits ci-dessus).
-- [ ] Modifier `notify.default_op_runner`.
+- [ ] Modifier `notify.default_op_runner` (minuteur 30 s) et ajouter `notify.prefetch_secrets`.
+- [ ] Dans `orchestrate.py`, appeler `prefetch_secrets` une fois par run, avant `_make_notifier` et la construction des clients API, avec les références de l'inventaire effectivement utilisées (aucun appel en `--dry-run`).
 - [ ] Basculer `bootstrap.py`, `fleet.yml`, le commentaire de `fleet-bootstrap.ps1` sur `Infra`.
 - [ ] Modifier l'installateur de l'agent (lecture via `secret-read`, empreinte) — vérifier `bash -n` du rendu.
 - [ ] Mettre à jour `docs/FLEET.md` et `docs/CHEZMOISCRIPTS.md`.
@@ -102,6 +119,8 @@ Windows : lecture sur un poste, copie par stdin SSH, ACL restreinte (procédure 
 - [ ] `git grep -n 'op://Private' -- dot_local/share/fleet .chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl scripts/test_fleet_*.py docs/FLEET.md docs/CHEZMOISCRIPTS.md` vide.
 - [ ] `fleet.yml` validé par `inventory.py` (tests verts) avec les références `Infra`.
 - [ ] Runner : avec `FLEET_SECRET_READ=<faux>` le faux reçoit exactement `[ref]` ; avec `FLEET_OP=<faux op>` il reçoit `["read", ref]` ; sans les deux et `~/.local/bin/secret-read` présent (HOME de bac à sable) ⇒ ce binaire est appelé.
+- [ ] **Un appel par run** : `FLEET_SECRET_READ=<faux secret-read qui ajoute une ligne à un compteur et répond au `--batch`>` ; un run planifié avec Telegram + OPNsense + HA ⇒ compteur = **1**, argv du faux = `["--batch"]` (aucune référence ni valeur en argv), toutes les valeurs servies depuis le cache ; lot en échec ⇒ compteur = 1 aussi (pas de rafale d'appels à l'unité).
+- [ ] Minuteur : `default_op_runner` et `prefetch_secrets` tuent un faux `secret-read` qui dort au-delà de 30 s (test accéléré par une constante de module surchargée) et la constante par défaut vaut 30 (≥ 24 + marge).
 - [ ] Installateur rendu (`chezmoi execute-template`) : `bash -n` OK ; aucune occurrence de `op read` ; clé invalide ⇒ ligne existante conservée (test existant ou nouveau).
 - [ ] Contrat Windows : les motifs interdits sont absents des deux `.ps1` (test).
 - [ ] `uvx pytest -q scripts/test_fleet_*.py` vert ; Python 3.9 compatible (pas de nouvelle syntaxe).

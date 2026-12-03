@@ -51,24 +51,32 @@ Python stdlib. Interpréteurs cibles : Python 3.9 (macOS d'origine), aucune dép
 ```
 secret-read [--backend connect|cloud|auto] op://<coffre>/<élément>[/<section>]/<champ>   → valeur + "\n"
 secret-read [--backend …] --item op://<coffre>/<élément>   → {"fields":[{"label":"…","value":"…"},…]}
+secret-read [--backend …] --batch   → stdin : une réf. par ligne (≤ 64) ; stdout : JSON {"<réf>":"<valeur>",…}
 secret-read --status            → clé=valeur sans secret
 secret-read --install-token connect|service-account   → jeton lu sur stdin, écrit 0600 atomiquement
 ```
 Codes : `0` servi ; `2` usage/réf. refusée (Infra-Admin, coffre hors liste, `Private`
 sans bureau, URL Connect non conforme) ; `3` aucun backend n'a servi ; `4`
 élément/champ introuvable sur un backend joint (pas de repli).
+`--batch` est tout ou rien : une référence refusée/introuvable/non servie ⇒ code
+correspondant (2 > 4 > 3 par priorité) et stdout **vide** ; les références passent par
+stdin (jamais argv), lignes vides ignorées, doublons servis une fois ; un seul tour de
+backends pour tout le lot (Connect puis, en `auto`, cloud pour **tout** le lot).
 
 **Configuration (spec §12.3)** — `~/.config/secret-read/config` (surcharge
 `SECRET_READ_CONFIG`), lu ligne à ligne `CLE=valeur`, **jamais sourcé**, clés inconnues
-ignorées, valeur hors liste ⇒ code 2 :
+ignorées :
 ```
 OP_BACKEND=auto|connect|cloud
 OP_CONNECT_HOST=https://<nom>.<tailnet>.ts.net | https://100.x.y.z | (vide)
 OP_CLOUD_MODE=desktop|service-account|none
 ALERTS=1|0
 ```
-Fichier absent ⇒ `OP_BACKEND=cloud`, `OP_CLOUD_MODE=desktop`, `ALERTS=0` (comportement
-actuel : `op` de bureau) — **sauf** si `op` est absent, alors code 3 « unconfigured ».
+**Fermeture par défaut (spec D17).** Fichier absent, illisible, ligne sans `=`,
+`OP_BACKEND` manquant ou valeur hors liste ⇒ code **3** motif `unconfigured`, stdout
+vide, **aucun** backend essayé (ni Connect ni `op`), aucune alerte. Il n'y a **aucun**
+défaut implicite : le cloud/bureau n'est utilisé que si le fichier dit explicitement
+`OP_BACKEND=cloud|auto` et `OP_CLOUD_MODE=desktop|service-account`.
 Jetons : `~/.config/secret-read/connect-token`, `~/.config/secret-read/service-account-token`
 (même répertoire que la config). Un fichier jeton dont le mode n'est pas 0600 (ou
 groupe/autres lisible), ou qui est un lien symbolique, est refusé (code 3, motif
@@ -90,11 +98,14 @@ groupe/autres lisible), ou qui est un lien symbolique, est refusé (code 3, moti
 `GET {host}/v1/vaults/{vid}/items?filter=title eq "<élément>"`,
 `GET {host}/v1/vaults/{vid}/items/{iid}` ; en-tête `Authorization: Bearer <jeton>` ;
 filtre encodé avec `urllib.parse.quote` ; délai `SECRET_READ_CONNECT_TIMEOUT` (défaut 3 s)
-par requête ; réponse plafonnée à 64 KiB ; JSON validé ; corps de réponse jamais relayé.
+par requête et **budget total 9 s par appel** (échéance unique ; chaque requête reçoit
+`min(3, reste)`) ; le premier échec réseau/délai abandonne Connect pour tout l'appel
+(lot compris) ; cache coffre/élément **dans l'appel seulement** (mémoire, jamais disque) ; réponse plafonnée à 64 KiB ; JSON validé ; corps de réponse jamais relayé.
 Champ : correspondance sur `label` (puis `id`), section facultative (`section.label`).
 URL : schéma `https` obligatoire ; hôte se terminant par `.ts.net` **ou** IP dans
 `100.64.0.0/10` ; contexte TLS par défaut (`ssl.create_default_context(cafile=SECRET_READ_CA_FILE or None)`),
-jamais `CERT_NONE`. Redirections refusées.
+jamais `CERT_NONE`. Redirections refusées : un gestionnaire `urllib` qui lève sur tout
+3xx (motif `bad-response`), sans suivre l'en-tête `Location` ni renvoyer le jeton.
 
 **Cloud (`op`)** : binaire `SECRET_READ_OP` sinon `op` du `PATH`.
 - Champ : `op read --no-newline <réf>` ; élément : `op item get <élément> --vault <coffre> --format=json --reveal`
@@ -103,7 +114,9 @@ jamais `CERT_NONE`. Redirections refusées.
 - Environnement de l'enfant : copie de `os.environ` **sans** `OP_CONNECT_HOST`,
   `OP_CONNECT_TOKEN`, `OP_SERVICE_ACCOUNT_TOKEN` ; en mode `service-account`, ajouter
   `OP_SERVICE_ACCOUNT_TOKEN` lu depuis le fichier ; en mode `desktop`, rien.
-- `stdin=DEVNULL`, stderr jeté (jamais relayé), sortie plafonnée 64 KiB, `timeout` 20 s.
+- `stdin=DEVNULL`, stderr jeté (jamais relayé), sortie plafonnée 64 KiB ; **budget total
+  15 s par appel** pour toutes les invocations `op` (chacune reçoit le reste ; `kill` à
+  l'échéance). Pire cas d'un appel `auto` : 9 s + 15 s = 24 s.
 - `secret-read` retire aussi ces trois variables de **son propre** `os.environ` au
   démarrage (un appelant ne peut pas forcer un backend par l'environnement).
 
@@ -133,18 +146,22 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 ## Tasks
 
 - [ ] Écrire d'abord `scripts/test_secret_read.py` (rouge) couvrant les critères ci-dessous.
+      Les références `Infra-Admin` des tests sont construites par concaténation
+      (`"op://" + "Infra-Admin/x/y"`) pour que `scripts/test_secret_refs.py` (sprint 5)
+      ne trouve aucune chaîne `op://Infra-Admin` dans le dépôt.
 - [ ] Implémenter l'analyse de référence `op://` (3 ou 4 segments, refus des segments vides, des `..`, des caractères de contrôle).
 - [ ] Implémenter le chargement de configuration (lecture ligne à ligne, validation des valeurs, défauts).
 - [ ] Implémenter le backend Connect (stdlib, TLS, délai, plafond, refus de redirection, validation de l'URL).
 - [ ] Implémenter le backend cloud (`op`, environnement isolé, plafond, délai).
 - [ ] Implémenter l'orchestration `connect|cloud|auto` + règles de coffre + codes de sortie.
 - [ ] Implémenter le journal (0600, rotation) et les alertes limitées.
-- [ ] Implémenter `--install-token` et `--status`.
+- [ ] Implémenter `--install-token`, `--status` et `--batch`.
 - [ ] Ajouter le test à `.github/workflows/validate.yml`.
 - [ ] Vérifier la syntaxe sous Python 3.9 si disponible (`uvx --python 3.9 python -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' dot_local/bin/executable_secret-read`) — pas de `py_compile` dans l'arbre source (un `__pycache__` sous `dot_local/bin` serait déployé).
 
 ## Acceptance Criteria
 
+- [ ] **Fermeture par défaut** : `SECRET_READ_CONFIG` pointant vers un fichier absent ⇒ code 3, journal `reason=unconfigured`, stdout vide, faux `op` (qui note ses appels) **jamais** appelé, faux Connect sans aucune requête ; même résultat pour un fichier contenant `OP_BACKEND=bogus`, une ligne sans `=`, ou sans `OP_BACKEND`.
 - [ ] `OP_BACKEND=connect` + faux Connect OK ⇒ valeur sur stdout, code 0, journal `backend=connect result=ok`.
 - [ ] `OP_BACKEND=connect` + faux Connect arrêté ⇒ code 3 en ≤ ~4 s, stdout vide, **faux `op` jamais appelé**, une alerte `connect-down` ; 2ᵉ appel ⇒ pas de 2ᵉ alerte.
 - [ ] `OP_BACKEND=auto` + Connect arrêté + cloud OK ⇒ code 0, journal `backend=cloud-…`, une alerte `fallback` ; 2ᵉ appel dans l'intervalle ⇒ aucune alerte ; intervalle écoulé (`SECRET_READ_ALERT_INTERVAL=0`) ⇒ nouvelle alerte.
@@ -158,6 +175,11 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 - [ ] `--item` renvoie un JSON `{"fields":[…]}` identique pour Connect et `op` (même élément de test).
 - [ ] `--install-token connect < fichier` ⇒ fichier 0600, contenu exact, rien sur stdout sauf la ligne de confirmation.
 - [ ] Réponse Connect > 64 KiB ou JSON invalide ⇒ code 3 `bad-response`, sortie vide.
+- [ ] Faux Connect qui répond `302 Location: http://127.0.0.1:<autre port>/` ⇒ code 3 `bad-response`, le second serveur ne reçoit **aucune** requête (ni jeton).
+- [ ] Délais : faux Connect qui ne répond jamais ⇒ un appel `connect` finit en ≤ 9,5 s ; faux Connect qui répond en 2,5 s par requête ⇒ servi (3 requêtes < 9 s) ; faux `op` qui dort 60 s ⇒ appel `cloud` tué et code 3 `timeout` en ≤ 15,5 s ; `auto` avec les deux ⇒ ≤ 24,5 s (tests accélérés par `SECRET_READ_CONNECT_TIMEOUT`/`SECRET_READ_CONNECT_BUDGET`/`SECRET_READ_OP_BUDGET` réduits, plus un test aux valeurs par défaut qui vérifie seulement les constantes 3/9/15).
+- [ ] `--batch` : 3 références sur stdin ⇒ JSON des 3 valeurs, code 0, faux Connect arrêté ⇒ **une** seule tentative Connect (compteur de connexions du faux serveur ≤ 1) puis cloud pour tout le lot, **une** seule alerte `fallback` ; une référence introuvable ⇒ code 4 et stdout vide ; argv du faux `op` ne contient jamais une valeur.
+- [ ] Journal : fichier créé 0600 dans un répertoire 0700 (vérifié par `os.stat`, umask 022 dans le test) ; journal pré-rempli à 256 KiB ⇒ après un appel, `secret-read.log.1` existe en 0600 et `secret-read.log` est petit.
+- [ ] `ALERTS=0` + Connect arrêté en `auto` et en `connect` ⇒ le faux `agent-alert` (qui note ses appels) n'est **jamais** invoqué, aucun fichier `alert-*.stamp` créé.
 - [ ] Le code s'analyse (`ast.parse`) sous 3.9 ; aucun `match`, aucune annotation PEP 604 évaluée à l'exécution.
 
 ## Verification

@@ -8,6 +8,11 @@
 - **Batch:** 3 (parallèle avec le sprint 4 : aucun fichier commun)
 - **Model:** sonnet
 - **Estimated effort:** M
+- **Gate (porte du sprint 0) :** ce sprint **ne démarre pas** tant que les portes **G2**
+  (liste définitive des étiquettes `Infra/Shell Secrets` vs `Private/Shell Secrets`,
+  spec §12.6/§14) et **G3** (TOML `media_automation`) ne sont pas `passed` avec une
+  preuve dans `progress.json` (`sprint_0.gates`). L'orchestrateur vérifie ce champ
+  avant de lancer l'exécutant ; sinon il s'arrête et le signale à Jérôme.
 
 ## Objective
 

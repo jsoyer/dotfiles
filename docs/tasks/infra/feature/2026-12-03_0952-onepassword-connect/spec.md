@@ -8,6 +8,10 @@
 > défini par profil mais **toujours surchargeable par hôte** (choix à l'init,
 > modifiable ensuite dans `chezmoi.toml`) ; cas « headless de voyage » documenté
 > (D4, §5 US6, §12) ; test « la surcharge gagne sur le défaut du profil » (sprint 2).
+> **Révision du 2026-12-03 (revue de spec)** : fermeture par défaut (config absente
+> ⇒ code 3, jamais de repli implicite), budgets de délai chiffrés et lecture groupée
+> (`--batch`) pour fleet ; Q3/Q5/Q6/Q7 tranchées par Jérôme (§9 D13-D16) ; Q1/Q2/Q4/Q8
+> deviennent des portes du sprint 0 (§14, `progress.json` `sprint_0.gates`).
 
 ## 1. What & Why
 
@@ -83,6 +87,19 @@ reste.
 conservé, alerte) vaut toujours mieux qu'une réponse fausse ou un repli
 silencieux. Déploiement canari d'abord (`looping`), puis le reste.
 
+**Termes définis (utilisés partout dans ce PRD).**
+- **Hôte configuré** : `secret-read --status` affiche `connect=ok` **ou** `cloud≠none`
+  (et le fichier `~/.config/secret-read/config` existe et s'analyse).
+- **Hôte non configuré** (`unconfigured`) : fichier de config absent ou illisible,
+  ou `OP_BACKEND=connect` sans `OP_CONNECT_HOST`/jeton, ou `OP_BACKEND=cloud` avec
+  `OP_CLOUD_MODE=none`.
+- **Alerte inattendue** : toute alerte `secret-read` dont le type n'est pas
+  `fallback` ou `connect-down`, ou toute alerte `fallback`/`connect-down` d'un hôte qui
+  n'est pas volontairement hors du tailnet, sur une fenêtre de 7 jours.
+- **Budgets de délai** (§8) : Connect ≤ 9 s au total par appel `secret-read`, `op` ≤ 15 s
+  au total par appel, donc un appel ≤ 24 s ; les appelants qui l'enrobent d'un minuteur
+  lui laissent ≥ 30 s.
+
 ## 3. Context Loaded
 
 - `CLAUDE.md` (dépôt) : chezmoi, profils, `can-sudo`, fleet (`docs/FLEET.md`,
@@ -128,7 +145,7 @@ silencieux. Déploiement canari d'abord (`looping`), puis le reste.
   pour `op_backend`).
 - `bin/executable_media_automation.py` : jeton Telegram depuis le TOML chiffré age
   (`bin/media_automation/encrypted_private_media_automation.toml.tmpl`) ou
-  `TELEGRAM_BOT_TOKEN` (env). Le TOML chiffré n'a pas pu être déchiffré ici (Q4).
+  `TELEGRAM_BOT_TOKEN` (env). Le TOML chiffré n'a pas pu être déchiffré ici (porte G3).
 - `dot_zshrc.tmpl` / `dot_bashrc.tmpl` : chargent `~/.zsh/*.zsh` / `~/.bash/*` par
   glob ⇒ un second fichier de secrets est chargé sans câblage, **ordre non garanti**
   (d'où l'invariant « une étiquette vit dans un seul élément »).
@@ -167,8 +184,8 @@ Commande : `git grep -n "op://" -- ':!docs/tasks'` + références sans `op://`
 | 19 | `CLAUDE.md:69` | `op://Private/Shell Secrets` | MACHINE (scindé) | doc | 5 |
 | 20 | `dot_local/bin/README.md:753` | `op://Private/Telegram` | MACHINE | doc | 5 |
 | 21 | `.chezmoi.toml.tmpl:137` | `op://Private/Age Encryption Key - Chezmoi/public key` | BUREAU-PERSO | `chezmoi init` sur macOS avec l'application ; clé **publique** ; jamais sans écran | — |
-| 22 | `dot_config/isync/private_mbsyncrc.tmpl:9` | `op://Private/Gmail NeoMutt/password` | BUREAU-PERSO | `mbsync` interactif (Q3) | — |
-| 23 | `dot_config/msmtp/private_config.tmpl:15` | idem | BUREAU-PERSO | `msmtp` interactif (Q3) | — |
+| 22 | `dot_config/isync/private_mbsyncrc.tmpl:9` | `op://Private/Gmail NeoMutt/password` | BUREAU-PERSO | `mbsync` interactif (D15) | — |
+| 23 | `dot_config/msmtp/private_config.tmpl:15` | idem | BUREAU-PERSO | `msmtp` interactif (D15) | — |
 | 24 | `README.md:697` | idem | BUREAU-PERSO | doc mail | — |
 | 25 | `dot_config/nvim/README.md:70-73` (4 lignes) | `op://Private/{Anthropic,OpenAI,Gemini,Mistral} API/credential` | BUREAU-PERSO | Neovim interactif | — |
 | 26 | `docs/ONBOARDING.md:240` | `op://Private/My Secret/password` | BUREAU-PERSO | exemple de modèle (poste) | — |
@@ -251,9 +268,18 @@ accès d'administration (⇒ `Infra-Admin`).
       l'environnement du sous-processus `op` ; `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`,
       `OP_SERVICE_ACCOUNT_TOKEN` hérités sont retirés (test à faux `op` qui écrit son
       environnement).
-- [ ] Délai Connect ≤ 3 s par requête (`SECRET_READ_CONNECT_TIMEOUT`, défaut 3) ; URL
-      Connect `https://` obligatoire, hôte `*.ts.net` ou IP `100.64.0.0/10` (avec
-      fichier CA) ; toute autre URL ⇒ code 2.
+- [ ] **Fermeture par défaut** : fichier `~/.config/secret-read/config` absent ou
+      illisible (ligne mal formée, valeur hors liste) ⇒ code 3 `unconfigured`, aucun
+      backend essayé (ni Connect ni `op`) ; cloud/bureau seulement si le fichier rendu
+      le dit explicitement (`OP_BACKEND=cloud|auto` + `OP_CLOUD_MODE=desktop|service-account`).
+- [ ] Délais : ≤ 3 s par requête Connect (`SECRET_READ_CONNECT_TIMEOUT`), ≤ 9 s pour
+      tout Connect dans un appel (au plus 3 requêtes ; un échec réseau abandonne
+      Connect pour tout l'appel), ≤ 15 s pour tout `op` dans un appel ; URL Connect
+      `https://` obligatoire, hôte `*.ts.net` ou IP `100.64.0.0/10` (avec fichier CA) ;
+      toute autre URL ⇒ code 2.
+- [ ] `secret-read --batch` lit N références sur stdin et renvoie un JSON
+      `{"<réf>": "<valeur>"}` sur stdout en **un** seul tour de backends ; un run fleet =
+      un appel `secret-read` au plus (test : faux `secret-read` qui compte ses appels).
 - [ ] Aucun secret ni jeton en argv (y compris du sous-processus `op`), dans le
       journal `~/.local/state/secret-read/secret-read.log` (0600) ni sur stderr.
 - [ ] Coffres : `Infra` via backends machine ; `Private` uniquement via l'application
@@ -262,9 +288,11 @@ accès d'administration (⇒ `Infra-Admin`).
 - [ ] Repli `auto` → cloud et échec d'un hôte `connect` envoient chacun au plus une
       alerte `agent-alert --category fleet` par 24 h et par hôte
       (`SECRET_READ_ALERT_INTERVAL`), jamais sur `mac-pro`.
-- [ ] `op_backend` : défaut par profil (bureaux `auto`, sans écran `connect`),
-      surchargeable par hôte ; test : la surcharge gagne sur le défaut, une valeur
-      hors `auto|connect|cloud` fait échouer le rendu.
+- [ ] `op_backend` : défaut par profil (§12.2 : postes personnels `auto`, `mac-pro`
+      `cloud`, tout le reste dont `toolbox`/`fedora-atomic` `connect`), surchargeable
+      par hôte ; tests : la surcharge gagne sur le défaut, `mac-pro` ⇒ `cloud`, une valeur
+      hors `auto|connect|cloud` fait échouer le rendu ; le fichier de config est rendu
+      sur **tous** les profils Unix (y compris `package_profile=base`) en 0600.
 - [ ] `dotfiles-generated-config secrets|alert` lisent `Infra/Shell Secrets` et
       `Infra/Telegram` via `secret-read` ; un échec conserve les fichiers ; les champs
       personnels (`Private/Shell Secrets`) vont dans `secrets-personal.zsh` sur les
@@ -286,7 +314,7 @@ accès d'administration (⇒ `Infra-Admin`).
   hôte. Sprint 0, manuel.
 - **Lire les secrets sur Windows via Connect.** Les agents Windows ne lisent que leur
   fichier jeton ; un `secret-read.ps1` n'est pas livré (contrat + doc seulement, §12.8).
-  Un besoin futur rouvre la question (Q6).
+  Un besoin futur rouvre la question (D16).
 - **Migrer les références BUREAU-PERSO** (mail, clés d'API Neovim, GPG, SSH Config,
   clé age) : elles n'ont pas d'usage machine ; les mettre dans `Infra` élargirait la
   surface lisible par les machines.
@@ -318,9 +346,17 @@ accès d'administration (⇒ `Infra-Admin`).
   auto-signé généré par `openssl` au lancement (test sauté proprement si `openssl`
   absent ; CI Ubuntu l'a), passé par `SECRET_READ_CA_FILE` — aucune porte dérobée
   « http autorisé en test » dans le code de production.
-- **Performance.** Connect : 3 s par requête, au plus 3 requêtes par lecture (coffre,
-  élément, détail) ; cache des identifiants coffre/élément dans le processus
-  seulement (jamais sur disque).
+- **Performance / délais (chiffrés).**
+  - Connect : 3 s par requête ; budget total **9 s par appel** `secret-read` (échéance
+    unique) ; le premier échec réseau/délai abandonne Connect pour tout l'appel (pas de
+    nouvel essai par référence). Hôte injoignable ⇒ ~3 s ; Connect lent ⇒ ≤ 9 s.
+  - Cloud (`op`) : budget total **15 s par appel** (toutes invocations `op` cumulées).
+  - Pire cas d'un appel `auto` : 9 s + 15 s = **24 s**.
+  - Minuteurs des appelants : `notify.default_op_runner`/lecture groupée fleet ≥ **30 s**
+    (aujourd'hui 20 s : relevé au sprint 4) ; `dotfiles-generated-config` garde 60 s.
+  - Cache des identifiants coffre/élément et des éléments lus : **dans l'appel
+    seulement** (mémoire du processus, jamais sur disque, jamais entre deux appels) ;
+    d'où `--batch` pour regrouper les lectures d'un run.
 
 ## 9. Architecture Decisions
 
@@ -332,12 +368,18 @@ accès d'administration (⇒ `Infra-Admin`).
 | D4 | **Headless de voyage** = `op_backend=auto` + compte de service lecture seule `Infra` (opt-in `op_service_account=true`) sur l'hôte choisi par Jérôme ; jamais codé par nom d'hôte | Bas | Défaut `auto` pour tous les sans-écran (repli cloud silencieux partout) ; VPN permanent | Révision 2026-12-03 ; garde `connect` strict par défaut tout en permettant le voyage |
 | D5 | Backend Connect parlé **en Python stdlib** (`urllib`, API REST Connect `/v1/vaults`, `/v1/vaults/{id}/items`, `/v1/vaults/{id}/items/{id}`), jeton en en-tête `Authorization` dans le processus ; backend cloud = `op` CLI (bureau sans variable, ou `OP_SERVICE_ACCOUNT_TOKEN` dans l'environnement du seul sous-processus) | Moyen | `op` CLI aussi pour Connect (`OP_CONNECT_HOST/TOKEN`) | Les Pi/CT n'ont pas `op` ; délai de 3 s exact par requête ; Connect ne met aucune variable dans l'environnement d'un enfant ⇒ isolation plus forte que l'exigence |
 | D6 | Pas de `onepasswordRead` de secret machine dans un modèle ; `[onepassword] mode = "account"` écrit seulement sur les postes macOS où `.chezmoi.toml.tmpl` lit la clé age | Bas | `mode = "connect"` sur les sans-écran | `mode=connect` exigerait `OP_CONNECT_*` dans l'environnement de `chezmoi` entier (contraire à l'isolation) ; aucun modèle n'en a besoin |
-| D7 | Varonis jamais dans `Infra`/Connect ; `LiveSync-Varonis` reste `Private`, provisionné depuis un poste par stdin (procédure du plan LiveSync) | Bas | Coffre `Infra-Varonis` | Décision de Jérôme (données employeur) |
+| D7 | Varonis jamais dans `Infra`/Connect ; `LiveSync-Varonis` reste `Private`, provisionné depuis un poste par stdin : sur le poste (application 1Password déverrouillée) `op item get LiveSync-Varonis --vault Private --fields label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format json \| ssh <hôte> livesync-settings render --instance varonis --from-stdin` — la sortie ne passe que par le tube, jamais par argv, fichier temporaire ou variable exportée | Bas | Coffre `Infra-Varonis` | Décision de Jérôme (données employeur) |
 | D8 | Fichiers générés : un échec de lecture ne publie rien (fichier existant conservé) — comportement actuel de `dotfiles-generated-config`, étendu à tous les appelants de `secret-read` | Bas | Écrire un fichier vide « pour signaler » | Uncertainty policy |
 | D9 | `Shell Secrets` scindé en deux éléments : `Infra/Shell Secrets` (champs machine) ⇒ `~/.zsh/secrets.zsh` ; `Private/Shell Secrets` (champs personnels) ⇒ `~/.zsh/secrets-personal.zsh`, postes seulement. Le code ne code pas la liste par élément : Jérôme range chaque étiquette dans **un seul** élément ; doublon détecté ⇒ refus, fichiers conservés | Moyen | Tout dans `Infra` (élargit la surface machine) ; liste figée dans le code | Décision « les champs de Shell Secrets dont les hôtes ont besoin » ; le classement reste une donnée 1Password |
-| D10 | Alertes de `secret-read` : `agent-alert --category fleet`, limitées par horodatage d'état par type (`fallback`, `connect-down`), défaut 24 h, jamais sur `mac-pro` | Bas | Une alerte par lecture (spam en voyage) ; aucun signal (repli silencieux = Failure) | Décision 5 + révision voyage |
-| D11 | Windows : contrat seulement (pas de `secret-read.ps1`) ; le fichier `TELEGRAM_TOKEN_FILE` est provisionné depuis `op://Infra/Telegram/bot-token` par la procédure manuelle de `docs/FLEET.md` | Bas | Port PowerShell de `secret-read` | Aucun lecteur 1Password sur Windows aujourd'hui ; un port ajouterait du code root/SYSTEM sans besoin |
+| D10 | Alertes de `secret-read` : `agent-alert --category fleet`, limitées par horodatage d'état par type (`fallback`, `connect-down`), défaut 24 h, jamais sur `mac-pro` | Bas | Une alerte par lecture (spam en voyage) ; aucun signal (repli silencieux = Failure) | D4 (voyage), D5 (backends) ; décision de Jérôme n°5 |
+| D11 | Windows : contrat seulement (pas de `secret-read.ps1`, port reporté en suivi) ; le fichier `TELEGRAM_TOKEN_FILE` est provisionné à la main par stdin (étapes complètes en §12.8, jeton jamais en argv) | Bas | Port PowerShell de `secret-read` | Aucun lecteur 1Password sur Windows aujourd'hui ; un port ajouterait du code root/SYSTEM sans besoin |
 | D12 | Bascule sans coupure : sprint 0 **copie** les éléments vers `Infra` (les originaux `Private` restent) ; suppression des copies `Private` seulement après bascule complète | Bas | Déplacement immédiat (casse les hôtes pas encore mis à jour) | `chezmoi-autoupdate` déploie hôte par hôte |
+| D13 | **Tranché par Jérôme (ex-Q5)** : `mac-pro` (MacBook Air de travail géré par l'employeur) n'a **ni** jeton Connect **ni** compte de service ; défaut `op_backend=cloud`, `OP_CLOUD_MODE=desktop` (application + biométrie), `ALERTS=0` | Bas | `auto` avec Connect | Appareil géré par l'employeur : aucun accès machine à `Infra` stocké |
+| D14 | **Tranché par Jérôme (ex-Q7)** : `toolbox` et `fedora-atomic` ont le défaut `connect` (fermeture par défaut) ; l'accès à l'application de bureau n'est pas supposé ; surcharge par hôte possible | Bas | `auto` codé | Fail closed |
+| D15 | **Tranché par Jérôme (ex-Q3)** : aucun hôte sans écran ne synchronise le mail ; `Gmail NeoMutt` reste `Private`, postes seulement | Bas | Élément mail dans `Infra` | Pas d'usage machine |
+| D16 | **Tranché par Jérôme (ex-Q6)** : Windows reste en contrat seul dans ce plan ; un `secret-read.ps1` éventuel est un suivi (`progress.json` `follow_ups`) | Bas | Port maintenant | Pas de besoin actuel |
+| D17 | Fermeture par défaut : config absente/illisible ⇒ code 3 `unconfigured` ; aucun backend implicite | Bas | Défaut « cloud bureau » quand la config manque | Revue de spec : un défaut implicite pourrait lire hors de la politique de l'hôte |
+| D18 | Lecture groupée `--batch` (références sur stdin, JSON sur stdout) ; fleet pré-lit toutes ses références en un appel par run | Moyen | Un appel par référence (≤ 10 × 24 s au pire) | Budget de délai borné par run ; un seul tour de repli, une seule alerte |
 
 ## 10. Security Boundaries
 
@@ -378,10 +420,13 @@ accès d'administration (⇒ `Infra-Admin`).
 **Accès.**
 1. `chezmoi-autoupdate` (toutes les heures env.) : 2 lectures d'élément
    (`Infra/Shell Secrets`, `Infra/Telegram`), + 1 (`Private/Shell Secrets`) sur poste.
-2. fleet (master, à la demande et planifié) : ≤ 10 lectures de champ par run.
+2. fleet (master, à la demande et planifié) : ≤ 10 références par run, lues en **un**
+   appel `secret-read --batch` (D18).
 3. `install-fleet-agent` : 2 lectures (`public-key-diabolo`, `public-key-penelope`) à
    chaque changement de l'agent.
-4. Latence acceptable : 3 s × 3 requêtes par lecture au pire avant repli.
+4. Latence : Connect ≤ 3 s par requête et ≤ 9 s par appel ; `op` ≤ 15 s par appel ;
+   pire cas d'un appel `auto` 24 s ; minuteur appelant ≥ 30 s ; Connect sain : cible
+   < 1 s par appel (3 requêtes sur le tailnet).
 
 **Éléments du coffre `Infra` (sprint 0).**
 
@@ -405,6 +450,9 @@ secret-read [--backend connect|cloud|auto] op://<coffre>/<élément>[/<section>]
     → valeur + "\n" sur stdout
 secret-read [--backend …] --item op://<coffre>/<élément>
     → JSON {"fields":[{"label":"…","value":"…"}, …]} (étiquettes en double conservées : l'appelant décide)
+secret-read [--backend …] --batch
+    → stdin : une référence op://…/<champ> par ligne (≤ 64) ; stdout : JSON {"<réf>":"<valeur>", …}
+      tout ou rien : une référence en échec ⇒ code ≠ 0 et stdout vide (aucune valeur partielle)
 secret-read --status
     → lignes clé=valeur sans secret : backend, op_connect_host (schéma+hôte), connect=ok|unreachable|unconfigured,
       cloud=desktop|service-account|none, token_files=present|missing, last_backend=<b> <horodatage>
@@ -414,7 +462,8 @@ secret-read --install-token connect|service-account
 
 Codes de sortie : `0` servi ; `2` usage, référence malformée ou refusée (`Infra-Admin`,
 coffre hors liste, `Private` sans application de bureau, URL Connect non conforme) ;
-`3` aucun backend n'a pu servir (injoignable, authentification, non configuré) ;
+`3` aucun backend n'a pu servir (injoignable, authentification, délai, **config absente ou
+illisible = `unconfigured`**) ;
 `4` élément ou champ introuvable sur un backend joint (pas de repli : un autre
 backend lit le même coffre). stderr : une ligne `secret-read: <réf>: <motif>` sans
 valeur. `--backend` force un backend (diagnostic, canari) mais ne contourne jamais
@@ -424,7 +473,7 @@ les règles de coffre.
 
 | Clé | Valeurs | Défaut | Posée par |
 |---|---|---|---|
-| `op_backend` | `auto`\|`connect`\|`cloud` | `.chezmoitemplates/op-backend-default` : `auto` pour `mac-personal`, `mac-pro`, `fedora-desktop`, `fedora-atomic`, `toolbox`, `ubuntu-desktop`, `arch-desktop`, `omarchy`, `windows` ; `connect` pour `rpi`, `debian`, `ubuntu-server`, `fedora-server`, `arch-server`, `arch-container`, `alpine`, `freebsd` et tout profil inconnu | `promptChoiceOnce . "op_backend" … (list "auto" "connect" "cloud") <défaut>` |
+| `op_backend` | `auto`\|`connect`\|`cloud` | `.chezmoitemplates/op-backend-default` : `auto` pour `mac-personal`, `fedora-desktop`, `ubuntu-desktop`, `arch-desktop`, `omarchy`, `windows` ; **`cloud` pour `mac-pro`** (D13) ; `connect` pour `toolbox`, `fedora-atomic` (D14), `rpi`, `debian`, `ubuntu-server`, `fedora-server`, `arch-server`, `arch-container`, `alpine`, `freebsd` et tout profil inconnu | `promptChoiceOnce . "op_backend" … (list "auto" "connect" "cloud") <défaut>` |
 | `op_connect_host` | `https://<nom>.<tailnet>.ts.net` ou `https://100.x.y.z` ou vide | vide | `promptStringOnce`, demandé seulement si `op_backend` ≠ `cloud` |
 | `op_service_account` | booléen | `false` | `promptBoolOnce`, demandé seulement si `op_backend` ≠ `connect` sur un profil sans écran (et proposé aux masters) |
 
@@ -446,8 +495,17 @@ OP_CLOUD_MODE=desktop|service-account|none
 ALERTS=1|0                        # 0 sur mac-pro
 ```
 
-`OP_CLOUD_MODE` = `desktop` sur un profil de bureau sans `op_service_account`,
-`service-account` si `op_service_account=true`, sinon `none`. Jetons :
+`OP_CLOUD_MODE` = `service-account` si `op_service_account=true` (jamais sur `mac-pro`) ;
+sinon `desktop` pour `mac-personal`, `mac-pro`, `fedora-desktop`, `ubuntu-desktop`,
+`arch-desktop`, `omarchy` ; sinon `none` (dont `toolbox`, `fedora-atomic`, D14).
+Sur `mac-pro`, `op_connect_host` n'est ni demandé ni rendu et `op_service_account`
+est forcé à `false` (D13).
+
+**Fermeture par défaut (D17).** Le fichier est rendu sur **tous** les profils Unix,
+quel que soit `package_profile` (pas d'exclusion `base`), en 0600 (`private_`). S'il
+est absent ou illisible (ligne sans `=`, clé obligatoire manquante, valeur hors
+liste), `secret-read` sort en 3 `unconfigured` sans essayer aucun backend ; il
+n'existe **aucun** défaut implicite vers le cloud ou l'application de bureau. Jetons :
 `~/.config/secret-read/connect-token`, `~/.config/secret-read/service-account-token`
 (chemins fixes, 0600). Surcharge pour tests seulement : `SECRET_READ_CONFIG`,
 `SECRET_READ_STATE_DIR`, `SECRET_READ_CA_FILE`, `SECRET_READ_OP` (binaire `op`),
@@ -481,7 +539,7 @@ ALERTS=1|0                        # 0 sur mac-pro
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | `Infra` | repli env de `media_automation` |
 | `DISCORD_WEBHOOK_URL`, `SLACK_BOT_TOKEN`, `SLACK_TEAM_ID` | `Infra` | notifications d'agents |
 | `BRAVE_API_KEY`, `OBSIDIAN_API_KEY` | `Infra` | MCP des agents sans écran |
-| `LINEAR_API_KEY`, `NOTION_API_KEY` | `Private` | usage interactif (à confirmer, Q2) |
+| `LINEAR_API_KEY`, `NOTION_API_KEY` | `Private` | usage interactif (à confirmer, porte G2) |
 
 Le générateur lit `SECRET_FIELDS` dans chaque élément ; `Infra` ⇒ `secrets.zsh`
 (tous les hôtes) ; `Private` ⇒ `secrets-personal.zsh`/`.bash` (postes, `OP_CLOUD_MODE=desktop`).
@@ -493,15 +551,30 @@ Le générateur lit `SECRET_FIELDS` dans chaque élément ; `Infra` ⇒ `secrets
 exécute `[FLEET_SECRET_READ, ref]` si cette variable est posée ; sinon
 `[FLEET_OP, "read", ref]` si `FLEET_OP` est posée (faux `op` des tests existants,
 sémantique inchangée) ; sinon `[~/.local/bin/secret-read, ref]` s'il existe, sinon
-`["secret-read", ref]` du `PATH`. Plafond 4096 o et minuteur 20 s conservés.
+`["secret-read", ref]` du `PATH`. Plafond 4096 o conservé ; minuteur porté à **30 s**
+(budget d'un appel 24 s, §8).
+
+**Lecture groupée par run (D18).** Au début d'un run qui a besoin de secrets,
+`notify.prefetch_secrets(refs, env)` collecte toutes les références nécessaires
+(`telegram.*_ref`, `api.*.*_ref`, `public-key-<master>`) et appelle **une** fois
+`secret-read --batch` (références sur stdin, JSON sur stdout, plafond 64 KiB,
+minuteur 30 s) ; les valeurs restent en mémoire du processus pour ce run seulement ;
+`default_op_runner` sert d'abord ce cache et n'appelle `secret-read` à l'unité que
+pour une référence absente du lot. Un run = au plus un tour de backends, donc au plus
+une alerte de repli.
 
 ### 12.8 Contrat Windows
 
 `fleet-agent.ps1` et `fleet-bootstrap.ps1` ne contiennent ni `op `/`op.exe`, ni
 `OP_`, ni `secret-read`, ni URL Connect ; le jeton Telegram vient uniquement du
 fichier `TELEGRAM_TOKEN_FILE` de `pull.conf`, provisionné à la main depuis
-`op://Infra/Telegram/bot-token` (procédure `docs/FLEET.md`, lecture sur un poste,
-copie par stdin).
+`op://Infra/Telegram/bot-token`. Étapes :
+1. Sur un poste (application 1Password déverrouillée) :
+   `op read op://Infra/Telegram/bot-token | ssh <utilisateur>@<hôte-windows> "powershell -NoProfile -Command \"\$t=[Console]::In.ReadToEnd().Trim(); \$p='<TELEGRAM_TOKEN_FILE>'; Set-Content -LiteralPath \$p -Value \$t -NoNewline; icacls \$p /inheritance:r /grant:r 'SYSTEM:F' 'Administrators:F'\""`
+   (`<TELEGRAM_TOKEN_FILE>` = valeur de `pull.conf` ; le jeton passe par le tube, jamais
+   par argv, historique PowerShell ni `pull.conf`).
+2. Vérifier : `fleet notify-test` depuis un master atteint le sujet `fleet`.
+3. Rotation : changer `op://Infra/Telegram/bot-token`, puis refaire l'étape 1.
 
 ## 13. Architecture Invariant Registry
 
@@ -526,25 +599,20 @@ Direction des dépendances : consommateurs (générateur, fleet, installateur) �
 
 ## 14. Open Questions
 
-- [ ] **Q1 (Jérôme)** — Hôte du serveur Connect aujourd'hui (CT Proxmox ? VM ?) et nom
-      tailnet ; il n'est jamais écrit dans le dépôt, mais conditionne le sprint 0.
-- [ ] **Q2 (Jérôme)** — Classement final des étiquettes de `Shell Secrets` (§12.6) ;
-      `LINEAR_API_KEY`/`NOTION_API_KEY` sont-elles utilisées par des agents sans écran ?
-- [ ] **Q3 (Jérôme)** — Un hôte sans écran synchronise-t-il le mail (`mbsync`/`msmtp`) ?
-      Si oui, le mot de passe Gmail devient MACHINE (élément dédié `Infra`) ; sinon il
-      reste BUREAU-PERSO (hypothèse retenue).
-- [ ] **Q4 (Jérôme)** — Le TOML chiffré `media_automation` appelle-t-il
-      `onepasswordRead` (non déchiffrable ici) ? Si oui, l'ajouter au sprint 3 (même
-      élément `Infra/Telegram`).
-- [ ] **Q5 (Jérôme)** — `mac-pro` (Mac de travail) : recommandation = pas de jeton
-      Connect ni de compte de service sur un appareil géré par l'employeur
-      (`op_connect_host` vide ⇒ `auto` = application de bureau seulement) ; à confirmer.
-- [ ] **Q6** — Faut-il un jour un `secret-read.ps1` (Windows) ? Non retenu (D11).
-- [ ] **Q7 (Jérôme)** — `toolbox` et `fedora-atomic` : l'intégration de l'application
-      de bureau fonctionne-t-elle (toolbox = conteneur) ? Sinon passer leur défaut à
-      `connect`.
-- [ ] **Q8** — Syntaxe exacte de `op connect token create` / `op service-account create`
-      (portée `Infra` lecture seule) à vérifier dans la doc 1Password le jour du sprint 0.
+Toutes les questions de conception sont tranchées (Q3 ⇒ D15, Q5 ⇒ D13, Q6 ⇒ D16,
+Q7 ⇒ D14). Il ne reste que des **portes du sprint 0**, tenues par Jérôme, dont la
+preuve est consignée dans `progress.json` (`sprint_0.gates[].evidence`) :
+
+| Porte | Ex-question | Objet | Bloque |
+|---|---|---|---|
+| G1 | Q1 | Hôte du serveur Connect et nom tailnet (jamais écrit dans le dépôt) | déploiement canari (§20.2) |
+| G2 | Q2 | Liste définitive des étiquettes `Infra/Shell Secrets` vs `Private/Shell Secrets` (§12.6) | **démarrage du sprint 3** |
+| G3 | Q4 | Le TOML chiffré `media_automation` appelle-t-il `onepasswordRead` ? (`chezmoi decrypt … \| grep -c onepassword`, sans afficher de valeur) ; si oui, ajout au sprint 3 avant son démarrage | sprint 3 |
+| G4 | Q8 | Syntaxe exacte de `op connect token create` / `op service-account create` (lecture seule, `Infra` seul) | création des jetons (§20.1) |
+| G5 | — | Portée de chaque jeton Connect et du compte de service = `Infra` lecture seule (capture de la liste des jetons / du détail du compte de service, sans valeur) | fusion sur `main` |
+| G6 | — | `Infra-Admin` accordé à aucun jeton, serveur Connect ni compte de service | fusion sur `main` |
+| G7 | — | ACL Tailscale du port 443 du Connect relue et appliquée | canari |
+| G8 | — | Revue de Jérôme : changement `authorized_keys` (sprint 4) ; aucune règle sudoers prévue (toute apparition = revue avant fusion) | fusion du sprint 4 |
 
 ## 15. Uncertainty Policy
 
@@ -624,16 +692,16 @@ Suivi dans `progress.json`.
 - [ ] **Copier** (pas déplacer, D12) vers `Infra` : `Telegram` (6 champs), `Fleet`
       (7 champs), les 4 éléments des bots Vigil, `LiveSync-Noxys` et `LiveSync-Jsoyer`
       s'ils existent ; créer `Infra/Shell Secrets` avec les champs machine (§12.6,
-      Q2) et retirer ces champs de `Private/Shell Secrets` **seulement après** la
+      porte G2) et retirer ces champs de `Private/Shell Secrets` **seulement après** la
       bascule (étape 20.2.7). Rien de Varonis, pas `LiveSync-Varonis`.
 - [ ] Déployer 1Password Connect (`connect-api` + `connect-sync`, fichier
-      `1password-credentials.json` hors dépôt) sur l'hôte choisi (Q1), exposé
+      `1password-credentials.json` hors dépôt) sur l'hôte choisi (porte G1), exposé
       **seulement** par `tailscale serve` en HTTPS (`https://<nom>.<tailnet>.ts.net`),
       aucun port public ; serveur Connect autorisé sur le seul coffre `Infra`.
 - [ ] ACL Tailscale : port 443 du Connect ouvert aux seuls hôtes qui en ont besoin
       (relecture par Jérôme, changement d'ACL).
 - [ ] Un jeton Connect **par hôte** `connect`/`auto` (lecture seule, `Infra`), nommé
-      d'après l'hôte (Q8 pour la syntaxe) ; l'installer **par stdin**, jamais en argv :
+      d'après l'hôte (porte G4 pour la syntaxe) ; l'installer **par stdin**, jamais en argv :
       avant le sprint 1, `… | ssh <hôte> 'umask 077; mkdir -p ~/.config/secret-read && cat > ~/.config/secret-read/connect-token'` ;
       après, `… | ssh <hôte> secret-read --install-token connect`.
 - [ ] Compte de service lecture seule `Infra` pour les hôtes qui l'ont choisi
@@ -643,9 +711,10 @@ Suivi dans `progress.json`.
       `op_connect_host = "https://…"` (et, si différent du défaut du profil,
       `op_backend`, `op_service_account`) — clés inertes tant que le sprint 2 n'est pas
       fusionné.
-- [ ] Mettre à jour la checklist locale `.artifacts/reports/2026-12-02_checklist-manuelle.md`
-      (ignorée par git, **ne pas committer**), section Telegram : la source devient
-      `op://Infra/Telegram`.
+- [ ] Mettre à jour l'entrée Telegram de la checklist manuelle vers `op://Infra/Telegram`.
+- [ ] Lever les portes G1-G8 (§14) et consigner la preuve de chacune dans
+      `progress.json` (`sprint_0.gates[].evidence`, `status: "passed"`). G2 et G3 avant
+      le sprint 3 ; G5, G6, G8 avant la fusion sur `main`.
 
 ### 20.2 Déploiement (canari d'abord)
 
@@ -663,7 +732,8 @@ Suivi dans `progress.json`.
 5. Un master fleet : `fleet notify-test`, `fleet check` sur un hôte OPNsense/HA.
 6. Fusion sur `main` ⇒ `chezmoi-autoupdate` déploie ; suivre `secret-read --status`
    hôte par hôte (fleet), corriger les hôtes `unconfigured`.
-7. Après 7 jours sans alerte inattendue : supprimer les copies `Private` des éléments
+7. Après 7 jours sans alerte inattendue (définie en §2) et avec tous les hôtes
+   configurés (§2) : supprimer les copies `Private` des éléments
    machine (`Telegram`, `Fleet`, champs machine de `Shell Secrets`) ; vérifier qu'aucun
    hôte ne lit encore `Private` pour eux (journal `secret-read`).
 8. Windows : refaire le fichier `TELEGRAM_TOKEN_FILE` depuis `op://Infra/Telegram/bot-token`

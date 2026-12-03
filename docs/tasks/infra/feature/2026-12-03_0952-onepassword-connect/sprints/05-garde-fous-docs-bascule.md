@@ -64,7 +64,7 @@ scripts/test_generated_config.py
 scripts/test_secret_read.py
 scripts/test_secret_refs.py
 ```
-Ajouter un fichier à cette liste = décision datée dans `spec.md` §14.
+Ajouter un fichier à cette liste = décision datée dans `spec.md` §9.
 
 **Autres garde-fous** :
 - `op://Infra-Admin` : aucune occurrence (hors `docs/tasks/`). Le mot `Infra-Admin`
@@ -111,6 +111,7 @@ préfère — suivre la langue de `docs/FLEET.md`) — sections attendues :
 
 - [ ] `python3 scripts/test_secret_refs.py` vert sur la branche d'intégration et **rouge** si l'on réintroduit `op://Private/Telegram/bot-token` dans `dot_local/share/fleet/fleet.yml` (test de mutation documenté dans les notes).
 - [ ] `git grep -n 'op://Infra-Admin' -- ':!docs/tasks'` vide.
+- [ ] `test_secret_refs` contient deux cas nommés et testés en rouge : (a) `test_no_varonis_in_infra` — une ligne `op://Infra/LiveSync-Varonis/password` injectée dans un fichier temporaire analysé par la même fonction ⇒ échec nommant fichier:ligne ; (b) `test_no_infra_admin_ref` — une ligne `op://` + `Infra-Admin/x/y` (construite par concaténation) injectée ⇒ échec ; sur le dépôt réel les deux passent. Le mot `Infra-Admin` hors de la liste permise ⇒ échec.
 - [ ] `docs/SECRETS.md` couvre les 8 sections, dont le cas « headless de voyage » et la surcharge d'`op_backend`.
 - [ ] `CLAUDE.md` ne mentionne plus `op://Private/Shell Secrets` comme source unique.
 - [ ] CI `validate.yml` entière verte.
