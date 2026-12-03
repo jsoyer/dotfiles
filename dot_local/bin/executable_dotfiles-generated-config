@@ -136,6 +136,69 @@ def op_output(arguments: list[str]) -> bytes:
     return result.stdout
 
 
+MAX_ITEM_BYTES = 1024 * 1024
+INFRA_SECRETS_REF = "op://Infra/Shell Secrets"
+PRIVATE_SECRETS_REF = "op://Private/Shell Secrets"
+ALERT_REF = "op://Infra/Telegram"
+
+
+def secret_read_command() -> list[str]:
+    """SECRET_READ_BIN, else ~/.local/bin/secret-read, else secret-read on PATH."""
+    candidates = [
+        os.environ.get("SECRET_READ_BIN") or "",
+        os.path.expanduser("~/.local/bin/secret-read"),
+        shutil.which("secret-read") or "",
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            # A source-tree file may lack the executable bit: run it with python.
+            if os.access(candidate, os.X_OK):
+                return [candidate]
+            return [sys.executable, candidate]
+    raise ConfigError("secret-read not found; existing files were preserved")
+
+
+def read_item(ref: str) -> bytes:
+    """Read one whole item through secret-read. Output is never echoed."""
+    command = [*secret_read_command(), "--item", ref]
+    result = None
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            check=False,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        pass
+    if result is None:  # raised outside the except block: no chained context
+        raise ConfigError("secret-read timed out; existing files were preserved")
+    if result.returncode:
+        # stderr/stdout are dropped: they can contain secrets or a partial document.
+        raise ConfigError(
+            f"secret-read failed for {ref} (exit {result.returncode}); "
+            "existing files were preserved"
+        )
+    if len(result.stdout) > MAX_ITEM_BYTES:
+        raise ConfigError(f"secret-read output too large for {ref}; existing files were preserved")
+    return result.stdout
+
+
+def cloud_mode(home: Path) -> str:
+    """OP_CLOUD_MODE from the rendered secret-read config (never sourced)."""
+    try:
+        text = (home / ".config/secret-read/config").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return "none"
+    mode = "none"
+    for line in text.splitlines():
+        key, separator, value = line.strip().partition("=")
+        if separator and key == "OP_CLOUD_MODE":
+            mode = value.strip().strip("\"'")
+    return mode
+
+
 def secret_values(raw: bytes) -> dict[str, str]:
     try:
         item = json.loads(raw)
@@ -170,43 +233,77 @@ def secret_values(raw: bytes) -> dict[str, str]:
     return values
 
 
+def secrets_files(home: Path, values: dict[str, str], stem: str) -> dict[Path, bytes]:
+    exports = "".join(
+        f"export {name}={shlex.quote(value)}\n" for name, value in values.items()
+    )
+    files = {}
+    for shell, directory in (("zsh", ".zsh"), ("bash", ".bash")):
+        if shell == "bash" and not (home / directory).is_dir():
+            continue
+        content = (
+            f"#!/usr/bin/env {shell}\n"
+            "# Generated from 1Password; refresh with: dotfiles-generated-config secrets\n"
+            + exports
+        ).encode("utf-8")
+        # Parse synthetic shell code without sourcing it or expanding values.
+        result = subprocess.run(
+            ["bash", "-n"], input=content, capture_output=True, check=False, timeout=15
+        )
+        if result.returncode:
+            raise ConfigError(
+                "Generated secrets failed syntax validation; previous files preserved"
+            )
+        files[home / directory / f"{stem}.{shell}"] = content
+    return files
+
+
 def generate_secrets(home: Path) -> None:
+    """Infra item -> secrets.*; Private item (desktop hosts) -> secrets-personal.*.
+
+    Each publication is independent: a failure keeps that file set and makes the
+    command fail at the end, without blocking the other one.
+    """
+    errors: list[str] = []
+    published: list[str] = []
     with locked(home):
-        values = secret_values(
-            op_output(
-                ["item", "get", "Shell Secrets", "--vault", "Private", "--format=json"]
-            )
-        )
-        exports = "".join(
-            f"export {name}={shlex.quote(value)}\n" for name, value in values.items()
-        )
-        files = {}
-        for shell, directory, name in (
-            ("zsh", ".zsh", "secrets.zsh"),
-            ("bash", ".bash", "secrets.bash"),
-        ):
-            if shell == "bash" and not (home / directory).is_dir():
-                continue
-            content = (
-                f"#!/usr/bin/env {shell}\n"
-                "# Generated from 1Password; refresh with: dotfiles-generated-config secrets\n"
-                + exports
-            ).encode("utf-8")
-            # Parse synthetic shell code without sourcing it or expanding values.
-            result = subprocess.run(
-                ["bash", "-n"],
-                input=content,
-                capture_output=True,
-                check=False,
-                timeout=15,
-            )
-            if result.returncode:
+        infra = private = None
+        try:
+            candidate = secret_values(read_item(INFRA_SECRETS_REF))
+            if not any(label in candidate for label in SECRET_FIELDS):
                 raise ConfigError(
-                    "Generated secrets failed syntax validation; previous files preserved"
+                    "Infra Shell Secrets has no usable label; existing files were preserved"
                 )
-            files[home / directory / name] = content
-        publish(files)
-    print(f"Shell secrets generated ({len(values)} exports from one 1Password read)")
+            infra = candidate
+        except ConfigError as error:
+            errors.append(str(error))
+        if cloud_mode(home) == "desktop":
+            try:
+                private = secret_values(read_item(PRIVATE_SECRETS_REF))
+            except ConfigError as error:
+                errors.append(str(error))
+        if infra is not None and private is not None:
+            both = sorted(
+                label for label in SECRET_FIELDS if label in infra and label in private
+            )
+            if both:
+                errors.append(
+                    f"label {both[0]} in both Infra and Private Shell Secrets; "
+                    "existing files were preserved"
+                )
+                infra = private = None
+        for stem, values in (("secrets", infra), ("secrets-personal", private)):
+            if values is None:
+                continue
+            try:
+                publish(secrets_files(home, values, stem))
+                published.append(f"{stem}: {len(values)} exports")
+            except ConfigError as error:
+                errors.append(str(error))
+    if published:
+        print("Shell secrets generated (" + "; ".join(published) + ")")
+    if errors:
+        raise ConfigError("; ".join(errors))
 
 
 ALERT_HEADER = (
@@ -290,11 +387,7 @@ def backup_hand_written(target: Path) -> None:
 
 def generate_alert(home: Path) -> None:
     with locked(home):
-        values = alert_values(
-            op_output(
-                ["item", "get", "Telegram", "--vault", "Private", "--format=json"]
-            )
-        )
+        values = alert_values(read_item(ALERT_REF))
         target = home / ".config/agent-alert.conf"
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         content = render_alert(values)
