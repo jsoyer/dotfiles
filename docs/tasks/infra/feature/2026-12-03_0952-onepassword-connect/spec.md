@@ -96,8 +96,8 @@ silencieux. Déploiement canari d'abord (`looping`), puis le reste.
 - **Alerte inattendue** : toute alerte `secret-read` dont le type n'est pas
   `fallback` ou `connect-down`, ou toute alerte `fallback`/`connect-down` d'un hôte qui
   n'est pas volontairement hors du tailnet, sur une fenêtre de 7 jours.
-- **Budgets de délai** (§8) : Connect 3 s par requête, budget Connect par appel = **9 s** pour ≤ 3 éléments distincts, **+ 2 s** par élément distinct supplémentaire, plafond dur **20 s** ;
-  `op` ≤ 15 s par appel ; pire cas absolu d'un appel `auto` = 20 + 15 = **35 s** ; les
+- **Budgets de délai** (§8) : Connect 3 s par requête, budget Connect par appel = `min(20, 3 + 6n)` s (n = éléments distincts : n=1 ⇒ 9 s, n=2 ⇒ 15 s, n≥3 ⇒ plafond 20 s) ;
+  au plus `1 + 2n` requêtes par appel (1 recherche du coffre par nom, une fois par appel ; puis par élément distinct 1 recherche par titre + 1 détail) ; `op` ≤ 15 s par appel ; pire cas absolu d'un appel `auto` = 20 + 15 = **35 s** ; les
   appelants qui l'enrobent d'un minuteur lui laissent **40 s**.
 
 ## 3. Context Loaded
@@ -272,8 +272,8 @@ accès d'administration (⇒ `Infra-Admin`).
       illisible (ligne mal formée, valeur hors liste) ⇒ code 3 `unconfigured`, aucun
       backend essayé (ni Connect ni `op`) ; cloud/bureau seulement si le fichier rendu
       le dit explicitement (`OP_BACKEND=cloud|auto` + `OP_CLOUD_MODE=desktop|service-account`).
-- [ ] Délais : ≤ 3 s par requête Connect (`SECRET_READ_CONNECT_TIMEOUT`) ; coffre résolu
-      une fois par appel, puis 1 GET par élément **distinct** ; budget Connect par appel = **9 s** pour ≤ 3 éléments distincts, **+ 2 s** par élément distinct supplémentaire, plafond dur **20 s** ;
+- [ ] Délais : ≤ 3 s par requête Connect (`SECRET_READ_CONNECT_TIMEOUT`) ; au plus `1 + 2n` requêtes par appel (1 recherche du coffre par nom, une fois par appel ; puis par élément distinct 1 recherche par titre + 1 détail) ;
+      budget Connect par appel = `min(20, 3 + 6n)` s (n = éléments distincts : n=1 ⇒ 9 s, n=2 ⇒ 15 s, n≥3 ⇒ plafond 20 s) ;
       Connect abandonné pour le reste de l'appel au premier échec de transport ;
       ≤ 15 s pour tout `op` dans un appel ; URL Connect
       `https://` obligatoire, hôte `*.ts.net` ou IP `100.64.0.0/10` (avec fichier CA) ;
@@ -353,17 +353,17 @@ accès d'administration (⇒ `Infra-Admin`).
   absent ; CI Ubuntu l'a), passé par `SECRET_READ_CA_FILE` — aucune porte dérobée
   « http autorisé en test » dans le code de production.
 - **Performance / délais (chiffrés).**
-  - Connect : identifiant du coffre résolu **une fois par appel** (requête `vaults` +
-    liste des éléments du coffre, mises en cache pour l'appel), puis **1 GET par élément
-    distinct** (les champs d'un même élément partagent cette requête) ; 3 s par
-    requête ; échéance unique par appel = 9 s si ≤ 3 éléments distincts, + 2 s par
-    élément distinct au-delà, **plafond 20 s** (formule `min(20, 9 + 2 × max(0, n − 3))`) ;
+  - Connect : **au plus `1 + 2n` requêtes par appel** (n = éléments distincts) :
+    1 recherche du coffre par nom, une fois par appel (identifiant en cache pour
+    l'appel), puis pour chaque élément distinct 1 recherche par titre + 1 détail (les
+    champs d'un même élément partagent ces 2 requêtes) ; si l'API permet moins, `1 + 2n`
+    reste le maximum. 3 s par requête ; échéance unique par appel **`min(20, 3 + 6n)` s**
+    (n=1 ⇒ 9 s, n=2 ⇒ 15 s, n≥3 ⇒ plafond 20 s) ;
     au premier échec de transport (connexion, délai, TLS), Connect est abandonné pour
     le reste de l'appel (pas de nouvel essai par référence). Hôte injoignable ⇒ ~3 s.
   - Cloud (`op`) : budget total **15 s par appel** (toutes invocations `op` cumulées).
-  - Pire cas d'un appel `auto` : fleet (2 éléments distincts : `Telegram`, `Fleet`)
-    9 + 15 = **24 s** ; lot de 10 éléments distincts 20 + 15 = **35 s** ; pire cas
-    absolu (plafond) **35 s**.
+  - Pire cas d'un appel `auto` : fleet (n=2 : `Telegram`, `Fleet`, 5 requêtes)
+    15 + 15 = **30 s** ; n≥3 : 20 + 15 = **35 s** = pire cas absolu.
   - Minuteurs des appelants : `notify.default_op_runner`/lecture groupée fleet = **40 s**
     (≥ 35 s + 5 s de marge ; aujourd'hui 20 s, relevé au sprint 4) ;
     `dotfiles-generated-config` garde 60 s.
@@ -392,7 +392,7 @@ accès d'administration (⇒ `Infra-Admin`).
 | D15 | **Tranché par Jérôme (ex-Q3)** : aucun hôte sans écran ne synchronise le mail ; `Gmail NeoMutt` reste `Private`, postes seulement | Bas | Élément mail dans `Infra` | Pas d'usage machine |
 | D16 | **Tranché par Jérôme (ex-Q6)** : Windows reste en contrat seul dans ce plan ; un `secret-read.ps1` éventuel est un suivi (`progress.json` `follow_ups`) | Bas | Port maintenant | Pas de besoin actuel |
 | D17 | Fermeture par défaut : config absente/illisible ⇒ code 3 `unconfigured` ; aucun backend implicite | Bas | Défaut « cloud bureau » quand la config manque | Revue de spec : un défaut implicite pourrait lire hors de la politique de l'hôte |
-| D18 | Lecture groupée `--batch` (références sur stdin, JSON **par référence** sur stdout, code 0/4/3) ; fleet pré-lit toutes ses références en un appel par run ; budget Connect 9 s + 2 s/élément distinct au-delà de 3, plafond 20 s ; minuteur appelant 40 s | Moyen | Un appel par référence (≤ 10 × 24 s au pire) | Budget de délai borné par run ; un seul tour de repli, une seule alerte |
+| D18 | Lecture groupée `--batch` (références sur stdin, JSON **par référence** sur stdout, code 0/4/3) ; fleet pré-lit toutes ses références en un appel par run ; Connect ≤ `1 + 2n` requêtes, budget `min(20, 3 + 6n)` s ; pire cas 35 s, run fleet 30 s ; minuteur appelant 40 s | Moyen | Un appel par référence (≤ 10 × 24 s au pire) | Budget de délai borné par run ; un seul tour de repli, une seule alerte |
 
 ## 10. Security Boundaries
 
@@ -437,11 +437,10 @@ accès d'administration (⇒ `Infra-Admin`).
    appel `secret-read --batch` (D18).
 3. `install-fleet-agent` : 2 lectures (`public-key-diabolo`, `public-key-penelope`) à
    chaque changement de l'agent.
-4. Latence : Connect ≤ 3 s par requête ; budget par appel 9 s (≤ 3 éléments distincts)
-   + 2 s par élément distinct en plus, plafond 20 s ; `op` ≤ 15 s par appel ; pire cas
-   d'un run fleet (2 éléments distincts) 9 + 15 = 24 s, pire cas absolu 20 + 15 = 35 s ;
-   minuteur appelant 40 s ; Connect sain : cible < 1 s par appel (2 requêtes de coffre
-   + 1 par élément distinct sur le tailnet).
+4. Latence : Connect ≤ 3 s par requête, au plus `1 + 2n` requêtes par appel, budget
+   `min(20, 3 + 6n)` s (n=1 ⇒ 9 s, n=2 ⇒ 15 s, n≥3 ⇒ 20 s) ; `op` ≤ 15 s par appel ; pire
+   cas d'un run fleet (n=2) 15 + 15 = 30 s, pire cas absolu 20 + 15 = 35 s ; minuteur
+   appelant 40 s ; Connect sain : cible < 1 s par appel (`1 + 2n` requêtes sur le tailnet).
 
 **Éléments du coffre `Infra` (sprint 0).**
 
@@ -569,7 +568,7 @@ exécute `[FLEET_SECRET_READ, ref]` si cette variable est posée ; sinon
 `[FLEET_OP, "read", ref]` si `FLEET_OP` est posée (faux `op` des tests existants,
 sémantique inchangée) ; sinon `[~/.local/bin/secret-read, ref]` s'il existe, sinon
 `["secret-read", ref]` du `PATH`. Plafond 4096 o conservé ; minuteur porté à **40 s**
-(pire cas absolu d'un appel 35 s, §8).
+(Connect au plus `1 + 2n` requêtes en `min(20, 3 + 6n)` s ; run fleet n=2 : 15 + 15 = 30 s ; pire cas absolu 20 + 15 = 35 s, §8).
 
 **Lecture groupée par run (D18).** Au début d'un run qui a besoin de secrets,
 `notify.prefetch_secrets(refs, env)` collecte toutes les références nécessaires

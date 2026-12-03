@@ -63,7 +63,8 @@ porte le jeton, provisionné à la main depuis `op://Infra/Telegram/bot-token`.
 4. sinon `["secret-read", ref]`.
 Plafond 4096 o, stderr jeté, `stdin=DEVNULL` inchangés ; **minuteur porté de 20 s à
 40 s** (un appel `secret-read` dure au plus 20 s Connect + 15 s `op` = 35 s au plafond ;
-24 s pour les 2 éléments distincts d'un run fleet, spec §8).
+un run fleet lit n=2 éléments distincts, `Telegram` et `Fleet` : au plus 1 + 2 × 2 = 5
+requêtes Connect, budget `min(20, 3 + 6 × 2)` = 15 s, donc 15 + 15 = 30 s ; spec §8).
 Code ≠ 0 ⇒ `OSError("secret read failed")` (message sans référence ni valeur).
 
 **Lecture groupée (spec §12.7, D18)** — `notify.prefetch_secrets(refs, env) -> None` :

@@ -101,11 +101,11 @@ groupe/autres lisible), ou qui est un lien symbolique, est refusé (code 3, moti
 `GET {host}/v1/vaults/{vid}/items?filter=title eq "<élément>"`,
 `GET {host}/v1/vaults/{vid}/items/{iid}` ; en-tête `Authorization: Bearer <jeton>` ;
 filtre encodé avec `urllib.parse.quote` ; délai `SECRET_READ_CONNECT_TIMEOUT` (défaut 3 s)
-par requête. Coffre résolu **une fois par appel** (`vaults` + liste des éléments du
-coffre, en cache pour l'appel), puis **1 GET par élément distinct** (champs du même
-élément regroupés). Échéance unique par appel `SECRET_READ_CONNECT_BUDGET` = 9 s pour
-≤ 3 éléments distincts, + 2 s par élément distinct au-delà, plafond dur 20 s
-(`min(20, 9 + 2 × max(0, n − 3))`) ; chaque requête reçoit `min(3, reste)` ; le premier
+par requête. **Au plus `1 + 2n` requêtes par appel** (n = éléments distincts) : 1
+recherche du coffre par nom, une fois par appel (identifiant en cache pour l'appel),
+puis par élément distinct 1 recherche par titre + 1 détail (champs du même élément
+regroupés). Échéance unique par appel `SECRET_READ_CONNECT_BUDGET` =
+**`min(20, 3 + 6n)` s** (n=1 ⇒ 9 s, n=2 ⇒ 15 s, n≥3 ⇒ 20 s) ; chaque requête reçoit `min(3, reste)` ; le premier
 échec de **transport** (connexion, délai, TLS) abandonne Connect pour le reste de
 l'appel ; un 404 sur un élément ne marque que ses références (`not-found`) ; cache
 coffre/élément **dans l'appel seulement** (mémoire, jamais disque) ; réponse plafonnée à 64 KiB ; JSON validé ; corps de réponse jamais relayé.
@@ -124,8 +124,8 @@ jamais `CERT_NONE`. Redirections refusées : un gestionnaire `urllib` qui lève 
   `OP_SERVICE_ACCOUNT_TOKEN` lu depuis le fichier ; en mode `desktop`, rien.
 - `stdin=DEVNULL`, stderr jeté (jamais relayé), sortie plafonnée 64 KiB ; **budget total
   15 s par appel** pour toutes les invocations `op` (chacune reçoit le reste ; `kill` à
-  l'échéance). Pire cas d'un appel `auto` : 9 + 15 = 24 s pour ≤ 3 éléments distincts,
-  20 + 15 = **35 s** au plafond.
+  l'échéance). Pire cas d'un appel `auto` : n=1 9 + 15 = 24 s ; n=2 (run fleet)
+  15 + 15 = 30 s ; n≥3 20 + 15 = **35 s** (pire cas absolu).
 - `secret-read` retire aussi ces trois variables de **son propre** `os.environ` au
   démarrage (un appelant ne peut pas forcer un backend par l'environnement).
 
@@ -184,9 +184,10 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 - [ ] `--item` renvoie un JSON `{"fields":[…]}` identique pour Connect et `op` (même élément de test).
 - [ ] `--install-token connect < fichier` ⇒ fichier 0600, contenu exact, rien sur stdout sauf la ligne de confirmation.
 - [ ] Réponse Connect > 64 KiB ou JSON invalide ⇒ code 3 `bad-response`, sortie vide.
-- [ ] **Redirections refusées** (test dédié `test_connect_redirect_refused`) : faux Connect qui répond `302`/`307 Location: https://127.0.0.1:<autre port>/…` sur chacune des requêtes (coffre, liste, élément) ⇒ redirection **non suivie**, code 3 `bad-response`, stdout vide, et le second serveur ne reçoit **aucune** connexion, donc aucun en-tête `Authorization`.
-- [ ] Budget du lot : faux Connect avec latence injectée de 1 s par requête ; lot de **2 références sur 2 éléments distincts** ⇒ servi, 4 requêtes (2 coffre + 2 éléments), durée ≤ 9 s ; lot de **10 références** réparties sur 2 éléments ⇒ toujours 4 requêtes (champs regroupés), ≤ 9 s ; lot de 10 références sur **10 éléments distincts** ⇒ budget calculé 20 s (9 + 2 × 7 = 23, plafonné), appel terminé en ≤ 20,5 s, références non servies dans le budget marquées `timeout`. Le calcul `min(20, 9 + 2 × max(0, n − 3))` est aussi testé en unitaire (n = 1, 3, 4, 10).
-- [ ] Délais : faux Connect qui ne répond jamais ⇒ un appel `connect` finit en ≈ 3 s (premier échec de transport) et jamais au-delà de 9,5 s ; faux Connect qui répond en 2,5 s par requête ⇒ servi pour un élément (3 requêtes < 9 s) ; faux `op` qui dort 60 s ⇒ appel `cloud` tué et code 3 `timeout` en ≤ 15,5 s ; `auto` avec les deux ⇒ ≤ 24,5 s (≤ 3 éléments distincts) (tests accélérés par `SECRET_READ_CONNECT_TIMEOUT`/`SECRET_READ_CONNECT_BUDGET`/`SECRET_READ_OP_BUDGET` réduits, plus un test aux valeurs par défaut qui vérifie seulement les constantes 3/9/15).
+- [ ] **Redirections refusées** (test dédié `test_connect_redirect_refused`) : faux Connect qui répond `302`/`307 Location: https://127.0.0.1:<autre port>/…` successivement sur chacune des `1 + 2n` = 3 requêtes d'une lecture simple (recherche du coffre, recherche de l'élément, détail) — un cas par position, les requêtes précédentes répondant normalement ⇒ redirection **non suivie**, code 3 `bad-response`, stdout vide, et le second serveur ne reçoit **aucune** connexion, donc aucun en-tête `Authorization`.
+- [ ] Comptage des requêtes (compteur du faux Connect) : lecture simple (n=1) ⇒ **3** requêtes ; lot de **2 références sur 2 éléments distincts** ⇒ **5** requêtes ; lot de **10 références** réparties sur 2 éléments ⇒ toujours **5** requêtes (champs regroupés) ; jamais plus de `1 + 2n`.
+- [ ] Budget du lot (latence injectée) : à 1 s par requête, n=2 ⇒ servi en ≈ 5 s ≤ 15 s ; **n=2 à 2,5 s par requête ⇒ 5 requêtes = 12,5 s, reste sur Connect** (aucun appel au faux `op`, aucune alerte `fallback`) dans le budget de 15 s ; lot de 10 références sur **10 éléments distincts** à 1 s par requête ⇒ budget 20 s (plafond, `3 + 6 × 10 = 63`), appel terminé en ≤ 20,5 s, références non servies dans le budget marquées `timeout`. La formule `min(20, 3 + 6n)` est testée en unitaire (n=1 ⇒ 9, n=2 ⇒ 15, n=3 ⇒ 20, n=10 ⇒ 20).
+- [ ] Délais : faux Connect qui ne répond jamais ⇒ un appel `connect` finit en ≈ 3 s (premier échec de transport) et jamais au-delà de 9,5 s ; faux Connect qui répond en 2,5 s par requête ⇒ servi pour un élément (n=1 : 3 requêtes = 7,5 s < 9 s) ; faux `op` qui dort 60 s ⇒ appel `cloud` tué et code 3 `timeout` en ≤ 15,5 s ; `auto` avec les deux ⇒ ≤ 24,5 s pour n=1 et ≤ 30,5 s pour n=2 (tests accélérés par `SECRET_READ_CONNECT_TIMEOUT`/`SECRET_READ_CONNECT_BUDGET`/`SECRET_READ_OP_BUDGET` réduits, plus un test aux valeurs par défaut qui vérifie seulement les constantes 3 s/requête, `min(20, 3 + 6n)`, 15 s).
 - [ ] `--batch` : 3 références sur stdin ⇒ 3 entrées `ok: true`, code 0 ; faux Connect arrêté ⇒ **une** seule tentative Connect (compteur de connexions du faux serveur ≤ 1) puis cloud pour tout le lot, **une** seule alerte `fallback` ; argv du faux `op` ne contient jamais une valeur.
 - [ ] **Résultats partiels** : lot de 3 références dont 1 introuvable ⇒ code **4**, 2 entrées `{"ok": true, "value": …}` et 1 entrée `{"ok": false, "reason": "not-found"}` sans clé `value` ; aucune chaîne du corps de réponse du faux Connect (sentinelle) dans stdout/stderr/journal ; lot dont toutes les références échouent ⇒ code 3 ; lot entièrement `Infra-Admin`/coffre hors liste ⇒ code 2.
 - [ ] Journal : fichier créé 0600 dans un répertoire 0700 (vérifié par `os.stat`, umask 022 dans le test) ; journal pré-rempli à 256 KiB ⇒ après un appel, `secret-read.log.1` existe en 0600 et `secret-read.log` est petit.
