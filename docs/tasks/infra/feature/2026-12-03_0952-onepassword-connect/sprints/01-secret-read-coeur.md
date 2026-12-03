@@ -169,56 +169,85 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 
 ## Tasks
 
-- [ ] Écrire d'abord `scripts/test_secret_read.py` (rouge) couvrant les critères ci-dessous.
+- [x] Écrire d'abord `scripts/test_secret_read.py` (rouge) couvrant les critères ci-dessous.
       Les références `Infra-Admin` des tests sont construites par concaténation
       (`"op://" + "Infra-Admin/x/y"`) pour que `scripts/test_secret_refs.py` (sprint 5)
       ne trouve aucune chaîne `op://Infra-Admin` dans le dépôt.
-- [ ] Implémenter l'analyse de référence `op://` (3 ou 4 segments, refus des segments vides, des `..`, des caractères de contrôle).
-- [ ] Implémenter le chargement de configuration (lecture ligne à ligne, validation des valeurs, défauts).
-- [ ] Implémenter le backend Connect (stdlib, TLS, délai, plafond, refus de redirection, validation de l'URL).
-- [ ] Implémenter le backend cloud (`op`, environnement isolé, plafond, délai) et le contexte de session `gui|terminal|none` du mode `desktop`.
-- [ ] Implémenter l'orchestration `connect|cloud|auto` + règles de coffre + codes de sortie.
-- [ ] Implémenter le journal (0600, rotation) et les alertes limitées.
-- [ ] Implémenter `--install-token`, `--status` et `--batch`.
-- [ ] Ajouter le test à `.github/workflows/validate.yml`.
-- [ ] Vérifier la syntaxe sous Python 3.9 si disponible (`uvx --python 3.9 python -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' dot_local/bin/executable_secret-read`) — pas de `py_compile` dans l'arbre source (un `__pycache__` sous `dot_local/bin` serait déployé).
+- [x] Implémenter l'analyse de référence `op://` (3 ou 4 segments, refus des segments vides, des `..`, des caractères de contrôle).
+- [x] Implémenter le chargement de configuration (lecture ligne à ligne, validation des valeurs, défauts).
+- [x] Implémenter le backend Connect (stdlib, TLS, délai, plafond, refus de redirection, validation de l'URL).
+- [x] Implémenter le backend cloud (`op`, environnement isolé, plafond, délai) et le contexte de session `gui|terminal|none` du mode `desktop`.
+- [x] Implémenter l'orchestration `connect|cloud|auto` + règles de coffre + codes de sortie.
+- [x] Implémenter le journal (0600, rotation) et les alertes limitées.
+- [x] Implémenter `--install-token`, `--status` et `--batch`.
+- [x] Ajouter le test à `.github/workflows/validate.yml`.
+- [x] Vérifier la syntaxe sous Python 3.9 si disponible (`uvx --python 3.9 python -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' dot_local/bin/executable_secret-read`) — pas de `py_compile` dans l'arbre source (un `__pycache__` sous `dot_local/bin` serait déployé).
 
 ## Acceptance Criteria
 
-- [ ] **Fermeture par défaut** : `SECRET_READ_CONFIG` pointant vers un fichier absent ⇒ code 3, journal `reason=unconfigured`, stdout vide, faux `op` (qui note ses appels) **jamais** appelé, faux Connect sans aucune requête ; même résultat pour un fichier contenant `OP_BACKEND=bogus`, une ligne sans `=`, ou sans `OP_BACKEND`.
-- [ ] `OP_BACKEND=connect` + faux Connect OK ⇒ valeur sur stdout, code 0, journal `backend=connect result=ok`.
-- [ ] `OP_BACKEND=connect` + faux Connect arrêté ⇒ code 3 en ≤ ~4 s, stdout vide, **faux `op` jamais appelé**, une alerte `connect-down` ; 2ᵉ appel ⇒ pas de 2ᵉ alerte.
-- [ ] `OP_BACKEND=auto` + Connect arrêté + cloud OK ⇒ code 0, journal `backend=cloud-…`, une alerte `fallback` ; 2ᵉ appel dans l'intervalle ⇒ aucune alerte ; intervalle écoulé (`SECRET_READ_ALERT_INTERVAL=0`) ⇒ nouvelle alerte.
-- [ ] `OP_BACKEND=auto` sans `OP_CONNECT_HOST` ⇒ cloud, aucune alerte.
-- [ ] Connect répond 404 élément ⇒ code 4, pas de repli cloud.
-- [ ] Faux `op` qui écrit son `environ` et son `argv` dans un fichier : en mode `desktop`, aucune variable `OP_CONNECT_*`/`OP_SERVICE_ACCOUNT_TOKEN` même si l'appelant les avait exportées ; en mode `service-account`, seule `OP_SERVICE_ACCOUNT_TOKEN` (valeur du fichier) ; jamais le jeton Connect.
-- [ ] Aucune valeur secrète ni jeton (Connect ou compte de service) dans : argv du faux `op`, argv du faux `agent-alert`, stderr, journal — vérifié en cherchant les chaînes sentinelles.
-- [ ] `op://Infra-Admin/x/y` ⇒ code 2, ni Connect ni `op` contactés ; `op://Autre/x/y` ⇒ code 2 ; `op://Private/x/y` sur un hôte `OP_CLOUD_MODE=service-account` ⇒ code 2 ; en `desktop` ⇒ servi par `op`, Connect non contacté.
-- [ ] URL `http://…`, `https://exemple.com`, `https://100.63.0.1` ⇒ code 2 `bad-url` ; `https://x.ts.net`, `https://x.ts.net:8443` et `https://100.100.1.2` acceptés (port explicite autorisé).
-- [ ] Fichier jeton 0644 ou lien symbolique ⇒ refusé (`token-perms`).
-- [ ] `--item` renvoie un JSON `{"fields":[…]}` identique pour Connect et `op` (même élément de test).
-- [ ] `--install-token connect < fichier` ⇒ fichier 0600, contenu exact, rien sur stdout sauf la ligne de confirmation.
-- [ ] Réponse Connect > 64 KiB ou JSON invalide ⇒ code 3 `bad-response`, sortie vide.
-- [ ] **Redirections refusées** (test dédié `test_connect_redirect_refused`) : faux Connect qui répond `302`/`307 Location: https://127.0.0.1:<autre port>/…` successivement sur chacune des `1 + 2n` = 3 requêtes d'une lecture simple (recherche du coffre, recherche de l'élément, détail) — un cas par position, les requêtes précédentes répondant normalement ⇒ redirection **non suivie**, code 3 `bad-response`, stdout vide, et le second serveur ne reçoit **aucune** connexion, donc aucun en-tête `Authorization`.
-- [ ] Comptage des requêtes (compteur du faux Connect) : lecture simple (n=1) ⇒ **3** requêtes ; lot de **2 références sur 2 éléments distincts** ⇒ **5** requêtes ; lot de **10 références** réparties sur 2 éléments ⇒ toujours **5** requêtes (champs regroupés) ; jamais plus de `1 + 2n`.
-- [ ] Budget du lot (latence injectée) : à 1 s par requête, n=2 ⇒ servi en ≈ 5 s ≤ 15 s ; **n=2 à 2,5 s par requête ⇒ 5 requêtes = 12,5 s, reste sur Connect** (aucun appel au faux `op`, aucune alerte `fallback`) dans le budget de 15 s ; lot de 10 références sur **10 éléments distincts** à 1 s par requête ⇒ budget 20 s (plafond, `3 + 6 × 10 = 63`), appel terminé en ≤ 20,5 s, références non servies dans le budget marquées `timeout`. La formule `min(20, 3 + 6n)` est testée en unitaire (n=1 ⇒ 9, n=2 ⇒ 15, n=3 ⇒ 20, n=10 ⇒ 20).
-- [ ] Délais : faux Connect qui ne répond jamais ⇒ un appel `connect` finit en ≈ 3 s (premier échec de transport) et jamais au-delà de 9,5 s ; faux Connect qui répond en 2,5 s par requête ⇒ servi pour un élément (n=1 : 3 requêtes = 7,5 s < 9 s) ; faux `op` qui dort 60 s ⇒ appel `cloud` tué et code 3 `timeout` en ≤ 15,5 s ; `auto` avec les deux ⇒ ≤ 24,5 s pour n=1 et ≤ 30,5 s pour n=2 (tests accélérés par `SECRET_READ_CONNECT_TIMEOUT`/`SECRET_READ_CONNECT_BUDGET`/`SECRET_READ_OP_BUDGET` réduits, plus un test aux valeurs par défaut qui vérifie seulement les constantes 3 s/requête, `min(20, 3 + 6n)`, 15 s).
-- [ ] `--batch` : 3 références sur stdin ⇒ 3 entrées `ok: true`, code 0 ; faux Connect arrêté ⇒ **une** seule tentative Connect (compteur de connexions du faux serveur ≤ 1) puis cloud pour tout le lot, **une** seule alerte `fallback` ; argv du faux `op` ne contient jamais une valeur.
-- [ ] **Résultats partiels** : lot de 3 références dont 1 introuvable ⇒ code **4**, 2 entrées `{"ok": true, "value": …}` et 1 entrée `{"ok": false, "reason": "not-found"}` sans clé `value` ; aucune chaîne du corps de réponse du faux Connect (sentinelle) dans stdout/stderr/journal ; lot dont toutes les références échouent ⇒ code 3 ; lot entièrement `Infra-Admin`/coffre hors liste ⇒ code 2.
-- [ ] Journal : fichier créé 0600 dans un répertoire 0700 (vérifié par `os.stat`, umask 022 dans le test) ; journal pré-rempli à 256 KiB ⇒ après un appel, `secret-read.log.1` existe en 0600 et `secret-read.log` est petit.
-- [ ] `ALERTS=0` + Connect arrêté en `auto` et en `connect` ⇒ le faux `agent-alert` (qui note ses appels) n'est **jamais** invoqué, aucun fichier `alert-*.stamp` créé.
-- [ ] **Session `terminal`** (`SECRET_READ_SESSION=terminal`, puis cas réel `SSH_CONNECTION=1.2.3.4 1 5.6.7.8 22` sous un pty `pty.fork`) : le faux `op` reçoit `OP_BIOMETRIC_UNLOCK_ENABLED=false` même si l'appelant avait exporté `true`, et `OP_SESSION_x` hérité ; faux `op whoami` en échec ⇒ code 3 `signin-required`, stderr contient `op signin`, `op read` jamais appelé.
-- [ ] **Session `none`** (sous-processus sans terminal de contrôle : `start_new_session=True`, stdin/stdout/stderr redirigés) en `desktop` ⇒ faux `op` **jamais** appelé, code 3 `no-session` ; en `auto` avec faux Connect OK ⇒ servi par Connect, rien d'autre.
-- [ ] **Session `gui`** (`SECRET_READ_SESSION=gui`) ⇒ `OP_BIOMETRIC_UNLOCK_ENABLED` absent de l'environnement du faux `op` (sauf si l'appelant l'avait mis), pas de `op whoami` préalable.
-- [ ] Le code s'analyse (`ast.parse`) sous 3.9 ; aucun `match`, aucune annotation PEP 604 évaluée à l'exécution.
+- [x] **Fermeture par défaut** : `SECRET_READ_CONFIG` pointant vers un fichier absent ⇒ code 3, journal `reason=unconfigured`, stdout vide, faux `op` (qui note ses appels) **jamais** appelé, faux Connect sans aucune requête ; même résultat pour un fichier contenant `OP_BACKEND=bogus`, une ligne sans `=`, ou sans `OP_BACKEND`.
+- [x] `OP_BACKEND=connect` + faux Connect OK ⇒ valeur sur stdout, code 0, journal `backend=connect result=ok`.
+- [x] `OP_BACKEND=connect` + faux Connect arrêté ⇒ code 3 en ≤ ~4 s, stdout vide, **faux `op` jamais appelé**, une alerte `connect-down` ; 2ᵉ appel ⇒ pas de 2ᵉ alerte.
+- [x] `OP_BACKEND=auto` + Connect arrêté + cloud OK ⇒ code 0, journal `backend=cloud-…`, une alerte `fallback` ; 2ᵉ appel dans l'intervalle ⇒ aucune alerte ; intervalle écoulé (`SECRET_READ_ALERT_INTERVAL=0`) ⇒ nouvelle alerte.
+- [x] `OP_BACKEND=auto` sans `OP_CONNECT_HOST` ⇒ cloud, aucune alerte.
+- [x] Connect répond 404 élément ⇒ code 4, pas de repli cloud.
+- [x] Faux `op` qui écrit son `environ` et son `argv` dans un fichier : en mode `desktop`, aucune variable `OP_CONNECT_*`/`OP_SERVICE_ACCOUNT_TOKEN` même si l'appelant les avait exportées ; en mode `service-account`, seule `OP_SERVICE_ACCOUNT_TOKEN` (valeur du fichier) ; jamais le jeton Connect.
+- [x] Aucune valeur secrète ni jeton (Connect ou compte de service) dans : argv du faux `op`, argv du faux `agent-alert`, stderr, journal — vérifié en cherchant les chaînes sentinelles.
+- [x] `op://Infra-Admin/x/y` ⇒ code 2, ni Connect ni `op` contactés ; `op://Autre/x/y` ⇒ code 2 ; `op://Private/x/y` sur un hôte `OP_CLOUD_MODE=service-account` ⇒ code 2 ; en `desktop` ⇒ servi par `op`, Connect non contacté.
+- [x] URL `http://…`, `https://exemple.com`, `https://100.63.0.1` ⇒ code 2 `bad-url` ; `https://x.ts.net`, `https://x.ts.net:8443` et `https://100.100.1.2` acceptés (port explicite autorisé).
+- [x] Fichier jeton 0644 ou lien symbolique ⇒ refusé (`token-perms`).
+- [x] `--item` renvoie un JSON `{"fields":[…]}` identique pour Connect et `op` (même élément de test).
+- [x] `--install-token connect < fichier` ⇒ fichier 0600, contenu exact, rien sur stdout sauf la ligne de confirmation.
+- [x] Réponse Connect > 64 KiB ou JSON invalide ⇒ code 3 `bad-response`, sortie vide.
+- [x] **Redirections refusées** (test dédié `test_connect_redirect_refused`) : faux Connect qui répond `302`/`307 Location: https://127.0.0.1:<autre port>/…` successivement sur chacune des `1 + 2n` = 3 requêtes d'une lecture simple (recherche du coffre, recherche de l'élément, détail) — un cas par position, les requêtes précédentes répondant normalement ⇒ redirection **non suivie**, code 3 `bad-response`, stdout vide, et le second serveur ne reçoit **aucune** connexion, donc aucun en-tête `Authorization`.
+- [x] Comptage des requêtes (compteur du faux Connect) : lecture simple (n=1) ⇒ **3** requêtes ; lot de **2 références sur 2 éléments distincts** ⇒ **5** requêtes ; lot de **10 références** réparties sur 2 éléments ⇒ toujours **5** requêtes (champs regroupés) ; jamais plus de `1 + 2n`.
+- [x] Budget du lot (latence injectée) : à 1 s par requête, n=2 ⇒ servi en ≈ 5 s ≤ 15 s ; **n=2 à 2,5 s par requête ⇒ 5 requêtes = 12,5 s, reste sur Connect** (aucun appel au faux `op`, aucune alerte `fallback`) dans le budget de 15 s ; lot de 10 références sur **10 éléments distincts** à 1 s par requête ⇒ budget 20 s (plafond, `3 + 6 × 10 = 63`), appel terminé en ≤ 20,5 s, références non servies dans le budget marquées `timeout`. La formule `min(20, 3 + 6n)` est testée en unitaire (n=1 ⇒ 9, n=2 ⇒ 15, n=3 ⇒ 20, n=10 ⇒ 20).
+- [x] Délais : faux Connect qui ne répond jamais ⇒ un appel `connect` finit en ≈ 3 s (premier échec de transport) et jamais au-delà de 9,5 s ; faux Connect qui répond en 2,5 s par requête ⇒ servi pour un élément (n=1 : 3 requêtes = 7,5 s < 9 s) ; faux `op` qui dort 60 s ⇒ appel `cloud` tué et code 3 `timeout` en ≤ 15,5 s ; `auto` avec les deux ⇒ ≤ 24,5 s pour n=1 et ≤ 30,5 s pour n=2 (tests accélérés par `SECRET_READ_CONNECT_TIMEOUT`/`SECRET_READ_CONNECT_BUDGET`/`SECRET_READ_OP_BUDGET` réduits, plus un test aux valeurs par défaut qui vérifie seulement les constantes 3 s/requête, `min(20, 3 + 6n)`, 15 s).
+- [x] `--batch` : 3 références sur stdin ⇒ 3 entrées `ok: true`, code 0 ; faux Connect arrêté ⇒ **une** seule tentative Connect (compteur de connexions du faux serveur ≤ 1) puis cloud pour tout le lot, **une** seule alerte `fallback` ; argv du faux `op` ne contient jamais une valeur.
+- [x] **Résultats partiels** : lot de 3 références dont 1 introuvable ⇒ code **4**, 2 entrées `{"ok": true, "value": …}` et 1 entrée `{"ok": false, "reason": "not-found"}` sans clé `value` ; aucune chaîne du corps de réponse du faux Connect (sentinelle) dans stdout/stderr/journal ; lot dont toutes les références échouent ⇒ code 3 ; lot entièrement `Infra-Admin`/coffre hors liste ⇒ code 2.
+- [x] Journal : fichier créé 0600 dans un répertoire 0700 (vérifié par `os.stat`, umask 022 dans le test) ; journal pré-rempli à 256 KiB ⇒ après un appel, `secret-read.log.1` existe en 0600 et `secret-read.log` est petit.
+- [x] `ALERTS=0` + Connect arrêté en `auto` et en `connect` ⇒ le faux `agent-alert` (qui note ses appels) n'est **jamais** invoqué, aucun fichier `alert-*.stamp` créé.
+- [x] **Session `terminal`** (`SECRET_READ_SESSION=terminal`, puis cas réel `SSH_CONNECTION=1.2.3.4 1 5.6.7.8 22` sous un pty `pty.fork`) : le faux `op` reçoit `OP_BIOMETRIC_UNLOCK_ENABLED=false` même si l'appelant avait exporté `true`, et `OP_SESSION_x` hérité ; faux `op whoami` en échec ⇒ code 3 `signin-required`, stderr contient `op signin`, `op read` jamais appelé.
+- [x] **Session `none`** (sous-processus sans terminal de contrôle : `start_new_session=True`, stdin/stdout/stderr redirigés) en `desktop` ⇒ faux `op` **jamais** appelé, code 3 `no-session` ; en `auto` avec faux Connect OK ⇒ servi par Connect, rien d'autre.
+- [x] **Session `gui`** (`SECRET_READ_SESSION=gui`) ⇒ `OP_BIOMETRIC_UNLOCK_ENABLED` absent de l'environnement du faux `op` (sauf si l'appelant l'avait mis), pas de `op whoami` préalable.
+- [x] Le code s'analyse (`ast.parse`) sous 3.9 ; aucun `match`, aucune annotation PEP 604 évaluée à l'exécution.
 
 ## Verification
 
-- [ ] `python3 scripts/test_secret_read.py`
-- [ ] `python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' dot_local/bin/executable_secret-read`
-- [ ] `grep -q 'Infra-Admin' dot_local/bin/executable_secret-read && grep -q SECRET_READ_ALERT_INTERVAL dot_local/bin/executable_secret-read`
-- [ ] `! grep -nE 'CERT_NONE|check_hostname *= *False|shell *= *True' dot_local/bin/executable_secret-read`
+- [x] `python3 scripts/test_secret_read.py`
+- [x] `python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' dot_local/bin/executable_secret-read`
+- [x] `grep -q 'Infra-Admin' dot_local/bin/executable_secret-read && grep -q SECRET_READ_ALERT_INTERVAL dot_local/bin/executable_secret-read`
+- [x] `! grep -nE 'CERT_NONE|check_hostname *= *False|shell *= *True' dot_local/bin/executable_secret-read`
 
 ## Agent Notes
 
-(Rempli par l'exécutant.)
+(Rempli par l'exécutant, sprint 1.)
+
+### Decisions
+
+- **Hook de test TLS** : `SECRET_READ_CA_FILE` (spec) + `SECRET_READ_CONNECT_ADDR` (ajout test-only). Le faux Connect écoute sur 127.0.0.1 alors que l'URL doit rester `https://fake.ts.net:<port>` (validation d'URL intacte, TLS vérifié avec la CA du test). `SECRET_READ_CONNECT_ADDR` n'est honoré que si `SECRET_READ_CA_FILE` est aussi posé (jamais de contournement de la vérification : le jeton ne part qu'à un détenteur d'un certificat valide pour l'hôte).
+- **Motifs ajoutés au vocabulaire** : `bad-ref` (référence malformée), `no-session`, `signin-required` (déjà cités par la spec dans le texte), `unconfigured` aussi pour `connect` sans hôte. Journal : une ligne par tentative et par référence (ex. `backend=connect ... result=fail reason=unreachable` puis `backend=cloud-desktop ... result=ok`).
+- **Classification de la sortie d'erreur d'`op`** : stderr est capturé (plafonné) uniquement pour reconnaître « introuvable » (code 4) ou « non connecté » ; jamais relayé, jamais journalisé. Sans cela, un élément absent côté `op` serait indiscernable d'une panne.
+- **Auto + jeton Connect** : jeton absent ⇒ Connect « non configuré » (cloud direct, sans alerte) ; jeton présent mais mode/lien invalide (`token-perms`) ⇒ échec Connect (repli + alerte). En mode `connect`, hôte vide ⇒ code 3 `unconfigured` + alerte `connect-down` ; jeton absent ⇒ `auth`.
+- **URL invalide** (`bad-url`) vérifiée avant tout réseau, seulement si le backend est `connect`/`auto` et l'hôte non vide (backend `cloud` ignore l'hôte). Segments `vault`/`item` commençant par `-` refusés (évite une option pour `op item get`).
+- **Codes `--batch`** : 0 tout servi ; 4 si au moins une servie et au moins une non ; 2 si tout refusé ; sinon 3 (y compris « tout introuvable », conformément à « 3 si aucune »). Lecture simple : `not-found` ⇒ 4.
+- Alerte texte préfixé par le type (`fallback:` / `connect-down:`), hôte court en tête, référence autorisée, aucun jeton ni valeur. Heartbeat de `--status` lu sans validation JSON.
+- Proxies d'environnement ignorés (`ProxyHandler({})`) : le jeton ne transite jamais par un proxy.
+- `--backend` en CLI ne sert qu'après un fichier de config valide (fail closed inchangé) ; le mode cloud reste celui du fichier.
+
+### Assumptions
+
+- 🟢 Sortie plafonnée de `op` lue en flux avec kill au dépassement ; Connect : lecture de 64 KiB + 1 octet.
+- 🟡 Les marqueurs d'erreur d'`op` (« isn't an item », « not found », « not signed in »…) couvrent les messages réels de `op` 2.x ; à confirmer au sprint 0/essais réels (BLOCKED live infra, voir ci-dessous).
+- 🟡 Le filtre SCIM Connect `title eq "…"` échappe `\` et `"` ; syntaxe réelle à confirmer contre un vrai serveur Connect.
+- 🟢 Python 3.9.25 réel installé par `uv python install 3.9` : suite complète verte (52 tests).
+
+### Issues / BLOCKED (live infra)
+
+- Aucun critère d'acceptation n'exige l'infra réelle ; tout est couvert par faux `op`/faux Connect/faux `agent-alert`. Les essais réels (vrai Connect via `tailscale serve`, vrai `op` desktop/SA, pty avec la vraie application 1Password) restent BLOCKED (live infra), à faire au sprint 0 manuel.
+- Le test pty émet un `DeprecationWarning` (fork multi-thread) : sans effet, le fils fait `execve` aussitôt.
+- Aucun fichier hors périmètre n'a nécessité de modification.
+
+### Anti-Goodhart
+
+Les tests vérifient des comportements observables (compteurs de requêtes/connexions du faux serveur, environ et argv réellement reçus par le faux `op`, modes et rotation de fichiers via `os.stat`, absence de sentinelles dans stderr/journal/argv). Le chemin pty `SSH_CONNECTION` et le cas « sans terminal de contrôle » (`start_new_session`) utilisent de vrais processus. Limite : les durées par défaut ne sont testées en réel que pour le cas « Connect muet » (3 s) ; les budgets 9/15/20/15 s sont vérifiés par formule et à échelle réduite.
