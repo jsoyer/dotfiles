@@ -44,16 +44,16 @@
         "title": "Portée de chaque jeton Connect et du compte de service = Infra lecture seule (preuve sans valeur)",
         "owner": "user",
         "blocks": "merge to main",
-        "status": "partial",
-        "evidence": "2026-12-03 : un seul serveur Connect (pi-connect, ACTIVE) ; `op connect vault grant --vault Infra` OK. Reste : Jérôme confirme dans la console web que pi-connect n'a QUE Infra (la CLI ne liste pas les coffres accordés). Jetons par hôte créés au déploiement."
+        "status": "done",
+        "evidence": "2026-12-03 : un seul serveur Connect (pi-connect, ACTIVE) ; `op connect vault grant --vault Infra` OK ; Jérôme a confirmé dans la console web que pi-connect n'a accès qu'à Infra. Jetons par hôte (Infra,r) créés au déploiement."
       },
       {
         "id": "G6",
         "title": "Infra-Admin accordé à aucun jeton, serveur Connect ni compte de service",
         "owner": "user",
         "blocks": "merge to main",
-        "status": "policy_confirmed",
-        "evidence": "2026-12-03 : règle confirmée par Jérôme. Vérification effective faite avec G5 (liste des coffres du serveur Connect = Infra seul)."
+        "status": "done",
+        "evidence": "2026-12-03 : règle confirmée par Jérôme ; Infra-Admin n'existe pas encore ; pi-connect n'a accès qu'à Infra (console web). Aucun compte de service ni jeton machine créé à ce jour."
       },
       {
         "id": "G7",
