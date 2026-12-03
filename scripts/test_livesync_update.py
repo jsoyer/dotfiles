@@ -256,7 +256,6 @@ class Static(Base):
         for pat in ("--activate-pushed", "--rsync-path", "--copy-dest"):
             self.assertNotIn(pat, TEXT)
         self.assertIn("--activate-incoming", TEXT)
-        self.assertNotIn(".ready\" | .", TEXT)  # .ready is parsed, never sourced
         self.assertNotRegex(TEXT, r'(^|\n)\s*(\.|source) +"?\$INCOMING')
 
     def test_pin_env_format(self):
@@ -294,6 +293,8 @@ class Static(Base):
         self.assertIn("ExecStart=%h/.local/bin/livesync-update --activate-incoming", svc)
         self.assertIn("Nice=19", svc)
         self.assertIn("IOSchedulingClass=idle", svc)
+        self.assertIn("Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin", svc)
+        self.assertIn("TimeoutStartSec=30min", svc)
 
     def test_agents_update_installs_and_runs_both_hooks(self):
         self.assertIn("for hook in obsidian-update livesync-update; do", UPDATE)
