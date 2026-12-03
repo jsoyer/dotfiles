@@ -211,12 +211,19 @@ def main():
     global URL
     os.umask(0o077)
     URL = os.environ.get("MCP_URL") or default_url()
+    # URL and key are interpolated into TOML/YAML strings (hermes is not re-parsed):
+    # refuse quotes, backslashes, whitespace and control characters up front.
+    if not re.fullmatch(r"https?://[!#-\[\]-~]+", URL):
+        sys.exit("mcp-add: MCP_URL must be http(s):// without quotes, backslashes or spaces")
     key = ""
     if not CHECK:
         key = os.environ.get("MCP_KEY") or (sys.stdin.read() if not sys.stdin.isatty() else "")
         key = key.strip()
         if not key:
-            sys.exit("mcp-add: no key (pipe it on stdin or set PROXMOX_MCP_KEY)")
+            sys.exit("mcp-add: no key (pipe it on stdin or set MCP_KEY)")
+        if not re.fullmatch(r"[!#-\[\]-~]+", key):
+            sys.exit("mcp-add: key contains quotes, backslashes, spaces or non-ASCII "
+                     "characters; refusing to write it into agent configs")
     auth = f"Bearer {key}"
     hdr = {"Authorization": auth}
     if not CHECK:

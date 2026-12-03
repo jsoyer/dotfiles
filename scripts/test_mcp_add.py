@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tests for dot_local/bin/executable_mcp-add and the proxmox-mcp-add wrapper (fake $HOME)."""
+
 import datetime
 import json
-import os
 import stat
 import subprocess
 import sys
@@ -30,7 +30,9 @@ class McpAdd(unittest.TestCase):
         (self.h / ".vibe").mkdir()
         (self.h / ".vibe/config.toml").write_text('model = "x"\nmcp_servers = []\n')
         (self.h / ".hermes").mkdir()
-        (self.h / ".hermes/config.yaml").write_text("model: x\nmcp_servers:\n  other:\n    url: \"u\"\n")
+        (self.h / ".hermes/config.yaml").write_text(
+            'model: x\nmcp_servers:\n  other:\n    url: "u"\n'
+        )
         (self.h / ".grok").mkdir()
         (self.h / ".grok/config.toml").write_text("")
 
@@ -38,40 +40,64 @@ class McpAdd(unittest.TestCase):
         self.tmp.cleanup()
 
     def env(self, **extra):
-        e = {"HOME": str(self.h), "PATH": f"{self.bin}:/usr/bin:/bin",
-             "MCP_NAME": "obsidian-jsoyer", "MCP_URL": "https://obsidian-mcp.example.ts.net/jsoyer/mcp"}
+        e = {
+            "HOME": str(self.h),
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "MCP_NAME": "obsidian-jsoyer",
+            "MCP_URL": "https://obsidian-mcp.example.ts.net/jsoyer/mcp",
+        }
         e.update(extra)
         return e
 
     def run_tool(self, *args, key=KEY, tool=TOOL, **env):
-        return subprocess.run([sys.executable, str(tool), *args], input=key, env=self.env(**env),
-                              capture_output=True, text=True)
+        return subprocess.run(
+            [sys.executable, str(tool), *args],
+            input=key,
+            env=self.env(**env),
+            capture_output=True,
+            text=True,
+        )
 
     def test_adds_everywhere_then_idempotent(self):
         r = self.run_tool()
         self.assertEqual(r.returncode, 0, r.stderr)
         url = "https://obsidian-mcp.example.ts.net/jsoyer/mcp"
-        claude = json.loads((self.h / ".claude.json").read_text())["mcpServers"]["obsidian-jsoyer"]
-        self.assertEqual(claude, {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {KEY}"}})
+        claude = json.loads((self.h / ".claude.json").read_text())["mcpServers"][
+            "obsidian-jsoyer"
+        ]
+        self.assertEqual(
+            claude,
+            {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {KEY}"}},
+        )
         codex = tomllib.loads((self.h / ".codex/config.toml").read_text())
         self.assertEqual(codex["mcp_servers"]["obsidian-jsoyer"]["url"], url)
         oc = json.loads((self.h / ".config/opencode/opencode.json").read_text())
         self.assertEqual(oc["mcp"]["obsidian-jsoyer"]["type"], "remote")
         vibe = tomllib.loads((self.h / ".vibe/config.toml").read_text())
-        self.assertEqual([s["name"] for s in vibe["mcp_servers"]], ["obsidian-jsoyer"])  # [] replaced
+        self.assertEqual(
+            [s["name"] for s in vibe["mcp_servers"]], ["obsidian-jsoyer"]
+        )  # [] replaced
         hermes = (self.h / ".hermes/config.yaml").read_text()
-        self.assertIn("mcp_servers:\n  obsidian-jsoyer:\n", hermes)     # inserted in the block
-        self.assertIn("  other:\n", hermes)                               # existing entry kept
+        self.assertIn(
+            "mcp_servers:\n  obsidian-jsoyer:\n", hermes
+        )  # inserted in the block
+        self.assertIn("  other:\n", hermes)  # existing entry kept
         self.assertEqual(hermes.count("mcp_servers:"), 1)
         for rel in (".claude.json", ".codex/config.toml", ".vibe/config.toml"):
             self.assertEqual(stat.S_IMODE((self.h / rel).stat().st_mode), 0o600, rel)
         kd = self.h / ".config/mcp-keys"
-        self.assertEqual((kd / "obsidian-jsoyer.key").read_text(), KEY)  # no trailing newline
+        self.assertEqual(
+            (kd / "obsidian-jsoyer.key").read_text(), KEY
+        )  # no trailing newline
         self.assertEqual((kd / "obsidian-jsoyer.url").read_text(), url)
         self.assertEqual(stat.S_IMODE(kd.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((kd / "obsidian-jsoyer.key").stat().st_mode), 0o600)
+        self.assertEqual(
+            stat.S_IMODE((kd / "obsidian-jsoyer.key").stat().st_mode), 0o600
+        )
         stamp = datetime.date.today().strftime("%Y%m%d")
-        self.assertEqual((self.h / f".claude.json.bak-mcp-obsidian-jsoyer-{stamp}").read_text(), "{}")
+        self.assertEqual(
+            (self.h / f".claude.json.bak-mcp-obsidian-jsoyer-{stamp}").read_text(), "{}"
+        )
         r2 = self.run_tool()
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertNotIn("added", r2.stdout)
@@ -90,14 +116,19 @@ class McpAdd(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
     def test_missing_name_refused(self):
-        r = subprocess.run([sys.executable, str(TOOL)], input=KEY, capture_output=True, text=True,
-                           env={"HOME": str(self.h), "PATH": "/usr/bin:/bin"})
+        r = subprocess.run(
+            [sys.executable, str(TOOL)],
+            input=KEY,
+            capture_output=True,
+            text=True,
+            env={"HOME": str(self.h), "PATH": "/usr/bin:/bin"},
+        )
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("MCP_NAME", r.stderr)
 
     def test_chezmoi_managed_opencode_left_to_the_template(self):
         cz = self.bin / "chezmoi"
-        cz.write_text("#!/bin/sh\n[ \"$1\" = source-path ] && exit 0\nexit 1\n")
+        cz.write_text('#!/bin/sh\n[ "$1" = source-path ] && exit 0\nexit 1\n')
         cz.chmod(0o755)
         r = self.run_tool()
         self.assertIn("managed by chezmoi", r.stdout)
@@ -112,16 +143,44 @@ class McpAdd(unittest.TestCase):
         self.assertFalse((self.h / ".config/mcp-keys").exists())
         self.assertEqual((self.h / ".claude.json").read_text(), "{}")
 
+    def test_unsafe_key_or_url_refused_before_any_write(self):
+        before = (self.h / ".hermes/config.yaml").read_text()
+        for kw in (
+            {"key": 'ab"cd'},
+            {"key": "ab\\cd"},
+            {"key": "ab cd"},
+            {"MCP_URL": 'https://x.ts.net/"evil'},
+            {"MCP_URL": "ftp://x/mcp"},
+        ):
+            key = kw.pop("key", KEY)
+            r = self.run_tool(key=key, **kw)
+            self.assertNotEqual(r.returncode, 0, kw or key)
+            self.assertNotIn(KEY, r.stderr)
+        self.assertEqual((self.h / ".hermes/config.yaml").read_text(), before)
+        self.assertEqual((self.h / ".claude.json").read_text(), "{}")
+        self.assertFalse((self.h / ".config/mcp-keys").exists())
+
+    def test_no_key_message_names_mcp_key(self):
+        r = self.run_tool(key="")
+        self.assertIn("MCP_KEY", r.stderr)
+        self.assertNotIn("set PROXMOX_MCP_KEY)", r.stderr)
+
     def test_hermes_same_url_other_name(self):
         url = "https://obsidian-mcp.example.ts.net/jsoyer/mcp"
-        (self.h / ".hermes/config.yaml").write_text(f"mcp_servers:\n  other:\n    url: \"{url}\"\n")
+        (self.h / ".hermes/config.yaml").write_text(
+            f'mcp_servers:\n  other:\n    url: "{url}"\n'
+        )
         r = self.run_tool()
         self.assertIn("hermes    added", r.stdout)
         r = self.run_tool()
         self.assertIn("hermes    present", r.stdout)
 
     def test_proxmox_wrapper(self):
-        r = self.run_tool(tool=WRAPPER, MCP_NAME="ignored", PROXMOX_MCP_URL="https://proxmox-mcp.x.ts.net/mcp")
+        r = self.run_tool(
+            tool=WRAPPER,
+            MCP_NAME="ignored",
+            PROXMOX_MCP_URL="https://proxmox-mcp.x.ts.net/mcp",
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         claude = json.loads((self.h / ".claude.json").read_text())["mcpServers"]
         self.assertIn("proxmox", claude)
