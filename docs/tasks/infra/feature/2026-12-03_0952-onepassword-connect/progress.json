@@ -107,14 +107,14 @@
       "id": 3,
       "file": "sprints/03-config-generee-infra.md",
       "title": "Configuration générée depuis Infra",
-      "status": "not_started",
+      "status": "in_progress",
       "depends_on": [
         1,
         2
       ],
       "batch": 3,
       "model": "sonnet",
-      "branch": null,
+      "branch": "sprint/op-connect-s3",
       "merged": false,
       "gates": [
         "G2",
@@ -125,14 +125,14 @@
       "id": 4,
       "file": "sprints/04-fleet-infra-windows.md",
       "title": "Fleet sur Infra et contrat Windows",
-      "status": "not_started",
+      "status": "in_progress",
       "depends_on": [
         1,
         2
       ],
       "batch": 3,
       "model": "sonnet",
-      "branch": null,
+      "branch": "sprint/op-connect-s4",
       "merged": false,
       "review": "required: Jérôme (authorized_keys source change) before merge to main",
       "gates": [
