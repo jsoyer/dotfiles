@@ -12,6 +12,8 @@
 #   - ALWAYS exits 0 — cleanup is best-effort, never blocks
 #   - Skips if PROJECT_DIR is $HOME or /root
 #   - Skips if not a git repository
+#   - NEVER removes a worktree whose branch tip equals the main HEAD (no commits
+#     of its own yet) or that is younger than CLEANUP_WORKTREES_MIN_AGE_HOURS (24)
 
 # Cleanup hook crashes should never block — always exit 0
 trap 'echo "HOOK WARNING: cleanup-worktrees.sh crashed at line $LINENO" >&2; exit 0' ERR
@@ -25,6 +27,13 @@ source ~/.claude/hooks/lib/stop-guard.sh 2>/dev/null || true
 # ─── CONFIGURATION ─────────────────────────────────────────────────────
 
 HOOK_NAME="cleanup-worktrees"
+
+# A worktree younger than this many hours is never removed (an agent may be
+# about to use it). Override with CLEANUP_WORKTREES_MIN_AGE_HOURS (0 disables).
+MIN_AGE_HOURS="${CLEANUP_WORKTREES_MIN_AGE_HOURS:-24}"
+case "$MIN_AGE_HOURS" in
+  ''|*[!0-9]*) MIN_AGE_HOURS=24 ;;
+esac
 
 # ─── READ STDIN INPUT ──────────────────────────────────────────────────
 
@@ -93,15 +102,54 @@ fi
 
 # ─── WORKTREE PROCESSOR (shared logic for loop body and final-entry case) ──
 
+# worktree_age_seconds PATH
+# Prints the age of the worktree in seconds, from the mtime of the `gitdir`
+# file in its admin dir (written when the worktree is created). Works with GNU
+# and BSD/macOS stat. Prints nothing if the age cannot be determined.
+worktree_age_seconds() {
+  local admin_dir gitdir_file mtime now
+  admin_dir=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+  gitdir_file="$admin_dir/gitdir"
+  [ -f "$gitdir_file" ] || return 0
+  mtime=$(stat -c %Y "$gitdir_file" 2>/dev/null || stat -f %m "$gitdir_file" 2>/dev/null) || return 0
+  case "$mtime" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  now=$(date +%s)
+  echo $((now - mtime))
+}
+
 # process_worktree PATH BRANCH
 # Checks if the worktree at PATH with BRANCH is merged and safe to remove.
 # Updates REMOVED_COUNT and WARNED_COUNT globals.
 process_worktree() {
   local wt_path="$1" wt_branch="$2"
-  local main_head wt_dirty
+  local main_head wt_dirty wt_tip wt_age
 
   # Check if branch is merged into HEAD of main worktree
   main_head=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || echo "")
+
+  # Never remove a worktree with no commits of its own yet: its tip equals the
+  # main HEAD, so it always looks "merged" while an agent may be about to use it.
+  wt_tip=$(git -C "$PROJECT_DIR" rev-parse "refs/heads/$wt_branch" 2>/dev/null || echo "")
+  if [ -n "$main_head" ] && [ "$wt_tip" = "$main_head" ]; then
+    log_hook_event "$HOOK_NAME" "kept-fresh" "$wt_path (branch: $wt_branch) tip equals main HEAD — no commits of its own yet"
+    return 0
+  fi
+
+  # Never remove a worktree younger than the age threshold.
+  if [ "$MIN_AGE_HOURS" -gt 0 ]; then
+    wt_age=$(worktree_age_seconds "$wt_path")
+    if [ -z "$wt_age" ]; then
+      log_hook_event "$HOOK_NAME" "kept-unknown-age" "$wt_path (branch: $wt_branch) — creation time unavailable"
+      return 0
+    fi
+    if [ "$wt_age" -lt $((MIN_AGE_HOURS * 3600)) ]; then
+      log_hook_event "$HOOK_NAME" "kept-young" "$wt_path (branch: $wt_branch) is ${wt_age}s old, under ${MIN_AGE_HOURS}h threshold"
+      return 0
+    fi
+  fi
+
   if [ -n "$main_head" ] && git -C "$PROJECT_DIR" merge-base --is-ancestor "$wt_branch" HEAD 2>/dev/null; then
     # Branch is merged — check worktree is clean before removing
     wt_dirty=$(git -C "$wt_path" status --porcelain 2>/dev/null || echo "")
