@@ -1,0 +1,73 @@
+{
+  "prd": "docs/tasks/infra/feature/2026-12-03_0952-onepassword-connect/spec.md",
+  "created": "2026-12-03T09:52:00+01:00",
+  "sprint_0": {
+    "title": "Préparation manuelle (Jérôme) : coffres Infra / Infra-Admin, copies des éléments machine, serveur Connect sur le tailnet, jetons par hôte, compte de service opt-in, données op_* sur les hôtes existants",
+    "status": "not_started",
+    "owner": "user",
+    "checklist": "spec.md §20.1"
+  },
+  "sprints": [
+    {
+      "id": 1,
+      "file": "sprints/01-secret-read-coeur.md",
+      "title": "Lecteur unique secret-read",
+      "status": "not_started",
+      "depends_on": [],
+      "batch": 1,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 2,
+      "file": "sprints/02-donnees-chezmoi-op-backend.md",
+      "title": "Données chezmoi op_backend et configuration par hôte",
+      "status": "not_started",
+      "depends_on": [1],
+      "batch": 2,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 3,
+      "file": "sprints/03-config-generee-infra.md",
+      "title": "Configuration générée depuis Infra",
+      "status": "not_started",
+      "depends_on": [1, 2],
+      "batch": 3,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    },
+    {
+      "id": 4,
+      "file": "sprints/04-fleet-infra-windows.md",
+      "title": "Fleet sur Infra et contrat Windows",
+      "status": "not_started",
+      "depends_on": [1, 2],
+      "batch": 3,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false,
+      "review": "required: Jérôme (authorized_keys source change) before merge to main"
+    },
+    {
+      "id": 5,
+      "file": "sprints/05-garde-fous-docs-bascule.md",
+      "title": "Garde-fous dépôt, documentation, bascule",
+      "status": "not_started",
+      "depends_on": [3, 4],
+      "batch": 4,
+      "model": "sonnet",
+      "branch": null,
+      "merged": false
+    }
+  ],
+  "follow_ups": [
+    "Plan LiveSync (build-candidate/livesync-cli-v2) : LiveSync-Noxys/Jsoyer dans Infra, lus via secret-read --item ; LiveSync-Varonis reste Private (spec §20.3)",
+    "Checklist locale .artifacts/reports/2026-12-02_checklist-manuelle.md, section Telegram -> op://Infra/Telegram (fichier ignoré, ne pas committer)",
+    "Après bascule complète (spec §20.2 étape 7) : supprimer les copies Private des éléments machine"
+  ]
+}

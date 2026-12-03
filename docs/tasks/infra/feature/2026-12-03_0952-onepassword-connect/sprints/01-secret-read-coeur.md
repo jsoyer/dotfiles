@@ -1,0 +1,172 @@
+# Sprint 1 : Lecteur unique `secret-read`
+
+## Meta
+
+- **PRD:** `../spec.md`
+- **Sprint:** 1 of 5
+- **Depends on:** None (le sprint 0 manuel n'est requis que pour les essais réels)
+- **Batch:** 1 (sequential)
+- **Model:** sonnet
+- **Estimated effort:** L
+
+## Objective
+
+Livrer `secret-read`, **seul** point d'entrée de lecture 1Password pour
+l'automatisation : il lit `op://<coffre>/<élément>[/<section>]/<champ>` (ou un élément
+entier avec `--item`) en essayant les backends dans l'ordre fixé par la configuration
+de l'hôte (`connect` | `cloud` | `auto`), n'expose à chaque essai que les variables du
+backend essayé, journalise le backend qui a servi (jamais la valeur), alerte (limité à
+1 / 24 h par type) sur un repli ou un Connect absent, refuse `Infra-Admin`, et ne
+produit **jamais** de sortie partielle. Aucun consommateur n'est branché ici (sprints 3
+et 4) ; la configuration par hôte est rendue par chezmoi au sprint 2 — ce sprint lit le
+format de fichier défini ci-dessous et le fabrique lui-même dans les tests.
+
+Contexte : un serveur 1Password Connect (sur le tailnet, HTTPS via `tailscale serve`)
+servira le coffre `Infra` ; il ne peut pas lire `Private`. Les postes ont l'application
+1Password (biométrie) ; les Pi/CT n'ont souvent **pas** `op`, d'où le client Connect en
+Python stdlib. Interpréteurs cibles : Python 3.9 (macOS d'origine), aucune dépendance.
+
+## File Boundaries
+
+### Creates (new files)
+
+- `dot_local/bin/executable_secret-read` — Python 3.9 stdlib, exécutable (`#!/usr/bin/env python3`)
+- `scripts/test_secret_read.py` — unittest, faux `op`, faux Connect HTTPS, faux `agent-alert`
+
+### Modifies (can touch)
+
+- `.github/workflows/validate.yml` — ajouter `python3 scripts/test_secret_read.py` dans l'étape qui lance déjà `scripts/test_agent_alert.py` (l.~59-70)
+
+### Read-Only (reference but do NOT modify)
+
+- `dot_local/bin/executable_dotfiles-generated-config` — style (verrou, `ConfigError`, messages sans valeur, `subprocess.run` avec `timeout`)
+- `dot_local/share/fleet/lib/notify.py` — `default_op_runner` (sortie plafonnée, stderr jeté, minuteur) : même discipline
+- `dot_local/bin/executable_agent-alert` — interface `agent-alert --category fleet --title T "message"`
+- `scripts/test_generated_config.py` — modèle de tests à faux binaires dans un `PATH` de bac à sable
+- `scripts/test_agent_alert.py` — modèle de vérification « rien en argv » (faux `curl` qui écrit son argv)
+
+### Shared Contracts (consume from prior sprints or PRD)
+
+**CLI (spec §12.1)** :
+```
+secret-read [--backend connect|cloud|auto] op://<coffre>/<élément>[/<section>]/<champ>   → valeur + "\n"
+secret-read [--backend …] --item op://<coffre>/<élément>   → {"fields":[{"label":"…","value":"…"},…]}
+secret-read --status            → clé=valeur sans secret
+secret-read --install-token connect|service-account   → jeton lu sur stdin, écrit 0600 atomiquement
+```
+Codes : `0` servi ; `2` usage/réf. refusée (Infra-Admin, coffre hors liste, `Private`
+sans bureau, URL Connect non conforme) ; `3` aucun backend n'a servi ; `4`
+élément/champ introuvable sur un backend joint (pas de repli).
+
+**Configuration (spec §12.3)** — `~/.config/secret-read/config` (surcharge
+`SECRET_READ_CONFIG`), lu ligne à ligne `CLE=valeur`, **jamais sourcé**, clés inconnues
+ignorées, valeur hors liste ⇒ code 2 :
+```
+OP_BACKEND=auto|connect|cloud
+OP_CONNECT_HOST=https://<nom>.<tailnet>.ts.net | https://100.x.y.z | (vide)
+OP_CLOUD_MODE=desktop|service-account|none
+ALERTS=1|0
+```
+Fichier absent ⇒ `OP_BACKEND=cloud`, `OP_CLOUD_MODE=desktop`, `ALERTS=0` (comportement
+actuel : `op` de bureau) — **sauf** si `op` est absent, alors code 3 « unconfigured ».
+Jetons : `~/.config/secret-read/connect-token`, `~/.config/secret-read/service-account-token`
+(même répertoire que la config). Un fichier jeton dont le mode n'est pas 0600 (ou
+groupe/autres lisible), ou qui est un lien symbolique, est refusé (code 3, motif
+`token-perms`).
+
+**Ordre des backends** :
+- `connect` : Connect seul. Échec ⇒ code 3 + alerte `connect-down`.
+- `cloud` : `op` seul (mode `OP_CLOUD_MODE`).
+- `auto` : Connect (si `OP_CONNECT_HOST` non vide et jeton présent) → cloud. Repli
+  effectif (Connect configuré mais en échec, cloud a servi) ⇒ alerte `fallback`.
+  Connect non configuré ⇒ cloud directement, pas d'alerte.
+- Code 4 (introuvable) sur un backend joint ⇒ arrêt, pas de repli.
+
+**Règles de coffre (spec §12.4)** : `Infra` ⇒ tous backends ; `Private` ⇒ seulement cloud
+`desktop` (Connect et compte de service sautés sans alerte ; sans bureau ⇒ code 2) ;
+`Infra-Admin` et tout autre coffre ⇒ code 2 **avant** tout appel réseau ou `op`.
+
+**Connect (REST, stdlib)** : `GET {host}/v1/vaults?filter=name eq "<coffre>"`,
+`GET {host}/v1/vaults/{vid}/items?filter=title eq "<élément>"`,
+`GET {host}/v1/vaults/{vid}/items/{iid}` ; en-tête `Authorization: Bearer <jeton>` ;
+filtre encodé avec `urllib.parse.quote` ; délai `SECRET_READ_CONNECT_TIMEOUT` (défaut 3 s)
+par requête ; réponse plafonnée à 64 KiB ; JSON validé ; corps de réponse jamais relayé.
+Champ : correspondance sur `label` (puis `id`), section facultative (`section.label`).
+URL : schéma `https` obligatoire ; hôte se terminant par `.ts.net` **ou** IP dans
+`100.64.0.0/10` ; contexte TLS par défaut (`ssl.create_default_context(cafile=SECRET_READ_CA_FILE or None)`),
+jamais `CERT_NONE`. Redirections refusées.
+
+**Cloud (`op`)** : binaire `SECRET_READ_OP` sinon `op` du `PATH`.
+- Champ : `op read --no-newline <réf>` ; élément : `op item get <élément> --vault <coffre> --format=json --reveal`
+  normalisé en `{"fields":[{"label","value"}]}`. La **référence** est en argv (elle
+  n'est pas secrète) ; la valeur, jamais.
+- Environnement de l'enfant : copie de `os.environ` **sans** `OP_CONNECT_HOST`,
+  `OP_CONNECT_TOKEN`, `OP_SERVICE_ACCOUNT_TOKEN` ; en mode `service-account`, ajouter
+  `OP_SERVICE_ACCOUNT_TOKEN` lu depuis le fichier ; en mode `desktop`, rien.
+- `stdin=DEVNULL`, stderr jeté (jamais relayé), sortie plafonnée 64 KiB, `timeout` 20 s.
+- `secret-read` retire aussi ces trois variables de **son propre** `os.environ` au
+  démarrage (un appelant ne peut pas forcer un backend par l'environnement).
+
+**Journal (spec §12.5)** : `${SECRET_READ_STATE_DIR:-~/.local/state/secret-read}/secret-read.log`,
+répertoire 0700, fichier 0600, ligne
+`<ISO8601> backend=<connect|cloud-desktop|cloud-sa|none> ref=<op://…> result=ok|fail reason=<code>`,
+rotation à 256 KiB vers `.1`. Codes de motif : `ok`, `unconfigured`, `unreachable`,
+`timeout`, `auth`, `not-found`, `refused-vault`, `bad-url`, `token-perms`, `bad-response`.
+
+**Alertes** : `${SECRET_READ_AGENT_ALERT:-agent-alert} --category fleet --title "secret-read" "<hôte>: <texte>"`
+(texte sans valeur ni jeton ; la référence est permise) ; types `fallback`,
+`connect-down` ; horodatage `<state>/alert-<type>.stamp` (mtime) ; au plus une alerte
+par `SECRET_READ_ALERT_INTERVAL` secondes (défaut 86400) et par type ; `ALERTS=0` ou
+`agent-alert` introuvable ⇒ rien ; échec d'`agent-alert` ignoré (code de sortie
+inchangé) ; `agent-alert` lancé sans hériter de jeton OP_*.
+
+**`--install-token`** : lit stdin (TTY ⇒ `getpass`), retire les blancs de fin, refuse
+vide / contient un blanc ou NUL / > 4096 o ; écrit dans le répertoire de config
+(créé 0700) par fichier temporaire 0600 + `os.replace` ; ne l'affiche jamais ; imprime
+`token installed: <type>`.
+
+**`--status`** : `backend=…`, `connect_host=<schéma://hôte>` (sans chemin),
+`connect=ok|unreachable|unconfigured|auth` (sonde `GET /heartbeat` puis `/v1/vaults`
+avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|bad-perms`,
+`token_service_account=…`, `last=<dernière ligne utile du journal sans valeur>`.
+
+## Tasks
+
+- [ ] Écrire d'abord `scripts/test_secret_read.py` (rouge) couvrant les critères ci-dessous.
+- [ ] Implémenter l'analyse de référence `op://` (3 ou 4 segments, refus des segments vides, des `..`, des caractères de contrôle).
+- [ ] Implémenter le chargement de configuration (lecture ligne à ligne, validation des valeurs, défauts).
+- [ ] Implémenter le backend Connect (stdlib, TLS, délai, plafond, refus de redirection, validation de l'URL).
+- [ ] Implémenter le backend cloud (`op`, environnement isolé, plafond, délai).
+- [ ] Implémenter l'orchestration `connect|cloud|auto` + règles de coffre + codes de sortie.
+- [ ] Implémenter le journal (0600, rotation) et les alertes limitées.
+- [ ] Implémenter `--install-token` et `--status`.
+- [ ] Ajouter le test à `.github/workflows/validate.yml`.
+- [ ] Vérifier la syntaxe sous Python 3.9 si disponible (`uvx --python 3.9 python -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' dot_local/bin/executable_secret-read`) — pas de `py_compile` dans l'arbre source (un `__pycache__` sous `dot_local/bin` serait déployé).
+
+## Acceptance Criteria
+
+- [ ] `OP_BACKEND=connect` + faux Connect OK ⇒ valeur sur stdout, code 0, journal `backend=connect result=ok`.
+- [ ] `OP_BACKEND=connect` + faux Connect arrêté ⇒ code 3 en ≤ ~4 s, stdout vide, **faux `op` jamais appelé**, une alerte `connect-down` ; 2ᵉ appel ⇒ pas de 2ᵉ alerte.
+- [ ] `OP_BACKEND=auto` + Connect arrêté + cloud OK ⇒ code 0, journal `backend=cloud-…`, une alerte `fallback` ; 2ᵉ appel dans l'intervalle ⇒ aucune alerte ; intervalle écoulé (`SECRET_READ_ALERT_INTERVAL=0`) ⇒ nouvelle alerte.
+- [ ] `OP_BACKEND=auto` sans `OP_CONNECT_HOST` ⇒ cloud, aucune alerte.
+- [ ] Connect répond 404 élément ⇒ code 4, pas de repli cloud.
+- [ ] Faux `op` qui écrit son `environ` et son `argv` dans un fichier : en mode `desktop`, aucune variable `OP_CONNECT_*`/`OP_SERVICE_ACCOUNT_TOKEN` même si l'appelant les avait exportées ; en mode `service-account`, seule `OP_SERVICE_ACCOUNT_TOKEN` (valeur du fichier) ; jamais le jeton Connect.
+- [ ] Aucune valeur secrète ni jeton (Connect ou compte de service) dans : argv du faux `op`, argv du faux `agent-alert`, stderr, journal — vérifié en cherchant les chaînes sentinelles.
+- [ ] `op://Infra-Admin/x/y` ⇒ code 2, ni Connect ni `op` contactés ; `op://Autre/x/y` ⇒ code 2 ; `op://Private/x/y` sur un hôte `OP_CLOUD_MODE=service-account` ⇒ code 2 ; en `desktop` ⇒ servi par `op`, Connect non contacté.
+- [ ] URL `http://…`, `https://exemple.com`, `https://100.63.0.1` ⇒ code 2 `bad-url` ; `https://x.ts.net` et `https://100.100.1.2` acceptés.
+- [ ] Fichier jeton 0644 ou lien symbolique ⇒ refusé (`token-perms`).
+- [ ] `--item` renvoie un JSON `{"fields":[…]}` identique pour Connect et `op` (même élément de test).
+- [ ] `--install-token connect < fichier` ⇒ fichier 0600, contenu exact, rien sur stdout sauf la ligne de confirmation.
+- [ ] Réponse Connect > 64 KiB ou JSON invalide ⇒ code 3 `bad-response`, sortie vide.
+- [ ] Le code s'analyse (`ast.parse`) sous 3.9 ; aucun `match`, aucune annotation PEP 604 évaluée à l'exécution.
+
+## Verification
+
+- [ ] `python3 scripts/test_secret_read.py`
+- [ ] `python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' dot_local/bin/executable_secret-read`
+- [ ] `grep -q 'Infra-Admin' dot_local/bin/executable_secret-read && grep -q SECRET_READ_ALERT_INTERVAL dot_local/bin/executable_secret-read`
+- [ ] `! grep -nE 'CERT_NONE|check_hostname *= *False|shell *= *True' dot_local/bin/executable_secret-read`
+
+## Agent Notes
+
+(Rempli par l'exécutant.)
