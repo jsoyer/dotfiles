@@ -92,36 +92,52 @@ autre variable `OP_*` n'est posée ; rien en session locale. Compatible bash 3.2
 
 ## Tasks
 
-- [ ] Écrire `scripts/test_op_backend.py` (rouge) : rendu des modèles avec `chezmoi execute-template` (sauter proprement si `chezmoi` absent localement ; la CI l'installe).
-- [ ] Créer `.chezmoitemplates/op-backend-default` et `.chezmoitemplates/op-backend`.
-- [ ] Ajouter les trois questions dans `.chezmoi.toml.tmpl` (bloc `[data]`, après `package_profile`), sans casser `promptStringOnce`/`promptBoolOnce` existants.
-- [ ] Créer `dot_config/secret-read/private_config.tmpl`.
-- [ ] Ignorer `.config/secret-read/` sur Windows dans `.chezmoiignore.tmpl`.
-- [ ] Ajouter `[onepassword] mode = "account"` dans la branche `$opReady`.
-- [ ] Ajouter le bloc SSH dans `dot_zsh/00-env.zsh.tmpl` et `dot_bash/00-env.bash.tmpl`.
-- [ ] Ajouter le test à la CI ; vérifier que `chezmoi init --no-tty` de la CI passe toujours (défauts).
+- [x] Écrire `scripts/test_op_backend.py` (rouge) : rendu des modèles avec `chezmoi execute-template` (sauter proprement si `chezmoi` absent localement ; la CI l'installe).
+- [x] Créer `.chezmoitemplates/op-backend-default` et `.chezmoitemplates/op-backend`.
+- [x] Ajouter les trois questions dans `.chezmoi.toml.tmpl` (bloc `[data]`, après `package_profile`), sans casser `promptStringOnce`/`promptBoolOnce` existants.
+- [x] Créer `dot_config/secret-read/private_config.tmpl`.
+- [x] Ignorer `.config/secret-read/` sur Windows dans `.chezmoiignore.tmpl`.
+- [x] Ajouter `[onepassword] mode = "account"` dans la branche `$opReady`.
+- [x] Ajouter le bloc SSH dans `dot_zsh/00-env.zsh.tmpl` et `dot_bash/00-env.bash.tmpl`.
+- [x] Ajouter le test à la CI ; vérifier que `chezmoi init --no-tty` de la CI passe toujours (défauts).
 
 ## Acceptance Criteria
 
-- [ ] `op-backend-default` : chaque profil de la liste `auto` ⇒ `auto` ; **`mac-pro` ⇒ `cloud`** ; chaque profil de la liste `connect` (dont `toolbox`, `fedora-atomic`) ⇒ `connect` ; profil inconnu ⇒ `connect`.
-- [ ] `mac-pro` sans donnée ⇒ fichier `OP_BACKEND=cloud`, `OP_CONNECT_HOST=` vide, `OP_CLOUD_MODE=desktop`, `ALERTS=0`, même si `op_connect_host`/`op_service_account=true` sont présents dans les données (ignorés).
-- [ ] Le fichier de config est rendu **non vide** (contient `OP_BACKEND=`) pour chaque profil Unix de §12.2, avec `package_profile=base` comme avec le profil complet ; `chezmoi managed` (ou l'analyse de `.chezmoiignore.tmpl` rendu) ne l'exclut que sur Windows.
-- [ ] Mode du fichier : la source s'appelle `private_config.tmpl` et `chezmoi apply --destination <tmp>` sur une source de test produit `<tmp>/.config/secret-read/config` en **0600** (`os.stat`, umask 022).
-- [ ] **La surcharge gagne** : profil `rpi` + donnée `op_backend = "auto"` ⇒ `op-backend` = `auto` ; profil `mac-personal` + `op_backend = "connect"` ⇒ `connect` ; profil `rpi` sans donnée ⇒ `connect`.
-- [ ] Rendu interactif simulé (`chezmoi execute-template --init --promptChoice op_backend=auto …` sur `.chezmoi.toml.tmpl` avec profil `rpi`) ⇒ `op_backend = "auto"` dans la sortie ; sans `--promptChoice` et `--no-tty`/`--promptDefaults` ⇒ `connect`.
-- [ ] `op_backend = "bogus"` ⇒ le rendu de `op-backend` échoue (code ≠ 0, message clair).
-- [ ] Cas voyage : profil `rpi` + `op_backend = "auto"` + `op_service_account = true` ⇒ fichier rendu `OP_BACKEND=auto`, `OP_CLOUD_MODE=service-account`, `ALERTS=1`.
-- [ ] `mac-pro` ⇒ `ALERTS=0` ; poste sans compte de service ⇒ `OP_CLOUD_MODE=desktop` ; serveur, `toolbox` ou `fedora-atomic` sans compte de service ⇒ `OP_CLOUD_MODE=none`.
-- [ ] Shells SSH : `00-env` rendu puis sourcé (`bash` et `zsh` si présent) avec `SSH_CONNECTION=…` ⇒ `OP_BIOMETRIC_UNLOCK_ENABLED=false` ; sans variable SSH ⇒ non défini ; valeur `true` déjà exportée ⇒ conservée.
-- [ ] Aucun nom d'hôte codé dans les nouveaux modèles (`grep -E 'REDACTED-HOST|REDACTED-HOST|REDACTED-HOST' .chezmoitemplates/op-backend*` vide).
-- [ ] CI `validate.yml` verte (dont `chezmoi init --no-tty` et `test_chezmoi_consistency.py`).
+- [x] `op-backend-default` : chaque profil de la liste `auto` ⇒ `auto` ; **`mac-pro` ⇒ `cloud`** ; chaque profil de la liste `connect` (dont `toolbox`, `fedora-atomic`) ⇒ `connect` ; profil inconnu ⇒ `connect`.
+- [x] `mac-pro` sans donnée ⇒ fichier `OP_BACKEND=cloud`, `OP_CONNECT_HOST=` vide, `OP_CLOUD_MODE=desktop`, `ALERTS=0`, même si `op_connect_host`/`op_service_account=true` sont présents dans les données (ignorés).
+- [x] Le fichier de config est rendu **non vide** (contient `OP_BACKEND=`) pour chaque profil Unix de §12.2, avec `package_profile=base` comme avec le profil complet ; `chezmoi managed` (ou l'analyse de `.chezmoiignore.tmpl` rendu) ne l'exclut que sur Windows.
+- [x] Mode du fichier : la source s'appelle `private_config.tmpl` et `chezmoi apply --destination <tmp>` sur une source de test produit `<tmp>/.config/secret-read/config` en **0600** (`os.stat`, umask 022).
+- [x] **La surcharge gagne** : profil `rpi` + donnée `op_backend = "auto"` ⇒ `op-backend` = `auto` ; profil `mac-personal` + `op_backend = "connect"` ⇒ `connect` ; profil `rpi` sans donnée ⇒ `connect`.
+- [x] Rendu interactif simulé (`chezmoi execute-template --init --promptChoice op_backend=auto …` sur `.chezmoi.toml.tmpl` avec profil `rpi`) ⇒ `op_backend = "auto"` dans la sortie ; sans `--promptChoice` et `--no-tty`/`--promptDefaults` ⇒ `connect`.
+- [x] `op_backend = "bogus"` ⇒ le rendu de `op-backend` échoue (code ≠ 0, message clair).
+- [x] Cas voyage : profil `rpi` + `op_backend = "auto"` + `op_service_account = true` ⇒ fichier rendu `OP_BACKEND=auto`, `OP_CLOUD_MODE=service-account`, `ALERTS=1`.
+- [x] `mac-pro` ⇒ `ALERTS=0` ; poste sans compte de service ⇒ `OP_CLOUD_MODE=desktop` ; serveur, `toolbox` ou `fedora-atomic` sans compte de service ⇒ `OP_CLOUD_MODE=none`.
+- [x] Shells SSH : `00-env` rendu puis sourcé (`bash` et `zsh` si présent) avec `SSH_CONNECTION=…` ⇒ `OP_BIOMETRIC_UNLOCK_ENABLED=false` ; sans variable SSH ⇒ non défini ; valeur `true` déjà exportée ⇒ conservée.
+- [x] Aucun nom d'hôte codé dans les nouveaux modèles (`grep -E 'REDACTED-HOST|REDACTED-HOST|REDACTED-HOST' .chezmoitemplates/op-backend*` vide).
+- [x] CI `validate.yml` verte (dont `chezmoi init --no-tty` et `test_chezmoi_consistency.py`).
 
 ## Verification
 
-- [ ] `python3 scripts/test_op_backend.py`
-- [ ] `python3 scripts/test_chezmoi_consistency.py`
-- [ ] `chezmoi execute-template --init --promptDefaults --source "$PWD" < .chezmoi.toml.tmpl` (sur un hôte de dev, sans écrire la config)
+- [x] `python3 scripts/test_op_backend.py`
+- [x] `python3 scripts/test_chezmoi_consistency.py`
+- [x] `chezmoi execute-template --init --promptDefaults --source "$PWD" < .chezmoi.toml.tmpl` (sur un hôte de dev, sans écrire la config)
 
 ## Agent Notes
 
-(Rempli par l'exécutant.)
+- Decision: the init questions prompt only when `CI` is unset (`$opAsk := not (env "CI")`), otherwise the existing data or the profile default is used. Real `chezmoi init --no-tty` (not CI) makes `promptChoiceOnce` fail with EOF (same as the existing age_recipient/reuse prompts), and the simulated `execute-template --no-tty` does not reproduce that. `stdinIsATTY` is not simulable (`--stdinisatty` does not affect it in v2.73), so it is not used as a gate. Tested: CI env => `connect`/`false`; simulated `--promptChoice` => `auto`; no answer => profile default.
+- Decision: `op-backend-default` normalises the profile itself via `machine-profile` (alias `rpi/debian` => `rpi`); `op-backend` passes `.` through, so it works with a host data map.
+- Decision: the config template refuses an `op_connect_host` containing whitespace/newlines (config file is line-based, avoids key injection). Not in spec; a rejection only affects malformed data.
+- Decision: `op_service_account` is written `false` when not asked (non-auto backend or mac-pro) so the key always exists; `op_connect_host` key is omitted for cloud/mac-pro (templates read it via `index ... | default`).
+- Decision: Windows ignore also lists `.local/bin/secret-read` (Windows block only, no package_profile exclusion).
+- `[onepassword] mode = "account"` is rendered only in the `$opReady` branch (macOS + app); not exercisable on this Linux host, template syntax validated by the CI-style init only on the non-ready branch.
+- Test gotchas: zsh `00-env` needs a UTF-8 locale (`$'\ue62a'`), so the SSH probe sets LANG/LC_ALL=C.UTF-8. Local repro of CI init needs `DOTFILES_REUSE_HOST_PACKAGES=1` because this host name already owns package lists (unrelated).
+- Assumption (high): OP_CLOUD_MODE/OP_BACKEND vocab matches secret-read BACKENDS/CLOUD_MODES; test loads secret-read and runs `load_config` on every rendered file.
+- No out-of-boundary edits.
+
+### Fix round 1 (code review)
+
+- Hostnames: `test_no_real_hostnames_or_ips` replaces the hardcoded real-name regex. New templates are checked whole (only `example.ts.net` / `<name>.<tailnet>.ts.net` placeholders, no IPv4, no `.chezmoi.hostname`); pre-existing files touched by the sprint (`.chezmoi.toml.tmpl`, `.chezmoiignore.tmpl`, both `00-env`) are scoped to their `op_`/`OP_` lines because they legitimately use `.chezmoi.hostname` elsewhere.
+- Windows ignore: `.chezmoi.os` is overridable with `--override-data '{"chezmoi":{"os":"windows"}}'`; the test renders `.chezmoiignore.tmpl` as windows/linux/darwin and asserts the secret-read entries appear only on windows (rule is inside the Windows block, lines ~151-189; no template change).
+- CI: with `CI` set and chezmoi missing, `setUpClass` raises (suite fails); without `CI` it skips. `validate.yml` installs chezmoi (line ~37) before the test steps. Proved with `CI=1 PATH=/nonexist` (error) vs no CI (skipped).
+- Init test: first case now uses `--no-tty`, explicit `--promptChoice` and `--promptBool`. The host prompt label contains a comma that `--promptString` (CSV-parsed) cannot match even when quoted, so `op_connect_host` is pre-seeded via `--override-data` (promptStringOnce honours existing data). Asserts backend/host/service-account land in the output.
+- SSH guard: bash/zsh parts are `subTest`s calling `skipTest` when the shell is missing; `probe` echoes the source exit code and asserts it is 0, so "unset" cannot pass when sourcing failed.

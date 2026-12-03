@@ -260,6 +260,12 @@ if [[ -n "${SSH_TTY:-}" && "${STARSHIP_CONFIG}" == *"/starship-desktop.toml" ]];
   export STARSHIP_CONFIG="${HOME}/.config/starship/starship-ssh.toml"
 fi
 
+# SSH sessions: no desktop app to answer the 1Password biometric prompt, so op and
+# chezmoi ask for the master password in the terminal (op signin) instead.
+if [[ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" && -z "${OP_BIOMETRIC_UNLOCK_ENABLED+x}" ]]; then
+  export OP_BIOMETRIC_UNLOCK_ENABLED=false
+fi
+
 # ============================================================================
 # FZF default command (platform-agnostic)
 # ============================================================================
