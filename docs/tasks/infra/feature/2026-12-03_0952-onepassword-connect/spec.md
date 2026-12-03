@@ -425,7 +425,7 @@ accès d'administration (⇒ `Infra-Admin`).
   - `Infra-Admin` : accès humain sur les postes uniquement ; refus codé dans
     `secret-read`.
 - **Frontières de confiance.** Le serveur Connect n'est joignable que par le tailnet
-  (`tailscale serve` HTTPS, aucun port public) ; ACL Tailscale limitant le port 443 du
+  (`tailscale serve` HTTPS, aucun port public) ; ACL Tailscale limitant le port HTTPS (8443 constaté) du
   Connect aux hôtes autorisés — **changement d'ACL = revue de Jérôme**. L'URL Connect
   est une donnée par hôte (`op_connect_host`), jamais codée. La réponse JSON de
   Connect et la sortie de `op` sont des données non fiables : taille plafonnée
@@ -653,7 +653,7 @@ preuve est consignée dans `progress.json` (`sprint_0.gates[].evidence`) :
 | G4 | Q8 | Syntaxe exacte de `op connect token create` / `op service-account create` (lecture seule, `Infra` seul) | création des jetons (§20.1) |
 | G5 | — | Portée de chaque jeton Connect et du compte de service = `Infra` lecture seule (capture de la liste des jetons / du détail du compte de service, sans valeur) | fusion sur `main` |
 | G6 | — | `Infra-Admin` accordé à aucun jeton, serveur Connect ni compte de service | fusion sur `main` |
-| G7 | — | ACL Tailscale du port 443 du Connect relue et appliquée | canari |
+| G7 | — | ACL Tailscale du port HTTPS du Connect (8443 constaté) relue et appliquée | canari |
 | G8 | — | Revue de Jérôme : changement `authorized_keys` (sprint 4) ; aucune règle sudoers prévue (toute apparition = revue avant fusion) | fusion du sprint 4 |
 
 ## 15. Uncertainty Policy
@@ -738,9 +738,9 @@ Suivi dans `progress.json`.
       bascule (étape 20.2.7). Rien de Varonis, pas `LiveSync-Varonis`.
 - [ ] Déployer 1Password Connect (`connect-api` + `connect-sync`, fichier
       `1password-credentials.json` hors dépôt) sur l'hôte choisi (porte G1), exposé
-      **seulement** par `tailscale serve` en HTTPS (`https://<nom>.<tailnet>.ts.net`),
+      **seulement** par `tailscale serve` en HTTPS (`https://<nom>.<tailnet>.ts.net[:port]`, 8443 constaté le 2026-12-03),
       aucun port public ; serveur Connect autorisé sur le seul coffre `Infra`.
-- [ ] ACL Tailscale : port 443 du Connect ouvert aux seuls hôtes qui en ont besoin
+- [ ] ACL Tailscale : port HTTPS (8443) du Connect ouvert aux seuls hôtes qui en ont besoin
       (relecture par Jérôme, changement d'ACL).
 - [ ] Un jeton Connect **par hôte** `connect`/`auto` (lecture seule, `Infra`), nommé
       d'après l'hôte (porte G4 pour la syntaxe) ; l'installer **par stdin**, jamais en argv :

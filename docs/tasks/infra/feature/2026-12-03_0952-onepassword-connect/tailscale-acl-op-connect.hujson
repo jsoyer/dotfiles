@@ -1,49 +1,56 @@
-// Tailscale ACL excerpt for 1Password Connect (gate G7) -- DRAFT, NOT APPLIED.
+// Tailscale policy excerpt for 1Password Connect (gate G7) -- DRAFT, NOT APPLIED.
 //
-// Goal: only the machines that read secrets may open the Connect API port on the
-// Connect server. Every other tailnet device gets nothing on that port.
+// Observed 2026-12-03: Connect answers HTTPS (valid *.ts.net cert) on
+// satanas.<tailnet>.ts.net:8443; nothing on 443 or 8080. Tags already in use on the
+// tailnet: tag:infra, tag:site-router, tag:cloud. All untagged devices belong to Jerome.
 //
-// HOW JEROME APPLIES IT (nothing here is applied by the code):
-//   1. Tag the Connect server: admin console > Machines > <server> > Edit ACL tags
-//      -> tag:op-connect. Or on the server: `sudo tailscale up --advertise-tags=tag:op-connect`
-//      (re-pass your other `tailscale up` flags, or use `tailscale set` where possible).
-//      WARNING: tagging REMOVES the device's user ownership. Rules that match it by
-//      user (autogroup:member, you@...) stop matching, and key expiry is disabled.
-//      Add explicit rules for anything you still need on that box (your SSH, its web UIs)
-//      BEFORE tagging.
-//   2. MERGE the blocks below into the existing policy (admin console > Access controls).
-//      Do not paste over it.
-//   3. Save. The "tests" block makes the console check the rules on save.
+// Goal: once satanas carries tag:op-connect, the only thing other machines can open
+// on it is the Connect port (8443), plus whatever Jerome explicitly keeps for himself.
 //
-// WARNING (default allow-all policy): Tailscale ACLs only ADD permissions. While a
-// `src * -> dst *:*` rule exists, this file restricts NOTHING. The restriction only
-// takes effect once allow-all is replaced by explicit rules (same prerequisite as
-// the fleet draft: docs/tasks/infra/feature/2026-10-27_2109-fleet-updates/tailscale-acl.hujson).
+// Step-by-step instructions live in the PR / session hand-off; summary:
+//   1. Merge the blocks below into the policy (admin console > Access controls).
+//   2. Save (the "tests" run on save).
+//   3. Tag satanas tag:op-connect (admin console > Machines > satanas > Edit ACL tags).
+//   4. Test from a laptop and from a tagged host.
 //
-// PORT: per spec, Connect is published ONLY by `tailscale serve` in HTTPS on 443
-// (`https://<name>.<tailnet>.ts.net`); connect-api itself listens on localhost only,
-// so 8080 must not be reachable from the tailnet (secret-read requires https://).
-//
-// The work Mac (mac-pro) gets no Connect token: it is not a source here.
+// WARNING: tagging REMOVES satanas' user ownership (rules matching
+// jeromesoyer@gmail.com stop matching it) and disables its key expiry.
+// WARNING: ACLs only ADD permissions. A `src * -> dst *:*` rule (or grant `*`/`*`)
+// still opens every port of satanas; narrow it to `jeromesoyer@gmail.com:*`
+// (= your untagged devices) plus your existing tag rules, as shown below.
 {
 	"tagOwners": {
 		"tag:op-connect": ["autogroup:admin"],
+		// keep your existing tag:infra / tag:site-router / tag:cloud owners
 	},
 
 	"acls": [
-		// Your desktops (user-owned devices) and the fleet hosts read secrets via Connect.
+		// (A) Replaces an allow-all rule, if you have one: everything keeps reaching your
+		//     untagged devices as today. Keep your existing tag:* rules unchanged.
+		// {"action": "accept", "src": ["*"], "dst": ["jeromesoyer@gmail.com:*"]},
+
+		// (B) Connect: every machine that reads secrets reaches 8443 only.
 		{
 			"action": "accept",
-			"src":    ["autogroup:member", "tag:fleet-master", "tag:fleet-target"],
-			"dst":    ["tag:op-connect:443"],
+			"src": [
+				"jeromesoyer@gmail.com", // your desktops/laptops/Pi (untagged)
+				"tag:infra",
+				"tag:site-router",
+				"tag:cloud",
+			],
+			"dst": ["tag:op-connect:8443"],
 		},
-		// Your own admin access to the server once it is tagged (adjust ports).
-		// {"action": "accept", "src": ["autogroup:admin"], "dst": ["tag:op-connect:22"]},
+
+		// (C) Your own admin access to satanas (adjust: 22 for SSH, other UIs it hosts).
+		{"action": "accept", "src": ["jeromesoyer@gmail.com"], "dst": ["tag:op-connect:22"]},
+
+		// (D) satanas' own outgoing tailnet traffic, if it needs any (backups, monitoring...).
+		// {"action": "accept", "src": ["tag:op-connect"], "dst": ["<host>:<port>"]},
 	],
 
 	"tests": [
-		{"src": "tag:fleet-target", "accept": ["tag:op-connect:443"]},
-		// A fleet host must not reach anything else on the Connect server.
-		{"src": "tag:fleet-target", "deny": ["tag:op-connect:22", "tag:op-connect:8080"]},
+		{"src": "jeromesoyer@gmail.com", "accept": ["tag:op-connect:8443", "tag:op-connect:22"]},
+		{"src": "tag:infra", "accept": ["tag:op-connect:8443"], "deny": ["tag:op-connect:22", "tag:op-connect:8080"]},
+		{"src": "tag:cloud", "accept": ["tag:op-connect:8443"], "deny": ["tag:op-connect:22"]},
 	],
 }

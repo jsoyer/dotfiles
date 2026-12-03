@@ -194,7 +194,7 @@ avec 3 s), `cloud=desktop|service-account|none`, `token_connect=present|missing|
 - [ ] Faux `op` qui écrit son `environ` et son `argv` dans un fichier : en mode `desktop`, aucune variable `OP_CONNECT_*`/`OP_SERVICE_ACCOUNT_TOKEN` même si l'appelant les avait exportées ; en mode `service-account`, seule `OP_SERVICE_ACCOUNT_TOKEN` (valeur du fichier) ; jamais le jeton Connect.
 - [ ] Aucune valeur secrète ni jeton (Connect ou compte de service) dans : argv du faux `op`, argv du faux `agent-alert`, stderr, journal — vérifié en cherchant les chaînes sentinelles.
 - [ ] `op://Infra-Admin/x/y` ⇒ code 2, ni Connect ni `op` contactés ; `op://Autre/x/y` ⇒ code 2 ; `op://Private/x/y` sur un hôte `OP_CLOUD_MODE=service-account` ⇒ code 2 ; en `desktop` ⇒ servi par `op`, Connect non contacté.
-- [ ] URL `http://…`, `https://exemple.com`, `https://100.63.0.1` ⇒ code 2 `bad-url` ; `https://x.ts.net` et `https://100.100.1.2` acceptés.
+- [ ] URL `http://…`, `https://exemple.com`, `https://100.63.0.1` ⇒ code 2 `bad-url` ; `https://x.ts.net`, `https://x.ts.net:8443` et `https://100.100.1.2` acceptés (port explicite autorisé).
 - [ ] Fichier jeton 0644 ou lien symbolique ⇒ refusé (`token-perms`).
 - [ ] `--item` renvoie un JSON `{"fields":[…]}` identique pour Connect et `op` (même élément de test).
 - [ ] `--install-token connect < fichier` ⇒ fichier 0600, contenu exact, rien sur stdout sauf la ligne de confirmation.

@@ -57,11 +57,11 @@
       },
       {
         "id": "G7",
-        "title": "ACL Tailscale du port 443 du serveur Connect relue et appliquée",
+        "title": "ACL Tailscale du port HTTPS (8443 constaté) du serveur Connect relue et appliquée",
         "owner": "user",
         "blocks": "canary",
         "status": "pending",
-        "evidence": "Brouillon d'ACL : tailscale-acl-op-connect.hujson (non appliqué). Jérôme l'applique dans la console d'admin."
+        "evidence": "Brouillon : tailscale-acl-op-connect.hujson (non appliqué ; Connect répond en HTTPS sur :8443 le 2026-12-03). Jérôme l'applique dans la console d'admin."
       },
       {
         "id": "G8",
