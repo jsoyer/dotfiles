@@ -655,6 +655,34 @@ class Restart(Base):
         self.assertEqual(b.log().count("restart livesync-mirror@vaultA.service"), 2)
         self.assertIn("agent-alert", b.log())
 
+    def test_force_on_the_current_release_never_removes_the_active_tree(self):
+        b = self.box(fakes=("systemctl", "agent-alert"))
+        self.ok(b.run("--install"))
+        rel = b.lib / "releases" / REL
+        (rel / "old-marker").write_text("old")
+        # during the rebuild the active tree must stay intact (checked from the fake build)
+        probe = b.root / "probe"
+        b.write_exe(b.tools / "npm", FAKES["npm"].replace(
+            'case "$*" in\n',
+            'case "$*" in\n  "run build"*) [ -f "$HOME/.local/lib/livesync-cli/current/dist/index.cjs" ] && echo ok >> "$PROBE" ;;&\n', 1))
+        self.ok(b.run("--force", PROBE=str(probe)))
+        self.assertEqual(probe.read_text().strip(), "ok")
+        self.assertEqual(b.current(), REL)
+        self.assertTrue((rel / "dist/index.cjs").is_file())
+        self.assertFalse((rel / "old-marker").exists())  # replaced by the new tree
+        self.assertEqual([p.name for p in (b.lib / "releases").iterdir()], [REL])
+
+    def test_force_restart_failure_on_current_release_does_not_claim_a_rollback(self):
+        b = self.box(fakes=("systemctl", "agent-alert"))
+        self.ok(b.run("--install"))
+        b.calls.write_text("")
+        r = b.run("--force", FAKE_UNITS=self.UNITS, FAKE_INACTIVE="vaultA")
+        self.ok(r, 1)
+        self.assertEqual(b.current(), REL)
+        self.assertTrue((b.lib / "releases" / REL / "dist/index.cjs").is_file())
+        self.assertNotIn("rolled back", r.stderr + b.log())
+        self.assertIn("unchanged", r.stderr)
+
     def test_alert_rate_limited_to_one_per_six_hours(self):
         b = self.box(fakes=("agent-alert",))
         self.ok(b.run("--install", FAKE_NPM_FAIL="run build"), 1)
