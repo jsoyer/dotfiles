@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+"""vault-reorg — reorganise an Obsidian vault kept in Git, safely, with or without an AI agent.
+
+Big reorganisations (moving folders, renaming many notes) go through Git, on a
+branch, never through the live vault: one reviewable, revertable change. Obsidian
+fixes links itself when you move a note in the app; outside the app nobody does,
+so `vault-reorg mv` moves AND rewrites every link that would otherwise break.
+
+  vault-reorg start [<slug>]      on main: pull, create branch reorg/<date>-<slug>,
+                                  record the links that are already unresolved
+  vault-reorg mv <src> <dst>      git mv a note, attachment or folder, rewrite the
+                                  [[wikilinks]], ![[embeds]] and [md](links.md) it breaks,
+                                  verify, and commit that single step (--dry-run: show the
+                                  rewrites, change nothing)
+  vault-reorg check               list links broken since `start` (exit 1 if any);
+                                  --all: every unresolved link of the vault
+  vault-reorg status              branch, base, moves/edits so far, new broken links
+  vault-reorg abort [--yes]       give up: back to main, delete the branch (main untouched)
+  vault-reorg finish [--merge]    refuse if links are newly broken or the tree is dirty,
+                                  show the summary; --merge: merge into main (--no-ff)
+                                  and push. Then run the LiveSync <-> Git sync right away
+                                  (printed command, or --sync-ssh <host> --sync-name <vault>)
+
+Run it from inside the vault's Git clone (or pass -C <dir>). Links are resolved like
+Obsidian: case-insensitive, path from the vault root, relative to the note, then by
+file name (same folder first, then the shortest path). Hidden paths (.obsidian, .git,
+...) are never touched. Links that were already unresolved before `start` (notes not
+written yet) are not reported. Docs: docs/VAULT_REORG.md
+
+Safety rails (nothing is ever changed on main until `finish --merge`, and that is
+checked again before the push):
+  - refuses the live LiveSync folder (a configured obsidian-livesync plug-in) and the
+    sync work tree of vault-git-sync (remote github-vault-*): work in a separate clone;
+  - refuses hidden paths, paths outside the vault, a destination that exists (even with
+    another case) or that sits inside the source;
+  - `mv` needs a clean tree, commits exactly one step, and rolls itself back (git reset
+    --hard to the previous step) if anything fails or if any link breaks;
+  - files are rewritten byte-for-byte except the links (line endings kept), only when a
+    link must change; unreadable (non UTF-8) notes are never rewritten;
+  - `finish --merge` re-checks the links on the merged result and undoes the merge
+    (main back to its pulled state, nothing pushed) if any link broke or Git conflicts.
+"""
+import argparse
+import datetime
+import json
+import os
+import posixpath
+import re
+import shlex
+import subprocess
+import sys
+from urllib.parse import quote, unquote
+
+WIKI = re.compile(r"(!?)\[\[([^\[\]\n]+?)\]\]")
+MDLINK_OPEN = re.compile(r"(!?)\[([^\]\n]*)\]\(")
+MDLINK_TITLE = re.compile(r"((?:[ \t]+\"[^\"\n]*\")?)\)")
+SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+FENCE = re.compile(r"^\s*(```|~~~)")
+INLINE_CODE = re.compile(r"`[^`\n]*`")
+EXTERNAL = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:|^#|^//")
+STATE = "vault-reorg.json"
+
+
+def die(msg, code=2):
+    print(f"vault-reorg: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def git(root, *args, check=True, capture=True):
+    r = subprocess.run(["git", "-C", root, "-c", "core.quotePath=false", *args],
+                       capture_output=capture, text=True)
+    if check and r.returncode != 0:
+        die(f"git {' '.join(args)} failed: {(r.stderr or r.stdout).strip()}")
+    return r.stdout.strip() if capture else ""
+
+
+# ---------------------------------------------------------------- vault index
+def list_files(root):
+    """Every visible file of the vault, as POSIX paths relative to the root."""
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        rel = os.path.relpath(d, root)
+        for f in sorted(files):
+            if f.startswith("."):
+                continue
+            out.append(f if rel == "." else posixpath.join(rel.replace(os.sep, "/"), f))
+    return out
+
+
+class Index:
+    def __init__(self, files):
+        self.files = list(files)
+        self.by_path = {f.lower(): f for f in self.files}
+        self.by_name = {}
+        for f in self.files:
+            base = posixpath.basename(f).lower()
+            self.by_name.setdefault(base, []).append(f)
+            if base.endswith(".md"):
+                self.by_name.setdefault(base[:-3], []).append(f)
+
+    def _exact(self, p):
+        p = posixpath.normpath(p).lstrip("/")
+        for cand in (p, p + ".md"):
+            hit = self.by_path.get(cand.lower())
+            if hit:
+                return hit
+        return None
+
+    def resolve_wiki(self, target, source):
+        """File a [[target]] written in note `source` points to (None if unresolved)."""
+        t = target.strip().lstrip("/")
+        if not t:
+            return source  # [[#heading]]: the note itself
+        if "/" in t:
+            hit = self._exact(t) or self._exact(posixpath.join(posixpath.dirname(source), t))
+            if hit:
+                return hit
+            low = t.lower()
+            suffix = [f for f in self.files
+                      if f.lower().endswith("/" + low) or f.lower().endswith("/" + low + ".md")]
+            return min(suffix, key=lambda f: (f.count("/"), f)) if suffix else None
+        cands = self.by_name.get(t.lower(), [])
+        if not cands:
+            return None
+        same = [f for f in cands if posixpath.dirname(f) == posixpath.dirname(source)]
+        return (same or sorted(cands, key=lambda f: (f.count("/"), f)))[0]
+
+    def ambiguous(self, name, source):
+        """A bare [[name]] matching several files outside the note's own folder: Obsidian's
+        pick is then not guaranteed, so links to a moved file get an explicit path."""
+        cands = self.by_name.get(name.strip().lower(), [])
+        same = [f for f in cands if posixpath.dirname(f) == posixpath.dirname(source)]
+        return len(cands) > 1 and len(same) != 1
+
+    def resolve_md(self, target, source):
+        t = unquote(target)
+        if t.startswith("/"):
+            return self._exact(t)
+        return self._exact(posixpath.join(posixpath.dirname(source), t)) or self._exact(t)
+
+
+# ---------------------------------------------------------------- link scanning
+def code_mask(text):
+    """Spans (start, end) of fenced code blocks and inline code, where links are ignored."""
+    spans, pos, fence = [], 0, None
+    for line in text.splitlines(keepends=True):
+        m = FENCE.match(line)
+        if fence is None and m:
+            fence = (m.group(1), pos)
+        elif fence is not None and m and m.group(1) == fence[0]:
+            spans.append((fence[1], pos + len(line)))
+            fence = None
+        elif fence is None:
+            for c in INLINE_CODE.finditer(line):
+                spans.append((pos + c.start(), pos + c.end()))
+        pos += len(line)
+    if fence is not None:
+        spans.append((fence[1], pos))
+    return spans
+
+
+def in_code(spans, i):
+    return any(a <= i < b for a, b in spans)
+
+
+def split_wiki(inner):
+    """inner of [[...]] -> (target, sub, alias): sub keeps its '#' / '#^', alias its '|'."""
+    alias = ""
+    if "|" in inner:
+        inner, alias = inner.split("|", 1)
+        alias = "|" + alias
+    sub = ""
+    if "#" in inner:
+        inner, sub = inner.split("#", 1)
+        sub = "#" + sub
+    return inner, sub, alias
+
+
+class MdMatch:
+    """re.Match-like view of a Markdown link: groups = (bang, text, destination, title)."""
+    def __init__(self, text, start, end, groups):
+        self._text, self._s, self._e, self._g = text, start, end, groups
+
+    def start(self):
+        return self._s
+
+    def end(self):
+        return self._e
+
+    def group(self, i):
+        return self._text[self._s:self._e] if i == 0 else self._g[i - 1]
+
+
+def md_links(text):
+    """Markdown links, destinations parsed like CommonMark: <...>, or balanced and
+    backslash-escaped parentheses (`[r](Report(v2).md)`), then an optional "title"."""
+    for m in MDLINK_OPEN.finditer(text):
+        i, n = m.end(), len(text)
+        if i < n and text[i] == "<":
+            j = text.find(">", i)
+            if j < 0 or "\n" in text[i:j]:
+                continue
+            k = j + 1
+        else:
+            k, depth = i, 0
+            while k < n:
+                c = text[k]
+                if c == "\\" and k + 1 < n:
+                    k += 2
+                    continue
+                if c == "(":
+                    depth += 1
+                elif c == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif c in " \t\n":
+                    break
+                k += 1
+            if depth:
+                continue
+        t = MDLINK_TITLE.match(text, k)
+        if t and k > i:
+            yield MdMatch(text, m.start(), t.end(), (m.group(1), m.group(2), text[i:k], t.group(1)))
+
+
+def md_unescape(dest):
+    return re.sub(r"\\([()\\ <>])", r"\1", dest)
+
+
+def links(text):
+    """(kind, match, target) for every link outside code. kind = wiki | md."""
+    spans = code_mask(text)
+    for m in WIKI.finditer(text):
+        if not in_code(spans, m.start()):
+            yield "wiki", m, split_wiki(m.group(2))[0]
+    for m in md_links(text):
+        raw = m.group(3)
+        target = raw[1:-1] if raw.startswith("<") else md_unescape(raw)
+        target = target.split("#", 1)[0]
+        if target and not EXTERNAL.match(target) and not in_code(spans, m.start()):
+            yield "md", m, target
+
+
+def resolve(idx, kind, target, source):
+    return idx.resolve_wiki(target, source) if kind == "wiki" else idx.resolve_md(target, source)
+
+
+def unresolved(root, files=None):
+    """{(note, link text)} of internal links that point nowhere."""
+    files = files if files is not None else list_files(root)
+    idx = Index(files)
+    out = set()
+    for f in files:
+        if not f.lower().endswith(".md"):
+            continue
+        text = read(root, f)
+        for kind, m, target in links(text):
+            if resolve(idx, kind, target, f) is None:
+                out.add((f, m.group(0)))
+    return out
+
+
+def read(root, rel):
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", newline="") as fh:
+            return fh.read()
+    except (UnicodeDecodeError, OSError):
+        return ""  # never rewritten: no link found, so no edit
+
+
+# ---------------------------------------------------------------- rewriting
+def strip_md(path, keep_ext):
+    return path if keep_ext or not path.lower().endswith(".md") else path[:-3]
+
+
+def new_wiki_target(idx, dest, source, old_target):
+    """Shortest wording of a wikilink to `dest` from `source` (bare name when unique)."""
+    keep_ext = old_target.strip().lower().endswith(".md") or not dest.lower().endswith(".md")
+    name = strip_md(posixpath.basename(dest), keep_ext)
+    if "/" not in old_target and idx.resolve_wiki(name, source) == dest \
+            and not idx.ambiguous(name, source):
+        return name
+    return strip_md(dest, keep_ext)
+
+
+def new_md_target(dest, source, old_raw):
+    raw = old_raw[1:-1] if old_raw.startswith("<") else old_raw
+    path, frag = (raw.split("#", 1) + [""])[:2]
+    if path.startswith("/"):
+        new = "/" + dest
+    else:
+        new = posixpath.relpath(dest, posixpath.dirname(source) or ".")
+    if old_raw.startswith("<"):
+        out = "<" + new + ("#" + frag if frag else "") + ">"
+    else:
+        out = (quote(new, safe="/") if ("%" in path or " " in new) else new) + ("#" + frag if frag else "")
+    return out
+
+
+def plan_move(root, src, dst):
+    """(mapping old->new for moved files, git mv pairs)."""
+    if src.startswith("/") or dst.startswith("/"):
+        die("give paths relative to the vault root")
+    src = posixpath.normpath(src.strip("/"))
+    dst = posixpath.normpath(dst.strip("/"))
+    for p in (src, dst):
+        if p in (".", "") or p.startswith("..") or any(x.startswith(".") for x in p.split("/")):
+            die(f"{p}: refused (outside the vault, the root itself, or a hidden path like .obsidian)")
+    if dst == src or dst.startswith(src + "/"):
+        die("the destination is inside the source")
+    abs_src, abs_dst = os.path.join(root, src), os.path.join(root, dst)
+    if not os.path.exists(abs_src):
+        die(f"{src}: no such file or folder")
+    if os.path.isdir(abs_dst):
+        dst = posixpath.join(dst, posixpath.basename(src))
+        abs_dst = os.path.join(root, dst)
+    if os.path.exists(abs_dst) or dst.lower() in {f.lower() for f in list_files(root)}:
+        die(f"{dst} already exists (possibly with another case)")
+    parent = posixpath.dirname(dst)
+    if parent and os.path.isfile(os.path.join(root, parent)):
+        die(f"{parent} is a file")
+    for p in (src, posixpath.dirname(dst)):
+        cur = root
+        for part in [x for x in p.split("/") if x]:
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                die(f"{p}: goes through a symbolic link, refused")
+    mapping = {}
+    if os.path.isdir(abs_src):
+        for d, dirs, files in os.walk(abs_src):
+            bad = [x for x in dirs + files if x.startswith(".") or os.path.islink(os.path.join(d, x))]
+            if bad:
+                die(f"{src} contains hidden or symlinked entries ({os.path.join(os.path.relpath(d, root), bad[0])}): "
+                    "move its visible content piece by piece, or clean it first")
+        for f in list_files(root):
+            if f == src or f.startswith(src + "/"):
+                mapping[f] = dst + f[len(src):]
+    else:
+        mapping[src] = dst
+    if not mapping:
+        die(f"{src}: nothing to move (empty or hidden only)")
+    return mapping, src, dst
+
+
+def rewrite_all(root, before, after, mapping):
+    """Rewrite in every note the links whose target changed or broke. Returns changes."""
+    old_idx, new_idx = Index(before), Index(after)
+    back = {v: k for k, v in mapping.items()}
+    changes = []
+    for note in after:
+        if not note.lower().endswith(".md"):
+            continue
+        old_note = back.get(note, note)
+        text = read(root, note)
+        edits = []
+        for kind, m, target in links(text):
+            was = resolve(old_idx, kind, target, old_note)
+            if was is None:
+                continue  # already unresolved: not ours to fix
+            want = mapping.get(was, was)
+            risky = (kind == "wiki" and "/" not in target and target.strip()
+                     and new_idx.ambiguous(target, note)
+                     and (want != was or not old_idx.ambiguous(target, old_note)))
+            if resolve(new_idx, kind, target, note) == want and not risky:
+                continue
+            if kind == "wiki":
+                t, sub, alias = split_wiki(m.group(2))
+                repl = f"{m.group(1)}[[{new_wiki_target(new_idx, want, note, t)}{sub}{alias}]]"
+            else:
+                repl = f"{m.group(1)}[{m.group(2)}]({new_md_target(want, note, m.group(3))}{m.group(4)})"
+            edits.append((m.start(), m.end(), repl))
+        if edits:
+            for a, b, repl in sorted(edits, reverse=True):
+                changes.append((note, text[a:b], repl))
+                text = text[:a] + repl + text[b:]
+            yield note, text, changes[-len(edits):]
+
+
+# ---------------------------------------------------------------- state
+def state_path(root):
+    return os.path.join(git(root, "rev-parse", "--absolute-git-dir"), STATE)
+
+
+def load_state(root):
+    try:
+        with open(state_path(root), encoding="utf-8") as fh:
+            return json.load(fh)
+    except OSError:
+        die("no reorganisation in progress: run `vault-reorg start` first")
+
+
+def save_state(root, st):
+    tmp = state_path(root) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh, indent=1)
+    os.replace(tmp, state_path(root))
+
+
+def new_broken(root, st):
+    """Unresolved links not in the baseline (exact note path + link text; note paths
+    are carried through every `mv`)."""
+    known = {tuple(x) for x in st["broken"]}
+    return sorted(x for x in unresolved(root) if x not in known)
+
+
+# ---------------------------------------------------------------- guards
+def guard_clone(root):
+    """Refuse the live LiveSync folder and the vault-git-sync work tree."""
+    if os.path.exists(os.path.join(root, ".obsidian/plugins/obsidian-livesync/data.json")):
+        die("this folder is a live LiveSync vault (configured obsidian-livesync plug-in): "
+            "reorganise in a separate Git clone, never in a synced folder")
+    for url in git(root, "remote", "-v", check=False).split():
+        if "github-vault-" in url:
+            die("this is the vault-git-sync work tree (REDACTED-HOST): use another clone")
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if not x.startswith(".") or os.path.islink(os.path.join(d, x))]
+        for x in dirs + files:
+            if os.path.islink(os.path.join(d, x)):
+                die(f"symbolic link in the vault ({os.path.relpath(os.path.join(d, x), root)}): refused, "
+                    "a rewrite could write outside the vault")
+
+
+def rollback(root, head, why):
+    git(root, "reset", "-q", "--hard", head, check=False)
+    git(root, "clean", "-qfd", check=False)
+    die(f"{why} — rolled back to {head[:7]}, nothing changed", 1)
+
+
+# ---------------------------------------------------------------- commands
+def cmd_start(root, a):
+    guard_clone(root)
+    if os.path.exists(state_path(root)):
+        die("a reorganisation is already in progress (`vault-reorg status`, `finish` or `abort`)")
+    if git(root, "status", "--porcelain"):
+        die("the work tree is not clean: commit or stash first")
+    main = a.main
+    git(root, "checkout", "-q", main)
+    if git(root, "remote", check=False):
+        git(root, "pull", "-q", "--ff-only")
+    slug = re.sub(r"[^a-z0-9-]+", "-", (a.slug or "reorg").lower()).strip("-") or "reorg"
+    branch = f"reorg/{datetime.date.today():%Y%m%d}-{slug}"
+    git(root, "checkout", "-q", "-b", branch)
+    broken = sorted(unresolved(root))
+    st = {"main": main, "branch": branch, "base": git(root, "rev-parse", "HEAD"),
+          "broken": [list(x) for x in broken]}
+    save_state(root, st)
+    print(f"branch {branch} from {main} @ {st['base'][:7]}; {len(broken)} link(s) already unresolved (ignored)")
+    print("Move with `vault-reorg mv <src> <dst>` (never plain mv / git mv), commit as you go,")
+    print("`vault-reorg check` often, then `vault-reorg finish --merge`.")
+
+
+def do_move(root, src_arg, dst_arg):
+    """git mv + link rewrite in `root` (no commit). Returns the plan and the rewrites."""
+    before = list_files(root)
+    mapping, src, dst = plan_move(root, src_arg, dst_arg)
+    after = sorted((set(before) - set(mapping)) | set(mapping.values()))
+    known_before = unresolved(root, before)
+    os.makedirs(os.path.dirname(os.path.join(root, dst)) or root, exist_ok=True)
+    git(root, "mv", src, dst)
+    total, allchanges = 0, []
+    for note, text, changes in rewrite_all(root, before, after, mapping):
+        with open(os.path.join(root, note), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        git(root, "add", "--", note)
+        total += len(changes)
+        allchanges += changes
+    return mapping, src, dst, total, allchanges, after, known_before
+
+
+def cmd_mv(root, a):
+    guard_clone(root)
+    st = load_state(root)
+    if git(root, "branch", "--show-current") != st["branch"]:
+        die(f"not on {st['branch']}")
+    if git(root, "status", "--porcelain"):
+        die("the work tree is not clean: commit (or `git stash`) before the next move")
+    if a.dry_run:
+        # the exact same move, in a throw-away worktree: precise, and nothing here changes
+        import shutil
+        import tempfile
+        wt = tempfile.mkdtemp(prefix="vault-reorg-dry-")
+        try:
+            git(root, "worktree", "add", "-q", "--detach", wt, "HEAD")
+            mapping, src, dst, total, changes, _, _ = do_move(wt, a.src, a.dst)
+            for note, old, new in changes:
+                print(f"  {note}: {old} -> {new}")
+            print(f"dry run: {len(mapping)} file(s) {src} -> {dst}, {total} link(s) to rewrite; nothing changed")
+        finally:
+            git(root, "worktree", "remove", "--force", wt, check=False)
+            shutil.rmtree(wt, ignore_errors=True)
+        return 0
+    head = git(root, "rev-parse", "HEAD")
+    try:
+        mapping, src, dst, total, changes, after, known_before = do_move(root, a.src, a.dst)
+    except (Exception, SystemExit) as e:  # any failure, including git errors (die)
+        rollback(root, head, f"move failed ({e})")
+    if a.verbose:
+        for note, old, new in changes:
+            print(f"  {note}: {old} -> {new}")
+    try:
+        if sorted(list_files(root)) != after:
+            raise RuntimeError("unexpected file set after the move")
+        back = {v: k for k, v in mapping.items()}
+        broken = sorted(x for x in unresolved(root, after) if (back.get(x[0], x[0]), x[1]) not in known_before)
+        if broken:
+            for note, text in broken[:20]:
+                print(f"  {note}: {text}", file=sys.stderr)
+            raise RuntimeError(f"{len(broken)} link(s) would break")
+        r = subprocess.run(["git", "-C", root, "commit", "-q", "-m",
+                            f"vault-reorg: mv {src} -> {dst} ({len(mapping)} file(s), {total} link(s))"],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or git(root, "status", "--porcelain"):
+            raise RuntimeError(f"commit refused: {(r.stderr or r.stdout).strip()[:300]}")
+    except (Exception, SystemExit) as e:
+        rollback(root, head, str(e))
+    st["broken"] = sorted([mapping.get(n, n), t] for n, t in map(tuple, st["broken"]))
+    save_state(root, st)
+    print(f"moved {len(mapping)} file(s) {src} -> {dst}; rewrote {total} link(s); committed")
+    return 0
+
+
+def cmd_abort(root, a):
+    st = load_state(root)
+    cur = git(root, "branch", "--show-current")
+    if cur != st["branch"]:
+        die(f"on {cur or 'a detached HEAD'}, not on {st['branch']}: `git switch {st['branch']}` first "
+            "(abort only discards the reorganisation branch)")
+    if not a.yes:
+        dirty = git(root, "status", "--porcelain")
+        print(f"would delete branch {st['branch']}" + (f" and {len(dirty.splitlines())} uncommitted change(s)" if dirty else "")
+              + f", back to {st['main']} (unchanged): add --yes")
+        return 1
+    git(root, "reset", "-q", "--hard")
+    git(root, "checkout", "-q", st["main"])
+    git(root, "branch", "-q", "-D", st["branch"])  # dies (state kept) if it fails
+    os.unlink(state_path(root))
+    print(f"aborted: back on {st['main']}, branch {st['branch']} deleted")
+    return 0
+
+
+def cmd_check(root, a):
+    if a.all:
+        res = sorted(unresolved(root))
+        label = "unresolved link(s) in the vault"
+    else:
+        res = new_broken(root, load_state(root))
+        label = "link(s) broken since start"
+    for note, text in res:
+        print(f"  {note}: {text}")
+    print(f"{len(res)} {label}")
+    return 1 if res and not a.all else 0
+
+
+def summary(root, st):
+    stat = git(root, "diff", "--name-status", "-M", st["base"], "HEAD")
+    kinds = {}
+    for line in stat.splitlines():
+        kinds[line[0]] = kinds.get(line[0], 0) + 1
+    names = {"R": "renamed/moved", "M": "modified", "A": "added", "D": "deleted"}
+    return ", ".join(f"{n} {names.get(k, k)}" for k, n in sorted(kinds.items())) or "no change"
+
+
+def cmd_status(root, a):
+    st = load_state(root)
+    print(f"branch {st['branch']} (base {st['base'][:7]} on {st['main']}), current {git(root, 'branch', '--show-current')}")
+    print(f"committed: {summary(root, st)}")
+    dirty = git(root, "status", "--porcelain")
+    print(f"uncommitted: {len(dirty.splitlines())} path(s)" if dirty else "work tree clean")
+    print(f"{len(new_broken(root, st))} link(s) broken since start")
+
+
+def cmd_finish(root, a):
+    st = load_state(root)
+    if a.sync_name and not SERVICE_NAME.fullmatch(a.sync_name):
+        die(f"--sync-name {a.sync_name!r}: letters, digits, . _ - only")
+    if a.sync_ssh and (a.sync_ssh.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_.@:-]+", a.sync_ssh)):
+        die(f"--sync-ssh {a.sync_ssh!r}: expected [user@]host")
+    if git(root, "branch", "--show-current") != st["branch"]:
+        die(f"not on {st['branch']}")
+    if git(root, "status", "--porcelain"):
+        die("uncommitted changes: commit them first (git add -A && git commit)")
+    broken = new_broken(root, st)
+    if broken:
+        for note, text in broken[:20]:
+            print(f"  {note}: {text}")
+        die(f"{len(broken)} link(s) broken since start: fix them (or `vault-reorg check`)", 1)
+    print(f"{st['branch']}: {summary(root, st)}; no broken link")
+    if not a.merge:
+        print("review: git diff -M --stat " + st["base"][:7] + "  then: vault-reorg finish --merge")
+        return 0
+    guard_clone(root)
+    git(root, "checkout", "-q", st["main"])
+    has_remote = bool(git(root, "remote", check=False))
+    if has_remote:
+        git(root, "pull", "-q", "--ff-only")
+    main_head = git(root, "rev-parse", "HEAD")
+    known_main = unresolved(root)  # links already unresolved on the up-to-date main
+    r = subprocess.run(["git", "-C", root, "merge", "-q", "--no-ff", "-m",
+                        f"vault: {st['branch']}", st["branch"]], capture_output=True, text=True)
+    if r.returncode != 0:
+        git(root, "merge", "--abort", check=False)
+        git(root, "reset", "-q", "--hard", main_head, check=False)
+        git(root, "checkout", "-q", st["branch"], check=False)
+        die("main changed in a way that conflicts with the reorganisation: merge undone, "
+            "nothing pushed. Rebase or redo the moves on a fresh `start`", 1)
+    known = known_main | {tuple(x) for x in st["broken"]}
+    broken = sorted(x for x in unresolved(root) if x not in known)
+    if broken:
+        for note, text in broken[:20]:
+            print(f"  {note}: {text}", file=sys.stderr)
+        git(root, "reset", "-q", "--hard", main_head, check=False)
+        git(root, "checkout", "-q", st["branch"], check=False)
+        die(f"the merged result breaks {len(broken)} link(s) (notes added on main meanwhile?): "
+            "merge undone, nothing pushed", 1)
+    if has_remote:
+        r = subprocess.run(["git", "-C", root, "push", "-q", "origin", st["main"]],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            git(root, "reset", "-q", "--hard", main_head, check=False)
+            git(root, "checkout", "-q", st["branch"], check=False)
+            die(f"push refused ({r.stderr.strip()}): merge undone locally, retry `finish --merge`", 1)
+    os.unlink(state_path(root))
+    print(f"merged into {st['main']}" + (" and pushed" if has_remote else ""))
+    name = a.sync_name or "<vault>"
+    cmd = f"sudo systemctl start {shlex.quote('vault-git-sync@' + name)}"
+    if a.sync_ssh and a.sync_name:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "--", a.sync_ssh, cmd])
+        print("LiveSync sync started" if r.returncode == 0 else f"could not start it: run `{cmd}` on the sync host")
+    else:
+        print(f"now, on the sync host (REDACTED-HOST): {cmd}   — and do not edit in Obsidian until it ends")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="vault-reorg", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-C", dest="dir", default=".", help="vault Git clone (default: current directory)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("start"); p.add_argument("slug", nargs="?"); p.add_argument("--main", default="main")
+    p = sub.add_parser("mv"); p.add_argument("src"); p.add_argument("dst")
+    p.add_argument("--dry-run", action="store_true"); p.add_argument("-v", "--verbose", action="store_true")
+    p = sub.add_parser("check"); p.add_argument("--all", action="store_true")
+    sub.add_parser("status")
+    p = sub.add_parser("abort"); p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("finish"); p.add_argument("--merge", action="store_true")
+    p.add_argument("--sync-ssh"); p.add_argument("--sync-name")
+    a = ap.parse_args()
+    root = git(os.path.abspath(a.dir), "rev-parse", "--show-toplevel")
+    rc = {"start": cmd_start, "mv": cmd_mv, "check": cmd_check, "status": cmd_status, "abort": cmd_abort,
+          "finish": cmd_finish}[a.cmd](root, a)
+    sys.exit(rc or 0)
+
+
+if __name__ == "__main__":
+    main()

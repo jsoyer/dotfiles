@@ -23,6 +23,19 @@
     "websearch": "allow"
   },
   "mcp": {
+{{- /* Tailnet MCP servers registered by `mcp-add`: URL + key live in ~/.config/mcp-keys
+       (0600, never in this repo); opencode reads the key itself through {file:}. */}}
+{{- range $url := glob (joinPath .chezmoi.homeDir ".config/mcp-keys/*.url") }}
+{{-   $name := base $url | trimSuffix ".url" }}
+{{-   if stat (joinPath $.chezmoi.homeDir ".config/mcp-keys" (printf "%s.key" $name)) }}
+    {{ $name | toJson }}: {
+      "type": "remote",
+      "url": {{ include $url | trim | toJson }},
+      "headers": { "Authorization": "Bearer {file:~/.config/mcp-keys/{{ $name }}.key}" },
+      "enabled": true
+    },
+{{-   end }}
+{{- end }}
     "context7": {
       "type": "local",
       "command": ["npx", "-y", "@upstash/context7-mcp"]

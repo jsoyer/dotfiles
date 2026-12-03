@@ -920,12 +920,25 @@ agentsvc status herdr
 One uniform scheme, tab-completable on the stack name. The earlier two-letter
 aliases (`mhs`, `cwl`, `hu`…) were dropped in favour of this.
 
-## Proxmox MCP (`proxmox-mcp-add`)
+## Tailnet MCP servers (`mcp-add`, `proxmox-mcp-add`)
 
-`proxmox-mcp-add` registers the tailnet Proxmox MCP server (`proxmox`) in every agent
-config of the current user (claude, codex, opencode, gemini, copilot, omp,
-grok, vibe, hermes, devin). The Bearer key is read from stdin, never stored in this
-repo; `--check` changes nothing. See [docs/PROXMOX_MCP.md](../../docs/PROXMOX_MCP.md).
+`mcp-add` registers a tailnet MCP server (Streamable HTTP + Bearer key) in every agent
+config of the current user (claude, codex, opencode, gemini, cursor, copilot, omp,
+grok, vibe, hermes; devin reported). `MCP_NAME` / `MCP_HOST` / `MCP_PATH` (or `MCP_URL`)
+choose the server; the key is read from stdin and also kept in `~/.config/mcp-keys`
+(0600) for the chezmoi-managed opencode config; `--check` changes nothing.
+`proxmox-mcp-add` = `mcp-add` for the Proxmox server. Used for `proxmox` and
+`obsidian-<vault>`. See [docs/MCP_SERVERS.md](../../docs/MCP_SERVERS.md) and
+[docs/PROXMOX_MCP.md](../../docs/PROXMOX_MCP.md).
+
+## Obsidian vault reorganisation (`vault-reorg`)
+
+`vault-reorg` reorganises a vault in a separate Git clone: `start`, `mv [--dry-run]`
+(moves and rewrites the `[[links]]` / Markdown links it breaks, verifies, commits;
+rolls back on any failure or broken link), `check`, `status`, `abort --yes`,
+`finish [--merge]` (re-checks the merged result before pushing). Refuses the live
+LiveSync folder and the vault-git-sync work tree. Agents use the
+`obsidian-vault-reorg` skill. See [docs/VAULT_REORG.md](../../docs/VAULT_REORG.md).
 
 ## Agent host (shared base for T3 Code / Paseo)
 

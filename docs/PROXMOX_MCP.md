@@ -18,7 +18,8 @@ chat or a world-readable file.
 
 ## Add the server to an agent host
 
-`proxmox-mcp-add` (deployed by chezmoi in `~/.local/bin`) writes the `proxmox`
+`proxmox-mcp-add` (deployed by chezmoi in `~/.local/bin`; a wrapper around the generic
+[`mcp-add`](MCP_SERVERS.md)) writes the `proxmox`
 entry into every agent config found in `$HOME` for the current user. The key is
 read from stdin, so run it **from the Proxmox host**, piping the key straight from
 CT 213 into the target container:
@@ -39,7 +40,7 @@ For a host that is not a container of `REDACTED-HOST`, fetch the key over SSH in
 Behaviour:
 
 - idempotent: an existing `proxmox` entry is left as is;
-- each modified file is backed up once as `<file>.bak-proxmox-mcp-<YYYYMMDD>` and
+- each modified file is backed up once as `<file>.bak-mcp-proxmox-<YYYYMMDD>` and
   forced to `0600` (the key is stored as a static header in each agent config);
 - agents without a config directory are skipped (`absent`);
 - `cursor-agent` is pre-approved (`agent mcp enable proxmox`), otherwise it reports
