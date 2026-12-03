@@ -28,15 +28,23 @@
       "id": 2,
       "file": "sprints/02-reglages-installateur-enveloppe.md",
       "title": "Réglages, installateur d'instances, enveloppe et désinstallation (mode cli)",
-      "status": "not_started",
+      "status": "complete",
       "depends_on": [
         1
       ],
       "batch": 2,
       "model": "sonnet",
-      "branch": null,
-      "merged": false,
-      "pr90_reuse": []
+      "branch": "feat/livesync-s2",
+      "merged": true,
+      "pr90_reuse": [],
+      "merge_commit": "e80c8244",
+      "sprint_branch": "sprint/livesync-s2 (deleted after merge)",
+      "completed_tasks": "23/23",
+      "acceptance_criteria": "9/9 (local scope)",
+      "verification": "local only: settings 33, cli 77, update 100 tests OK on py3 and uvx --python 3.9; py_compile, bash -n, shellcheck, git diff --check clean; in-scope INVARIANTS greps green",
+      "not_verified": "real op item read, real CouchDB sync, real Node payload run, macOS run; no dev server/E2E (n/a for this repo)",
+      "review": "code-reviewer NEEDS CHANGES (1 HIGH lock race, MEDIUMs) -> fixed in 2 rounds with tests; 5 coordinator security findings fixed",
+      "notes": "push treated as a vault write and sync allowlisted (spec gaps); --from-op still uses op item get --vault Private (follow-up: secret-read --item / op://Infra); livesync-update --install ignores opt-out.d/<n> (sprint 1 follow-up); extra device-identical upstream keys listed in Agent Notes for decision"
     },
     {
       "id": 3,

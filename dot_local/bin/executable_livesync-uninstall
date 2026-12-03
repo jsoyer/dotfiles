@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+#
+# livesync-uninstall — definitive removal of a LiveSync CLI vault instance (or of the
+# whole host) with an opt-out marker, so that no automatic path reinstalls it.
+# Never touches the vault folder, nor the ~/.local/bin/livesync wrapper.
+# Runs on Linux and macOS (bash 3.2).
+#
+# Usage: livesync-uninstall [--instance N | --all] [--purge] [--yes]
+#   --instance N  opt vault N out: writes ~/.local/state/livesync-cli/opt-out.d/N
+#                 (only livesync-setup --force --instance N reinstalls it)
+#   --all         every vault: writes ~/.local/state/livesync-cli/opt-out (only
+#                 livesync-setup --clear-host-opt-out lifts it; opt-out.d/* stay)
+#   --purge       also remove ~/.config/livesync-cli/<N> and ~/.local/share/livesync-cli/<N>
+#                 (settings, instance.env, local database); asks first unless --yes
+#   --yes         no confirmation prompt
+# One of --instance / --all is required (exit 2). The shared payload
+# (~/.local/lib/livesync-cli) is removed with --all, or when no other vault keeps an
+# instance.env (the instance being removed does not count). livesync-mirror@*.service
+# user units are stopped when systemctl exists (absent units are not an error).
+#
+# --purge refuses (exit 2, nothing removed) when an instance's LIVESYNC_VAULT (read from
+# instance.env, never sourced) is, or lies under, its config or data directory. It takes
+# each instance's lock first (LIVESYNC_LOCK_WAIT seconds, default 10), and the payload is
+# never removed while any ~/.local/state/livesync-cli/*.lock is held: exit 3, nothing
+# touched. Everything is validated before anything is changed.
+#
+# Exit codes: 0 ok, 1 aborted or failed, 2 usage or unsafe vault, 3 instance busy.
+
+set -u
+umask 077
+
+SELF="livesync-uninstall"
+LIB="$HOME/.local/lib/livesync-cli"
+STATE="$HOME/.local/state/livesync-cli"
+CONF="$HOME/.config/livesync-cli"
+DATA="$HOME/.local/share/livesync-cli"
+
+INSTANCE="" ALL=0 PURGE=0 YES=0
+
+usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
+say() { printf '%s\n' "$*"; }
+warn() { printf '%s\n' "$SELF: $*" >&2; }
+
+valid_instance() {
+  case "$1" in '' | -* | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;; esac
+  [ "${#1}" -le 32 ]
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --instance)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then warn "--instance needs a value"; exit 2; fi
+      INSTANCE="$2"; shift ;;
+    --all) ALL=1 ;;
+    --purge) PURGE=1 ;;
+    --yes) YES=1 ;;
+    -h | --help) usage; exit 0 ;;
+    *) warn "unknown option"; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [ -z "$INSTANCE" ] && [ "$ALL" = 0 ]; then warn "choose --instance N or --all"; usage >&2; exit 2; fi
+if [ -n "$INSTANCE" ] && [ "$ALL" = 1 ]; then warn "--instance and --all are exclusive"; exit 2; fi
+if [ -n "$INSTANCE" ] && ! valid_instance "$INSTANCE"; then warn "invalid instance name"; exit 2; fi
+
+# instances currently installed (an instance.env under ~/.config/livesync-cli/<name>/)
+list_instances() {
+  local d n
+  for d in "$CONF"/*; do
+    [ -f "$d/instance.env" ] || continue
+    n="${d##*/}"
+    valid_instance "$n" && printf '%s\n' "$n"
+  done
+  return 0
+}
+
+stop_units() { # stop_units <name...>; names may be globs, absent units are fine
+  local n uid
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then uid="$(id -u 2>/dev/null)"; XDG_RUNTIME_DIR="/run/user/$uid"; export XDG_RUNTIME_DIR; fi
+  for n in "$@"; do
+    systemctl --user stop "livesync-mirror@$n.service" >/dev/null 2>&1 || true
+  done
+  return 0
+}
+
+write_marker() { # write_marker <file>
+  mkdir -p "$STATE" || { warn "cannot create $STATE"; exit 1; }
+  chmod 700 "$STATE"
+  printf '%s\nreason=uninstall\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$1" || { warn "cannot write the opt-out marker"; exit 1; }
+  chmod 600 "$1"
+}
+
+purge_instance() { # purge_instance <name>
+  valid_instance "$1" || return 0
+  rm -rf "${CONF:?}/$1" "${DATA:?}/$1" "$STATE/$1.alerted" "${STATE:?}/$1.lock"
+}
+
+strip_slashes() {
+  local p="$1"
+  while [ "${p%/}" != "$p" ] && [ -n "${p%/}" ]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
+# inside_dir <path> <dir>: 0 when path is dir or lies under it, or cannot be judged
+# (fail closed): relative path, ".", ".." or "//" component, unresolvable ancestor.
+# The longest existing ancestor is resolved physically (cd -P) and the rest re-added.
+inside_dir() {
+  local p d anc rest pa pd
+  p="$(strip_slashes "$1")"; d="$(strip_slashes "$2")"
+  case "$p" in /*) ;; *) return 0 ;; esac
+  case "$p/" in */./* | */../* | *//*) return 0 ;; esac
+  case "$p/" in "$d"/*) return 0 ;; esac
+  anc="$p"; rest=""
+  while [ ! -d "$anc" ]; do
+    rest="/${anc##*/}$rest"; anc="${anc%/*}"; [ -n "$anc" ] || anc="/"
+  done
+  pa="$(cd -P -- "$anc" 2>/dev/null && pwd -P)" || return 0
+  [ -n "$pa" ] || return 0
+  pa="${pa%/}$rest"
+  pd="$d"
+  if [ -d "$d" ]; then
+    pd="$(cd -P -- "$d" 2>/dev/null && pwd -P)" || return 0
+    [ -n "$pd" ] || return 0
+  fi
+  case "$pa/" in "$pd"/* | "$d"/*) return 0 ;; esac
+  return 1
+}
+
+# instance.env is parsed, never sourced
+env_vault() { # env_vault <name>: prints LIVESYNC_VAULT, nothing when absent
+  local f="$CONF/$1/instance.env" line v
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      LIVESYNC_VAULT=*) v="${line#*=}"; v="${v#\"}"; v="${v%\"}"; printf '%s\n' "$v" ;;
+    esac
+  done < "$f"
+  return 0
+}
+
+# ------------------------------------------------------------------ locks
+# Same protocol as the livesync wrapper: $STATE/<n>.lock holds `pid` and `node`; stale
+# only when neither is alive; reaping is serialized by $STATE/<n>.lock.reap.
+HELD_LOCKS=""
+
+pid_alive() { # kill -0 fails on another user's process: fall back to ps
+  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+
+lock_is_stale() { # lock_is_stale <lockdir>
+  local pid npid
+  pid="$(cat "$1/pid" 2>/dev/null)"
+  npid="$(cat "$1/node" 2>/dev/null)"
+  case "$pid" in
+    '') [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
+    *[!0-9]*) return 0 ;;
+    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
+  esac
+}
+
+reap_stale_lock() { # reap_stale_lock <lockdir>
+  local guard="$1.reap"
+  if ! mkdir "$guard" 2>/dev/null; then
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$guard" 2>/dev/null; fi
+    return 1
+  fi
+  if [ -d "$1" ] && lock_is_stale "$1"; then
+    mv "$1" "$1.stale.$$" 2>/dev/null && rm -rf "$1.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
+  return 0
+}
+
+# shellcheck disable=SC2329  # invoked through trap
+release_locks() {
+  local n
+  for n in $HELD_LOCKS; do
+    if [ "$(cat "$STATE/$n.lock/pid" 2>/dev/null)" = "$$" ]; then rm -rf "${STATE:?}/$n.lock"; fi
+  done
+  HELD_LOCKS=""
+  return 0
+}
+
+take_lock() { # take_lock <name>: exit 3 when the instance stays busy
+  local n="$1" dir="$STATE/$1.lock" wait="${LIVESYNC_LOCK_WAIT:-10}" waited=0 pid
+  case "$wait" in '' | *[!0-9]*) wait=10 ;; esac
+  while :; do
+    if mkdir "$dir" 2>/dev/null; then
+      printf '%s\n' "$$" > "$dir/pid"
+      HELD_LOCKS="$HELD_LOCKS $n"
+      return 0
+    fi
+    if [ -d "$dir" ] && lock_is_stale "$dir"; then
+      reap_stale_lock "$dir"
+      continue
+    fi
+    if [ "$waited" -ge "$wait" ]; then
+      pid="$(cat "$dir/pid" 2>/dev/null)"
+      warn "instance busy: $n (lock held by pid ${pid:-?}) after ${wait}s, nothing changed"
+      exit 3
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
+# live_lock_name: prints the first $STATE/*.lock held by someone else, if any
+live_lock_name() {
+  local d
+  for d in "$STATE"/*.lock; do
+    [ -d "$d" ] || continue
+    [ "$(cat "$d/pid" 2>/dev/null)" = "$$" ] && continue
+    lock_is_stale "$d" || { printf '%s' "${d##*/}"; return 0; }
+  done
+  return 0
+}
+
+if [ "$ALL" = 1 ]; then TARGETS="$(list_instances)"; else TARGETS="$INSTANCE"; fi
+
+# purge targets: the instances, plus (--all) the data directories without instance.env
+PURGE_TARGETS="$TARGETS"
+if [ "$PURGE" = 1 ] && [ "$ALL" = 1 ]; then
+  for d in "$DATA"/*; do
+    [ -d "$d/db" ] || continue
+    n="${d##*/}"
+    valid_instance "$n" || continue
+    case " $PURGE_TARGETS " in *" $n "*) ;; *) PURGE_TARGETS="$PURGE_TARGETS $n" ;; esac
+  done
+fi
+
+# ---------------------------------------------------------------- validation (no change yet)
+if [ "$PURGE" = 1 ]; then
+  for n in $PURGE_TARGETS; do
+    v="$(env_vault "$n" | head -n 1)"
+    [ -n "$v" ] || continue
+    for d in "$CONF/$n" "$DATA/$n"; do
+      if inside_dir "$v" "$d"; then
+        warn "refused: the vault of instance $n ($v) lies inside $d, --purge would delete it; nothing removed"
+        exit 2
+      fi
+    done
+  done
+fi
+
+if [ "$PURGE" = 1 ] && [ "$YES" = 0 ]; then
+  printf '%s' "Remove settings, instance.env and local database of: ${TARGETS:-nothing} ? [y/N] " >&2
+  ANS=""
+  read -r ANS || ANS=""
+  case "$ANS" in y | Y | yes | YES) ;; *) warn "aborted"; exit 1 ;; esac
+fi
+
+REMOVE_LIB=0
+if [ "$ALL" = 1 ]; then
+  REMOVE_LIB=1
+else
+  OTHERS=0
+  for n in $(list_instances); do
+    [ "$n" = "$INSTANCE" ] || OTHERS=$((OTHERS + 1))
+  done
+  [ "$OTHERS" = 0 ] && REMOVE_LIB=1
+fi
+
+# busy checks, still before any change: purged instances are locked, and the payload
+# stays while any wrapper holds a lock
+if [ "$PURGE" = 1 ] || [ "$REMOVE_LIB" = 1 ]; then
+  mkdir -p "$STATE" || { warn "cannot create $STATE"; exit 1; }
+  chmod 700 "$STATE"
+fi
+trap release_locks EXIT
+if [ "$PURGE" = 1 ]; then
+  for n in $PURGE_TARGETS; do take_lock "$n"; done
+fi
+if [ "$REMOVE_LIB" = 1 ]; then
+  BUSY="$(live_lock_name)"
+  if [ -n "$BUSY" ]; then warn "instance busy: $BUSY is locked, the payload stays in use; nothing changed"; exit 3; fi
+fi
+
+# stop first, then mark, then remove: a crash in between never leaves a restartable vault
+if [ "$ALL" = 1 ]; then
+  # shellcheck disable=SC2086  # instance names hold no blanks or globs
+  stop_units $TARGETS '*'
+else
+  stop_units "$INSTANCE"
+fi
+
+if [ "$ALL" = 1 ]; then
+  write_marker "$STATE/opt-out"
+else
+  mkdir -p "$STATE/opt-out.d" || { warn "cannot create $STATE/opt-out.d"; exit 1; }
+  chmod 700 "$STATE/opt-out.d"
+  write_marker "$STATE/opt-out.d/$INSTANCE"
+fi
+
+if [ "$PURGE" = 1 ]; then
+  for n in $PURGE_TARGETS; do purge_instance "$n"; done
+fi
+release_locks
+
+if [ "$REMOVE_LIB" = 1 ]; then
+  rm -rf "$LIB"
+  say "payload removed ($LIB)"
+else
+  say "payload kept: another vault still uses it"
+fi
+
+if [ "$ALL" = 1 ]; then say "all vaults opted out (livesync-setup --clear-host-opt-out to lift)"
+else say "vault $INSTANCE opted out (livesync-setup --force --instance $INSTANCE to reinstall)"; fi
+exit 0

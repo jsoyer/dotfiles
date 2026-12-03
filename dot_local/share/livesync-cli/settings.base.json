@@ -1,0 +1,10 @@
+{
+  "encrypt": true,
+  "usePathObfuscation": false,
+  "useDynamicIterationCount": false,
+  "E2EEAlgorithm": "v2",
+  "customChunkSize": 0,
+  "hashAlg": "xxhash64",
+  "idDerivationVersion": 0,
+  "idDerivationKey": ""
+}
