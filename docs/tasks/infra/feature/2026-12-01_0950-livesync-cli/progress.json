@@ -11,11 +11,11 @@
       "id": 1,
       "file": "sprints/01-charge-utile-livesync-update.md",
       "title": "Charge utile épinglée — livesync-update",
-      "status": "not_started",
+      "status": "in_progress",
       "depends_on": [],
       "batch": 1,
       "model": "sonnet",
-      "branch": null,
+      "branch": "feat/livesync-s1",
       "merged": false,
       "pr90_reuse": [
         "dot_local/bin/executable_livesync-update",
