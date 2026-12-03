@@ -50,31 +50,33 @@
       "id": 3,
       "file": "sprints/03-demon-linux-agentsvc.md",
       "title": "Mode démon Linux et agentsvc",
-      "status": "not_started",
+      "status": "in_progress",
       "depends_on": [
         1,
         2
       ],
       "batch": 3,
       "model": "sonnet",
-      "branch": null,
+      "branch": "feat/livesync-b3",
       "merged": false,
-      "pr90_reuse": []
+      "pr90_reuse": [],
+      "sprint_branch": "sprint/livesync-s3"
     },
     {
       "id": 4,
       "file": "sprints/04-sauvegarde-github.md",
       "title": "Sauvegarde GitHub unique (vault-git-backup)",
-      "status": "not_started",
+      "status": "in_progress",
       "depends_on": [
         1,
         2
       ],
       "batch": 3,
       "model": "sonnet",
-      "branch": null,
+      "branch": "feat/livesync-b3",
       "merged": false,
-      "pr90_reuse": []
+      "pr90_reuse": [],
+      "sprint_branch": "sprint/livesync-s4"
     },
     {
       "id": 5,
