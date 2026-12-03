@@ -271,3 +271,12 @@ Follow-up (sprint 1 code, read-only here): `livesync-update --install` honours t
 
 ### Vérifications
 Python 3.9 (`uvx --python 3.9 python`) : 21 tests (settings) et 50 tests (cli) OK ; shellcheck sur les 3 scripts bash : exit 0 ; tests existants (update 100, obsidian 11, generated_config) OK.
+
+### Review fix round 1 (livesync-settings)
+- A `settings.json` that is not a regular file (symlink) makes `render` exit 1 with nothing written; the `.bak` is read with `O_NOFOLLOW` into a 0600 temp, then `os.replace`. `check` reports `settings=bad` for it.
+- Config, state and instance dirs must be real directories (`lstat`); `settings.lock` is opened with `O_NOFOLLOW` at 0600.
+- `render` rejects a uri with userinfo, a bad port or an empty host, and strips uri/user/dbname (never password/passphrase). Credentials in a uri are only possible in a hand-edited `settings.json`, and `check` still redacts them (`test_check_reports_redacted_uri` adapted accordingly).
+- `hostname -s` must exit 0 and match `^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`, else the socket name, else exit 1. `main()` ends with a catch-all printing the exception class only (exit 1, no traceback).
+
+### Orchestrator verification (2026-12-03, final tip before merge)
+settings 33, cli 77, update 100, obsidian 11, generated_config 26 tests OK on Python 3 and (settings/cli/update) on `uvx --python 3.9`; py_compile, bash -n, shellcheck, `git diff --check` clean; INVARIANTS greps in scope (secrets, hostnames, bash 3.2, destructive commands, opt-out/deny) green. Not verified (needs real infra): real `op` item read, real CouchDB sync, real Node payload, macOS run.
