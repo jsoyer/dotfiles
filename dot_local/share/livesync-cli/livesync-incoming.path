@@ -1,0 +1,9 @@
+[Unit]
+Description=LiveSync CLI: a builder pushed a release into incoming/
+
+[Path]
+PathExistsGlob=%h/.local/share/livesync-cli/incoming/*.ready
+Unit=livesync-incoming.service
+
+[Install]
+WantedBy=default.target

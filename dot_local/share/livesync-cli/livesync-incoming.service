@@ -1,0 +1,8 @@
+[Unit]
+Description=LiveSync CLI: activate the release pushed by a builder
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/livesync-update --activate-incoming
+Nice=19
+IOSchedulingClass=idle
