@@ -66,7 +66,10 @@ class Box:
             if found:
                 os.symlink(found, self.tools / name)
         self.exe(self.tools / "op", FAKE_OP)
-        self.exe(self.tools / "hostname", "#!/bin/sh\necho testhost\n")
+        self.exe(
+            self.tools / "hostname",
+            '#!/bin/sh\nprintf "%s\\n" "${FAKE_HOSTNAME-testhost}"\nexit "${FAKE_HOSTNAME_RC:-0}"\n',
+        )
         self.share = self.home / ".local/share/livesync-cli"
         self.share.mkdir(parents=True)
         shutil.copy(BASE, self.share / "settings.base.json")
@@ -322,16 +325,23 @@ class SettingsTest(unittest.TestCase):
             json.loads(self.box.settings().read_text())["couchDB_DBNAME"],
             ("vault-one", "vault-two"),
         )
+        parent = self.box.settings().parent
+        names = sorted(q.name for q in parent.iterdir())
+        self.assertIn("settings.json", names)
+        self.assertTrue(set(names) <= {"settings.json", "settings.json.bak"}, names)
+        bak = parent / "settings.json.bak"
+        if bak.exists():
+            json.loads(bak.read_text())
+            self.assertEqual(stat.S_IMODE(bak.stat().st_mode), 0o600)
 
     # ------------------------------------------------------------------ check
     def test_check_reports_redacted_uri(self):
-        items = [
-            dict(f, value="https://user:pw@couch.example.invalid:5984/x")
-            if f["label"] == "uri"
-            else f
-            for f in FIELDS
-        ]
-        self.assertEqual(self.box.render_stdin(items)[0], 0)
+        # render rejects userinfo URIs, so write the settings file directly.
+        self.assertEqual(self.box.render_stdin(FIELDS)[0], 0)
+        data = json.loads(self.box.settings().read_text())
+        data["couchDB_URI"] = "https://user:pw@couch.example.invalid:5984/x"
+        self.box.settings().write_text(json.dumps(data))
+        os.chmod(str(self.box.settings()), 0o600)
         rc, out, err = self.box.run("check", "--instance", "noxys")
         self.assertEqual(rc, 0, err)
         lines = out.splitlines()
@@ -367,6 +377,132 @@ class SettingsTest(unittest.TestCase):
         os.chmod(str(self.box.settings()), 0o600)
         rc, out, _ = self.box.run("check", "--instance", "noxys")
         self.assertIn("passphrase=missing", out.splitlines())
+
+
+    # ------------------------------------------------------- review hardening
+    def test_symlinked_settings_json_is_refused_and_target_untouched(self):
+        outside = self.box.root / "outside.json"
+        outside.write_text('{"keep": "TEST-outside"}')
+        d = self.box.cfg / "noxys"
+        d.mkdir(parents=True, mode=0o700)
+        os.symlink(str(outside), str(d / "settings.json"))
+        rc, out, err = self.box.render_stdin(FIELDS)
+        self.assertEqual(rc, 1)
+        self.assertEqual(outside.read_text(), '{"keep": "TEST-outside"}')
+        self.assertTrue((d / "settings.json").is_symlink())
+        self.assertFalse((d / "settings.json.bak").exists())
+        self.assert_no_secret(out, err)
+
+    def test_hostname_with_invalid_characters_never_reaches_device_name(self):
+        for bad in ("evil host", "bad\x01name", "-lead", "a" * 70):
+            rc, out, err = self.box.run(
+                "render", "--instance", "noxys", "--from-stdin",
+                stdin=json.dumps(OBJECT), FAKE_HOSTNAME=bad,
+            )
+            if rc == 0:
+                name = json.loads(self.box.settings().read_text())["deviceAndVaultName"]
+                self.assertRegex(name, r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}-noxys-cli$")
+                self.assertNotIn(bad, name)
+            else:
+                self.assertEqual(rc, 1)
+                self.assertIn("invalid hostname", err)
+
+    def test_failing_hostname_command_is_not_trusted(self):
+        rc, out, err = self.box.run(
+            "render", "--instance", "noxys", "--from-stdin",
+            stdin=json.dumps(OBJECT), FAKE_HOSTNAME="faildomain", FAKE_HOSTNAME_RC="1",
+        )
+        if rc == 0:
+            name = json.loads(self.box.settings().read_text())["deviceAndVaultName"]
+            self.assertNotIn("faildomain", name)
+            self.assertRegex(name, r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}-noxys-cli$")
+        else:
+            self.assertEqual(rc, 1)
+
+    def test_bad_uri_shapes_are_code_1_naming_only_uri(self):
+        for bad in ("https://@/", "http://:80", "https://h:99999", "https://u:p@h",
+                    "https://TEST-u:TEST-p@h:5984", "http://h:notaport"):
+            items = [dict(f, value=bad) if f["label"] == "uri" else f for f in FIELDS]
+            rc, out, err = self.box.render_stdin(items)
+            self.assertEqual(rc, 1, bad)
+            self.assertIn("uri", err)
+            for frag in ("TEST-", "99999", "notaport", "u:p"):
+                self.assertNotIn(frag, out + err, bad)
+        self.assertFalse(self.box.settings().exists())
+
+    def test_uri_user_dbname_are_stripped_but_secrets_are_not(self):
+        payload = dict(OBJECT, uri="  https://couch.example.invalid:5984  ",
+                       user="  " + USER + "\n", dbname=" vault-noxys ",
+                       password=" " + PASSWORD + " ")
+        self.assertEqual(self.box.render_stdin(payload)[0], 0)
+        data = json.loads(self.box.settings().read_text())
+        self.assertEqual(data["couchDB_URI"], "https://couch.example.invalid:5984")
+        self.assertEqual(data["couchDB_USER"], USER)
+        self.assertEqual(data["couchDB_DBNAME"], "vault-noxys")
+        self.assertEqual(data["couchDB_PASSWORD"], " " + PASSWORD + " ")
+
+    def test_lock_file_is_0600(self):
+        self.assertEqual(self.box.render_stdin(FIELDS)[0], 0)
+        lock = self.box.state / "settings.lock"
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+
+    def test_symlinked_instance_dir_is_refused(self):
+        elsewhere = self.box.root / "elsewhere"
+        elsewhere.mkdir()
+        self.box.cfg.mkdir(parents=True, mode=0o700)
+        os.symlink(str(elsewhere), str(self.box.cfg / "noxys"))
+        rc, out, err = self.box.render_stdin(FIELDS)
+        self.assertEqual(rc, 1)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assert_no_secret(out, err)
+
+    def test_instance_path_that_is_a_file_is_refused(self):
+        self.box.cfg.mkdir(parents=True, mode=0o700)
+        (self.box.cfg / "noxys").write_text("x")
+        self.assertEqual(self.box.render_stdin(FIELDS)[0], 1)
+
+    def test_invalid_utf8_on_stdin_is_a_clean_failure(self):
+        p = subprocess.run(
+            [sys.executable, str(SCRIPT), "render", "--instance", "noxys", "--from-stdin"],
+            env=self.box.env(), input=b"\xff\xfe TEST-raw \x80",
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.assertEqual(p.returncode, 1)
+        text = (p.stdout + p.stderr).decode("utf-8", "replace")
+        self.assertNotIn("Traceback", text)
+        self.assertNotIn("TEST-raw", text)
+
+    def test_missing_or_invalid_base_file_is_code_1(self):
+        base = self.box.share / "settings.base.json"
+        base.write_text("{not json")
+        rc, out, err = self.box.render_stdin(FIELDS)
+        self.assertEqual(rc, 1)
+        self.assertIn("settings.base.json", err)
+        base.unlink()
+        rc, out, err = self.box.render_stdin(FIELDS)
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.box.settings().exists())
+        self.assert_no_secret(out, err)
+
+    def test_from_op_and_from_stdin_together_is_code_2(self):
+        rc, _, _ = self.box.run(
+            "render", "--instance", "noxys", "--from-op", "--from-stdin",
+            stdin=json.dumps(OBJECT),
+        )
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.box.calls.read_text(), "")
+        self.assertFalse(self.box.settings().exists())
+
+    def test_check_on_symlinked_settings_is_bad(self):
+        self.assertEqual(self.box.render_stdin(FIELDS)[0], 0)
+        real = self.box.root / "real.json"
+        real.write_text(self.box.settings().read_text())
+        os.chmod(str(real), 0o600)
+        self.box.settings().unlink()
+        os.symlink(str(real), str(self.box.settings()))
+        rc, out, _ = self.box.run("check", "--instance", "noxys")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.splitlines()[0], "settings=bad")
 
     # ----------------------------------------------------------------- source
     def test_script_is_python39_safe_and_compiles(self):

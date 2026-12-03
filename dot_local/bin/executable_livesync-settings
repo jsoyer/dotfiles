@@ -34,12 +34,14 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
 
 INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 ITEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 FIELDS = ("uri", "user", "password", "dbname", "passphrase")
 OP_FIELDS = ",".join("label=" + f for f in FIELDS)
@@ -69,14 +71,19 @@ def paths(instance: str) -> dict:
 
 
 def short_hostname() -> str:
+    candidates = []
     try:
-        out = subprocess.run(["hostname", "-s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             universal_newlines=True, timeout=10).stdout.strip()
-        if out:
-            return out
-    except (OSError, subprocess.SubprocessError):
+        proc = subprocess.run(["hostname", "-s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=10)
+        if proc.returncode == 0:
+            candidates.append(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
         pass
-    return socket.gethostname().split(".")[0]
+    candidates.append(socket.gethostname().split(".")[0])
+    for name in candidates:
+        if HOST_RE.match(name):
+            return name
+    raise Fail("invalid hostname")
 
 
 # ------------------------------------------------------------------ input
@@ -120,11 +127,21 @@ def validate(values: dict, encrypt: bool) -> dict:
                 continue
             suffix = " (required when encrypt is true)" if name == "passphrase" else ""
             raise Fail("missing or empty field: %s%s" % (name, suffix))
-        clean[name] = v
-    parts = urlsplit(clean["uri"])
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise Fail("invalid field: uri (http or https URL expected)")
+        clean[name] = v if name in ("password", "passphrase") else v.strip()
+    check_uri(clean["uri"])
     return clean
+
+
+def check_uri(uri: str) -> None:
+    try:
+        parts = urlsplit(uri)
+        valid = (parts.scheme in ("http", "https") and bool(parts.hostname)
+                 and "@" not in parts.netloc)
+        parts.port  # raises ValueError on a bad or out-of-range port
+    except ValueError:
+        valid = False
+    if not valid:
+        raise Fail("invalid field: uri (http or https URL without credentials expected)")
 
 
 def load_base(share: str) -> dict:
@@ -157,7 +174,10 @@ def compose(base: dict, f: dict, instance: str) -> dict:
 # ------------------------------------------------------------- publication
 def ensure_dir(path: str) -> None:
     os.makedirs(path, mode=0o700, exist_ok=True)
-    if os.stat(path).st_mode & 0o077:  # only ever tighten
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):  # a symlink or a file is never followed
+        raise Fail("cannot write settings.json (unsafe directory); previous file kept")
+    if st.st_mode & 0o077:  # only ever tighten
         os.chmod(path, 0o700)
 
 
@@ -178,6 +198,19 @@ def write_private(path: str, data: bytes, directory: str) -> None:
         raise
 
 
+def backup(final: str, directory: str) -> None:
+    """Copy the current settings.json to .bak without following links."""
+    try:
+        st = os.lstat(final)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(st.st_mode):
+        raise Fail("cannot write settings.json (not a regular file); previous file kept")
+    fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as old:
+        write_private(final + ".bak", old.read(), directory)
+
+
 def publish(p: dict, settings: dict) -> None:
     final = os.path.join(p["conf"], "settings.json")
     payload = (json.dumps(settings, indent=2, sort_keys=True) + "\n").encode()
@@ -185,12 +218,12 @@ def publish(p: dict, settings: dict) -> None:
         ensure_dir(p["state"])
         ensure_dir(p["confroot"])
         ensure_dir(p["conf"])
-        with open(os.path.join(p["state"], "settings.lock"), "a+") as lock:
+        fd = os.open(os.path.join(p["state"], "settings.lock"),
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "r+") as lock:
             os.fchmod(lock.fileno(), 0o600)
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if os.path.exists(final):
-                with open(final, "rb") as old:
-                    write_private(final + ".bak", old.read(), p["conf"])
+            backup(final, p["conf"])
             write_private(final, payload, p["conf"])
     except OSError as exc:
         raise Fail("cannot write settings.json (%s); previous file kept" % type(exc).__name__)
@@ -235,10 +268,18 @@ def redact_uri(uri: object) -> str:
 
 def cmd_check(args: argparse.Namespace) -> int:
     path = os.path.join(paths(args.instance)["conf"], "settings.json")
-    if not os.path.exists(path):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
         print("settings=missing")
         return 0
-    mode = os.stat(path).st_mode & 0o777
+    except OSError:
+        print("settings=bad")
+        return 0
+    if not stat.S_ISREG(st.st_mode):
+        print("settings=bad")
+        return 0
+    mode = st.st_mode & 0o777
     try:
         with open(path) as fh:
             data = json.load(fh)
@@ -289,6 +330,9 @@ def main(argv: list) -> int:
         print("livesync-settings: %s" % exc, file=sys.stderr)
         return exc.code
     except KeyboardInterrupt:
+        return 1
+    except Exception as exc:  # last resort: no traceback, no values
+        print("livesync-settings: internal error (%s)" % type(exc).__name__, file=sys.stderr)
         return 1
 
 
