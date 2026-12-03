@@ -96,9 +96,9 @@ silencieux. Déploiement canari d'abord (`looping`), puis le reste.
 - **Alerte inattendue** : toute alerte `secret-read` dont le type n'est pas
   `fallback` ou `connect-down`, ou toute alerte `fallback`/`connect-down` d'un hôte qui
   n'est pas volontairement hors du tailnet, sur une fenêtre de 7 jours.
-- **Budgets de délai** (§8) : Connect ≤ 9 s au total par appel `secret-read`, `op` ≤ 15 s
-  au total par appel, donc un appel ≤ 24 s ; les appelants qui l'enrobent d'un minuteur
-  lui laissent ≥ 30 s.
+- **Budgets de délai** (§8) : Connect 3 s par requête, budget Connect par appel = **9 s** pour ≤ 3 éléments distincts, **+ 2 s** par élément distinct supplémentaire, plafond dur **20 s** ;
+  `op` ≤ 15 s par appel ; pire cas absolu d'un appel `auto` = 20 + 15 = **35 s** ; les
+  appelants qui l'enrobent d'un minuteur lui laissent **40 s**.
 
 ## 3. Context Loaded
 
@@ -272,14 +272,20 @@ accès d'administration (⇒ `Infra-Admin`).
       illisible (ligne mal formée, valeur hors liste) ⇒ code 3 `unconfigured`, aucun
       backend essayé (ni Connect ni `op`) ; cloud/bureau seulement si le fichier rendu
       le dit explicitement (`OP_BACKEND=cloud|auto` + `OP_CLOUD_MODE=desktop|service-account`).
-- [ ] Délais : ≤ 3 s par requête Connect (`SECRET_READ_CONNECT_TIMEOUT`), ≤ 9 s pour
-      tout Connect dans un appel (au plus 3 requêtes ; un échec réseau abandonne
-      Connect pour tout l'appel), ≤ 15 s pour tout `op` dans un appel ; URL Connect
+- [ ] Délais : ≤ 3 s par requête Connect (`SECRET_READ_CONNECT_TIMEOUT`) ; coffre résolu
+      une fois par appel, puis 1 GET par élément **distinct** ; budget Connect par appel = **9 s** pour ≤ 3 éléments distincts, **+ 2 s** par élément distinct supplémentaire, plafond dur **20 s** ;
+      Connect abandonné pour le reste de l'appel au premier échec de transport ;
+      ≤ 15 s pour tout `op` dans un appel ; URL Connect
       `https://` obligatoire, hôte `*.ts.net` ou IP `100.64.0.0/10` (avec fichier CA) ;
       toute autre URL ⇒ code 2.
 - [ ] `secret-read --batch` lit N références sur stdin et renvoie un JSON
-      `{"<réf>": "<valeur>"}` sur stdout en **un** seul tour de backends ; un run fleet =
-      un appel `secret-read` au plus (test : faux `secret-read` qui compte ses appels).
+      **par référence** `{"<réf>": {"ok": true, "value": "…"} | {"ok": false, "reason": "<code>"}}`
+      en **un** seul tour de backends ; code 0 si tout est servi, 4 si partiel, 3 (ou 2
+      si tout est refusé) si rien ; un run fleet = un appel `secret-read` au plus (test :
+      faux `secret-read` qui compte ses appels) ; une référence facultative absente (ex.
+      jeton HA) n'empêche pas l'alerte Telegram.
+- [ ] Redirections HTTP de Connect refusées : aucun suivi, erreur `bad-response`, aucun
+      jeton envoyé à la cible de la redirection (test sprint 1).
 - [ ] Aucun secret ni jeton en argv (y compris du sous-processus `op`), dans le
       journal `~/.local/state/secret-read/secret-read.log` (0600) ni sur stderr.
 - [ ] Coffres : `Infra` via backends machine ; `Private` uniquement via l'application
@@ -347,13 +353,20 @@ accès d'administration (⇒ `Infra-Admin`).
   absent ; CI Ubuntu l'a), passé par `SECRET_READ_CA_FILE` — aucune porte dérobée
   « http autorisé en test » dans le code de production.
 - **Performance / délais (chiffrés).**
-  - Connect : 3 s par requête ; budget total **9 s par appel** `secret-read` (échéance
-    unique) ; le premier échec réseau/délai abandonne Connect pour tout l'appel (pas de
-    nouvel essai par référence). Hôte injoignable ⇒ ~3 s ; Connect lent ⇒ ≤ 9 s.
+  - Connect : identifiant du coffre résolu **une fois par appel** (requête `vaults` +
+    liste des éléments du coffre, mises en cache pour l'appel), puis **1 GET par élément
+    distinct** (les champs d'un même élément partagent cette requête) ; 3 s par
+    requête ; échéance unique par appel = 9 s si ≤ 3 éléments distincts, + 2 s par
+    élément distinct au-delà, **plafond 20 s** (formule `min(20, 9 + 2 × max(0, n − 3))`) ;
+    au premier échec de transport (connexion, délai, TLS), Connect est abandonné pour
+    le reste de l'appel (pas de nouvel essai par référence). Hôte injoignable ⇒ ~3 s.
   - Cloud (`op`) : budget total **15 s par appel** (toutes invocations `op` cumulées).
-  - Pire cas d'un appel `auto` : 9 s + 15 s = **24 s**.
-  - Minuteurs des appelants : `notify.default_op_runner`/lecture groupée fleet ≥ **30 s**
-    (aujourd'hui 20 s : relevé au sprint 4) ; `dotfiles-generated-config` garde 60 s.
+  - Pire cas d'un appel `auto` : fleet (2 éléments distincts : `Telegram`, `Fleet`)
+    9 + 15 = **24 s** ; lot de 10 éléments distincts 20 + 15 = **35 s** ; pire cas
+    absolu (plafond) **35 s**.
+  - Minuteurs des appelants : `notify.default_op_runner`/lecture groupée fleet = **40 s**
+    (≥ 35 s + 5 s de marge ; aujourd'hui 20 s, relevé au sprint 4) ;
+    `dotfiles-generated-config` garde 60 s.
   - Cache des identifiants coffre/élément et des éléments lus : **dans l'appel
     seulement** (mémoire du processus, jamais sur disque, jamais entre deux appels) ;
     d'où `--batch` pour regrouper les lectures d'un run.
@@ -379,7 +392,7 @@ accès d'administration (⇒ `Infra-Admin`).
 | D15 | **Tranché par Jérôme (ex-Q3)** : aucun hôte sans écran ne synchronise le mail ; `Gmail NeoMutt` reste `Private`, postes seulement | Bas | Élément mail dans `Infra` | Pas d'usage machine |
 | D16 | **Tranché par Jérôme (ex-Q6)** : Windows reste en contrat seul dans ce plan ; un `secret-read.ps1` éventuel est un suivi (`progress.json` `follow_ups`) | Bas | Port maintenant | Pas de besoin actuel |
 | D17 | Fermeture par défaut : config absente/illisible ⇒ code 3 `unconfigured` ; aucun backend implicite | Bas | Défaut « cloud bureau » quand la config manque | Revue de spec : un défaut implicite pourrait lire hors de la politique de l'hôte |
-| D18 | Lecture groupée `--batch` (références sur stdin, JSON sur stdout) ; fleet pré-lit toutes ses références en un appel par run | Moyen | Un appel par référence (≤ 10 × 24 s au pire) | Budget de délai borné par run ; un seul tour de repli, une seule alerte |
+| D18 | Lecture groupée `--batch` (références sur stdin, JSON **par référence** sur stdout, code 0/4/3) ; fleet pré-lit toutes ses références en un appel par run ; budget Connect 9 s + 2 s/élément distinct au-delà de 3, plafond 20 s ; minuteur appelant 40 s | Moyen | Un appel par référence (≤ 10 × 24 s au pire) | Budget de délai borné par run ; un seul tour de repli, une seule alerte |
 
 ## 10. Security Boundaries
 
@@ -424,9 +437,11 @@ accès d'administration (⇒ `Infra-Admin`).
    appel `secret-read --batch` (D18).
 3. `install-fleet-agent` : 2 lectures (`public-key-diabolo`, `public-key-penelope`) à
    chaque changement de l'agent.
-4. Latence : Connect ≤ 3 s par requête et ≤ 9 s par appel ; `op` ≤ 15 s par appel ;
-   pire cas d'un appel `auto` 24 s ; minuteur appelant ≥ 30 s ; Connect sain : cible
-   < 1 s par appel (3 requêtes sur le tailnet).
+4. Latence : Connect ≤ 3 s par requête ; budget par appel 9 s (≤ 3 éléments distincts)
+   + 2 s par élément distinct en plus, plafond 20 s ; `op` ≤ 15 s par appel ; pire cas
+   d'un run fleet (2 éléments distincts) 9 + 15 = 24 s, pire cas absolu 20 + 15 = 35 s ;
+   minuteur appelant 40 s ; Connect sain : cible < 1 s par appel (2 requêtes de coffre
+   + 1 par élément distinct sur le tailnet).
 
 **Éléments du coffre `Infra` (sprint 0).**
 
@@ -452,7 +467,9 @@ secret-read [--backend …] --item op://<coffre>/<élément>
     → JSON {"fields":[{"label":"…","value":"…"}, …]} (étiquettes en double conservées : l'appelant décide)
 secret-read [--backend …] --batch
     → stdin : une référence op://…/<champ> par ligne (≤ 64) ; stdout : JSON {"<réf>":"<valeur>", …}
-      tout ou rien : une référence en échec ⇒ code ≠ 0 et stdout vide (aucune valeur partielle)
+      → résultat PAR référence : {"<réf>": {"ok": true, "value": "…"}} ou {"<réf>": {"ok": false, "reason": "<code>"}}
+        (valeur seulement pour les réf. servies ; `reason` ∈ codes du journal §12.5, jamais de texte d'erreur brut)
+      code 0 si toutes servies, 4 si partiel, 3 si aucune (2 si toutes refusées par les règles de coffre)
 secret-read --status
     → lignes clé=valeur sans secret : backend, op_connect_host (schéma+hôte), connect=ok|unreachable|unconfigured,
       cloud=desktop|service-account|none, token_files=present|missing, last_backend=<b> <horodatage>
@@ -551,17 +568,26 @@ Le générateur lit `SECRET_FIELDS` dans chaque élément ; `Infra` ⇒ `secrets
 exécute `[FLEET_SECRET_READ, ref]` si cette variable est posée ; sinon
 `[FLEET_OP, "read", ref]` si `FLEET_OP` est posée (faux `op` des tests existants,
 sémantique inchangée) ; sinon `[~/.local/bin/secret-read, ref]` s'il existe, sinon
-`["secret-read", ref]` du `PATH`. Plafond 4096 o conservé ; minuteur porté à **30 s**
-(budget d'un appel 24 s, §8).
+`["secret-read", ref]` du `PATH`. Plafond 4096 o conservé ; minuteur porté à **40 s**
+(pire cas absolu d'un appel 35 s, §8).
 
 **Lecture groupée par run (D18).** Au début d'un run qui a besoin de secrets,
 `notify.prefetch_secrets(refs, env)` collecte toutes les références nécessaires
 (`telegram.*_ref`, `api.*.*_ref`, `public-key-<master>`) et appelle **une** fois
 `secret-read --batch` (références sur stdin, JSON sur stdout, plafond 64 KiB,
-minuteur 30 s) ; les valeurs restent en mémoire du processus pour ce run seulement ;
-`default_op_runner` sert d'abord ce cache et n'appelle `secret-read` à l'unité que
-pour une référence absente du lot. Un run = au plus un tour de backends, donc au plus
-une alerte de repli.
+minuteur 40 s) ; les valeurs **servies** restent en mémoire du processus pour ce run
+seulement ; une référence en échec (`ok: false`) est marquée comme telle dans le cache
+et son consommateur se comporte comme aujourd'hui sur un échec de lecture (canal ou
+client API désactivé avec un motif sans valeur) sans toucher aux autres : un jeton HA
+absent n'empêche pas l'alerte Telegram. Code 0 ou 4 = lot exploitable ; autre code ou
+JSON invalide = cache vide. `default_op_runner` sert d'abord ce cache et n'appelle
+`secret-read` à l'unité que pour une référence absente du lot. Un run = au plus un
+tour de backends, donc au plus une alerte de repli.
+
+**Résultats partiels côté configuration générée.** `dotfiles-generated-config` lit
+par élément (`--item`) ; chaque fichier est publié à partir des seuls éléments lus
+avec succès, et un élément en échec conserve le fichier existant (D8) : l'échec de
+`Private/Shell Secrets` ne bloque pas `secrets.zsh` (Infra), ni l'inverse.
 
 ### 12.8 Contrat Windows
 

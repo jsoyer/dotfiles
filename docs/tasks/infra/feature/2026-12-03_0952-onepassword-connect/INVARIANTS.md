@@ -52,7 +52,7 @@ indique le sprint après lequel la commande doit passer et rester verte.
 ## Connect = HTTPS sur le tailnet, délai court
 - **Owner:** `dot_local/bin/executable_secret-read`
 - **Preconditions:** `op_connect_host` est une donnée par hôte, jamais codée.
-- **Postconditions:** URL `https://` vers `*.ts.net` ou `100.64.0.0/10`, vérification TLS active, ≤ 3 s par requête et ≤ 9 s pour tout Connect dans un appel, redirections (3xx) refusées sans suivre `Location`.
+- **Postconditions:** URL `https://` vers `*.ts.net` ou `100.64.0.0/10`, vérification TLS active, ≤ 3 s par requête, budget Connect par appel 9 s (+ 2 s par élément distinct au-delà de 3, plafond 20 s), redirections (3xx) refusées sans suivre `Location`.
 - **Invariants:** pas de `CERT_NONE`, pas d'`http://`, pas d'hôte Connect codé dans le dépôt.
 - **Verify:** `f=dot_local/bin/executable_secret-read; ! grep -qE 'CERT_NONE|check_hostname *= *False' $f && grep -q SECRET_READ_CONNECT_TIMEOUT $f && python3 scripts/test_secret_read.py`
 - **Fix:** rétablir la validation d'URL et le contexte TLS par défaut.
@@ -142,8 +142,8 @@ indique le sprint après lequel la commande doit passer et rester verte.
 ## Budgets de délai et lecture groupée
 - **Owner:** `dot_local/bin/executable_secret-read` ; appelant : `dot_local/share/fleet/lib/notify.py`
 - **Preconditions:** un run fleet pré-lit toutes ses références par un seul `secret-read --batch` (références sur stdin).
-- **Postconditions:** Connect ≤ 9 s et `op` ≤ 15 s par appel (≤ 24 s) ; minuteur appelant fleet ≥ 30 s ; un run fleet = au plus un appel `secret-read`.
+- **Postconditions:** Connect ≤ `min(20, 9 + 2 × max(0, n − 3))` s (n = éléments distincts) et `op` ≤ 15 s par appel (≤ 35 s au pire) ; minuteur appelant fleet 40 s ; un run fleet = au plus un appel `secret-read` ; `--batch` rend un résultat par référence (0 tout servi, 4 partiel, 3 rien) et une référence en échec n'empêche pas les autres d'être utilisées.
 - **Invariants:** cache des identifiants/valeurs dans l'appel (ou le run) seulement, jamais sur disque ; jamais de référence ni de valeur en argv pour `--batch`.
 - **Verify:** `python3 scripts/test_secret_read.py && grep -q 'prefetch_secrets' dot_local/share/fleet/lib/notify.py && uvx pytest -q scripts/test_fleet_report.py`
-- **Fix:** rétablir les constantes 3/9/15/30 et l'appel groupé unique dans `orchestrate.py`.
+- **Fix:** rétablir les constantes 3/9/+2/20/15/40 et l'appel groupé unique dans `orchestrate.py`.
 - **Cible:** sprints 1 et 4.
