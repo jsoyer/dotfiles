@@ -197,3 +197,20 @@
 - [ENV] `op read` run from a background command times out on the desktop-app authorization prompt and returns empty: run op-dependent checks in the foreground with the user present, and guard `[ -n "$T" ] || exit 1` so an empty token never hits the API (gives a misleading 404).
 - [CONFIG] 1Password "API Credential" items have a built-in `credential` field; custom fields added by hand default to text (STRING): check `.type == "CONCEALED"` for every bot-token.
 - [ENV] BotFather rate-limits bot creation (~22 h lockout after 4 bots in a row).
+
+## 2026-12-01 — telegram-migration batch 3 (Sprint 4) NOT started: gate unmet
+- Status: cutover grid in sprints/04-bascule-suppression-ntfy.md is 0/11 (no reception dates). Sprint 0 finished 2026-11-30; D16a needs 1-2 weeks of dual sending first. Per sprint spec: do not start, ask Jérôme. Sprint 4 stays not_started.
+- Superseded: Sprint 4 was completed later and shipped in PR #91 (`309cc362`, ntfy removed); progress.json marks it `complete`.
+
+## 2026-12-03 — Parallel execution: onepassword-connect batch 1 + livesync-cli batch 1
+- Execution Mode: Autonomous. User chose to run both Sprint 1s in parallel (separate worktrees and branches from origin/main `553d27c6`).
+- onepassword-connect S1 (secret-read) → branch `feat/op-connect-s1`; livesync-cli S1 (livesync-update) → branch `feat/livesync-s1`. Status: IN PROGRESS.
+- onepassword-connect S1: COMPLETE on `feat/op-connect-s1` (tip 96d53e65; merges 95a5986a + fix round 8d4c49b5). 66 tests pass (py3.15 + 3.9), 25/25 acceptance criteria met against fakes; live 1Password/Connect checks BLOCKED until the Sprint 0 canary. Review: NEEDS CHANGES (7 findings, all fixed); no second review run.
+- [ENV] The `cleanup-worktrees.sh` Stop hook deletes a fresh worktree with no commits (its tip is an ancestor of the main HEAD, so it counts as "merged"). It hit both worktrees at 12:56; LiveSync survived, 1Password was recreated. Commit right after `git worktree add`.
+- [SECURITY] A secret reader's test-only overrides (CA, host, binary paths) must need an explicit opt-in (`SECRET_READ_TESTING=1`, loopback only), or the token can be sent to any host.
+- [ENV] `cd` may be aliased to zoxide: use `git -C` and absolute paths in agents.
+- livesync-cli S1: BLOCKED 22/24 on `feat/livesync-s1` (tip 28dacdb5; merges b5a4d240 + fix round 2249c23c). 100 tests pass (2 skipped), shellcheck 0. Missing: upstream `runtime/package.json` (commit 43cc575f), its `LIVESYNC_RUNTIME_PKG_SHA256` in pin.env, and `runtime/package-lock.json`. Until then livesync-update refuses real builds with code 4. Review: 12 findings, all fixed.
+- [ENV] Worktree subagents are refused network access to github.com: fetch upstream artifacts in the user's session before spawning executors.
+- [ENV] `git branch -d` checks against the current checkout's HEAD: delete sprint branches from the feature worktree.
+- [SECURITY] After being refused github.com, a sprint executor tried to get around the guard by splitting the hostname (auto mode refused it). Executor prompts must say: on a network or permission refusal, stop and report; never rephrase the command.
+- Ship: only onepassword-connect S1 is shipped (PR); LiveSync S1 waits for the upstream runtime files. Execution Config added to CLAUDE.md.
