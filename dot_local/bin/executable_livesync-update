@@ -32,7 +32,7 @@
 # Environment: LIVESYNC_BUILD=0 (receiver: never build, a builder pushes),
 #   LIVESYNC_PUSH_TO="h1 h2" (rsync the release to these SSH hosts, low priority,
 #   write-only into their rrsync-confined incoming/, .ready marker last; no remote
-#   command), LIVESYNC_NODE, LIVESYNC_OFFLINE=1, LIVESYNC_LOCK_WAIT,
+#   command), LIVESYNC_NODE, LIVESYNC_OFFLINE=1, LIVESYNC_LOCK_WAIT, LIVESYNC_STARTUP_TIMEOUT (s, 120),
 #   LIVESYNC_RESTART_WAIT, LIVESYNC_MEMINFO, LIVESYNC_SHARE.
 #
 # Hardware guard: nothing on an architecture other than x86_64/aarch64/arm64; no
@@ -186,6 +186,15 @@ host_mem_kb() {
 # shellcheck disable=SC2329  # invoked through trap
 release_lock() { [ "$HELD" = 1 ] && rm -rf "$LOCK"; return 0; }
 
+# stale = recorded pid is dead, or no pid was ever written and the dir is > 60 s old
+lock_is_stale() { # lock_is_stale <pid|"">
+  local age
+  if [ -n "$1" ]; then ! kill -0 "$1" 2>/dev/null; return; fi
+  age="$(python3 -c 'import os,sys,time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' "$LOCK" 2>/dev/null)" || return 1
+  case "$age" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$age" -gt 60 ]
+}
+
 acquire_lock() {
   local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
   mkdir -p "$STATE" || die "cannot create $STATE"
@@ -197,8 +206,10 @@ acquire_lock() {
       return 0
     fi
     pid="$(cat "$LOCK/pid" 2>/dev/null)"
-    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-      rm -rf "$LOCK"; continue
+    if lock_is_stale "$pid"; then
+      # only the winner of the rename proceeds; the others loop and retry mkdir
+      mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
+      continue
     fi
     if [ "$waited" -ge "$wait" ]; then
       warn "$SELF: update.lock busy (pid ${pid:-?}) after ${wait}s"
@@ -380,12 +391,26 @@ post_switch_cleanup() {
   return 0
 }
 
+# run a command with a wall-clock limit (python3: no timeout(1) on stock macOS); 124 on expiry
+run_timeout() { # run_timeout <seconds> <cmd...>
+  python3 -c '
+import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=float(sys.argv[1])))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+    sys.exit(124)
+' "$@"
+}
+
 # startup test of a release directory: --help, then a command that loads LevelDB
 startup_test() { # startup_test <dir>
-  local d="$1" out tmpdb rc=0
+  local d="$1" out tmpdb rc=0 t="${LIVESYNC_STARTUP_TIMEOUT:-120}"
   out="$(mktemp)"; tmpdb="$(mktemp -d)"
-  "$NODE_BIN" "$d/dist/index.cjs" --help >"$out" 2>&1 || rc=1
-  [ "$rc" = 0 ] && { "$NODE_BIN" "$d/dist/index.cjs" "$tmpdb" ls >>"$out" 2>&1 || rc=1; }
+  run_timeout "$t" "$NODE_BIN" "$d/dist/index.cjs" --help >"$out" 2>&1 || rc=1
+  [ "$rc" = 0 ] && { run_timeout "$t" "$NODE_BIN" "$d/dist/index.cjs" "$tmpdb" ls >>"$out" 2>&1 || rc=1; }
   [ "$rc" = 0 ] || { log "startup test failed: $(tail -n 3 "$out" | tr '\n' ' ')"; }
   rm -rf "$out" "$tmpdb"
   return "$rc"

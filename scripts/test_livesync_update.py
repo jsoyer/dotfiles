@@ -57,6 +57,7 @@ esac
     "node": r"""#!/bin/bash
 [ "$1" = "--version" ] && { echo "v${FAKE_NODE_VERSION:-22.22.1}"; exit 0; }
 echo "node $*" >> "$CALLS"
+[ -n "${FAKE_NODE_SLEEP:-}" ] && sleep "$FAKE_NODE_SLEEP"
 [ -n "${FAKE_NODE_FAIL:-}" ] && case "$*" in *"$FAKE_NODE_FAIL"*) exit 1 ;; esac
 exit 0
 """,
@@ -520,6 +521,19 @@ class Build(Base):
         self.assertFalse([p for p in (b.lib / "releases").iterdir() if p.name.startswith(".staging")])
         self.assertIn("agent-alert --title livesync-update testhost --priority high", b.log())
 
+    def test_hanging_startup_test_times_out_and_fails_the_update(self):
+        b = self.box(fakes=("agent-alert",))
+        b.make_release("1.0.52-cli-aaaaaaaaaaaa")
+        b.link("current", "1.0.52-cli-aaaaaaaaaaaa")
+        t0 = time.time()
+        r = b.run("--install", FAKE_NODE_SLEEP="30", LIVESYNC_STARTUP_TIMEOUT="1")
+        self.assertLess(time.time() - t0, 20)
+        self.ok(r, 1)
+        self.assertEqual(b.current(), "1.0.52-cli-aaaaaaaaaaaa")
+        self.assertFalse((b.lib / "releases" / REL).exists())
+        self.assertFalse([p for p in (b.lib / "releases").iterdir() if p.name.startswith(".staging")])
+        self.assertIn("agent-alert", b.log())
+
     def test_failed_build_keeps_active_version(self):
         b = self.box()
         b.make_release("1.0.52-cli-aaaaaaaaaaaa")
@@ -615,6 +629,32 @@ class Lock(Base):
         (b.state / "update.lock/pid").write_text(str(dead.pid))
         self.ok(b.run("--install"))
         self.assertFalse((b.state / "update.lock").exists())
+
+    def test_lock_without_pid_is_stale_only_after_60_seconds(self):
+        b = self.box()
+        lock = b.state / "update.lock"
+        lock.mkdir(parents=True)
+        self.ok(b.run("--install", LIVESYNC_LOCK_WAIT="1"), 3)  # fresh, pid not written yet
+        old = time.time() - 120
+        os.utime(lock, (old, old))
+        self.ok(b.run("--install"))
+        self.assertFalse(lock.exists())
+        self.assertEqual([p.name for p in b.state.iterdir() if "stale" in p.name], [])
+
+    def test_two_runs_racing_for_a_dead_lock_build_once(self):
+        b = self.box()
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (b.state / "update.lock").mkdir(parents=True)
+        (b.state / "update.lock/pid").write_text(str(dead.pid))
+        ps = [b.popen("--install", FAKE_BUILD_SLEEP="1", LIVESYNC_LOCK_WAIT="30") for _ in range(2)]
+        for p in ps:
+            out, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, 0, out + err)
+        self.assertEqual(b.log().count("npm run build"), 1)
+
+    def test_takeover_moves_the_stale_lock_aside_instead_of_rm_rf_on_the_live_path(self):
+        self.assertIn('mv "$LOCK" "$LOCK.stale.$$"', TEXT)
 
     def test_concurrent_runs_build_once(self):
         b = self.box()
