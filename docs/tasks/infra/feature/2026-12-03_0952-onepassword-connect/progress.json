@@ -12,16 +12,16 @@
         "title": "Hôte du serveur Connect et nom tailnet choisis (ex-Q1 ; jamais écrits dans le dépôt)",
         "owner": "user",
         "blocks": "canary",
-        "status": "pending",
-        "evidence": null
+        "status": "done",
+        "evidence": "2026-12-03 : hôte choisi par Jérôme (nœud tailnet existant, en ligne). Nom gardé hors dépôt : donnée chezmoi par hôte op_connect_host."
       },
       {
         "id": "G2",
         "title": "Liste définitive des étiquettes Infra/Shell Secrets vs Private/Shell Secrets (ex-Q2, spec §12.6)",
         "owner": "user",
         "blocks": "sprint 3 start",
-        "status": "pending",
-        "evidence": null
+        "status": "done",
+        "evidence": "2026-12-03 : découpage proposé en spec §12.6 accepté tel quel par Jérôme."
       },
       {
         "id": "G3",
@@ -36,8 +36,8 @@
         "title": "Syntaxe exacte op connect token create / op service-account create, lecture seule Infra seul (ex-Q8)",
         "owner": "user",
         "blocks": "token creation",
-        "status": "pending",
-        "evidence": null
+        "status": "done",
+        "evidence": "2026-12-03, op 2.42.0 (--help) : `op connect vault grant --server <srv> --vault Infra` ; `op connect token create <hôte> --server <srv> --vault Infra,r [--expires-in 30d]` ; `op service-account create <nom> --vault Infra:read_items [--expires-in …]`. Le jeton sort une seule fois sur stdout : à rediriger vers l'hôte, jamais affiché."
       },
       {
         "id": "G5",
@@ -52,8 +52,8 @@
         "title": "Infra-Admin accordé à aucun jeton, serveur Connect ni compte de service",
         "owner": "user",
         "blocks": "merge to main",
-        "status": "pending",
-        "evidence": null
+        "status": "policy_confirmed",
+        "evidence": "2026-12-03 : règle confirmée par Jérôme. Vérification effective faite avec G5 (liste des coffres du serveur Connect = Infra seul)."
       },
       {
         "id": "G7",
@@ -61,7 +61,7 @@
         "owner": "user",
         "blocks": "canary",
         "status": "pending",
-        "evidence": null
+        "evidence": "Brouillon d'ACL : tailscale-acl-op-connect.hujson (non appliqué). Jérôme l'applique dans la console d'admin."
       },
       {
         "id": "G8",

@@ -1,0 +1,49 @@
+// Tailscale ACL excerpt for 1Password Connect (gate G7) -- DRAFT, NOT APPLIED.
+//
+// Goal: only the machines that read secrets may open the Connect API port on the
+// Connect server. Every other tailnet device gets nothing on that port.
+//
+// HOW JEROME APPLIES IT (nothing here is applied by the code):
+//   1. Tag the Connect server: admin console > Machines > <server> > Edit ACL tags
+//      -> tag:op-connect. Or on the server: `sudo tailscale up --advertise-tags=tag:op-connect`
+//      (re-pass your other `tailscale up` flags, or use `tailscale set` where possible).
+//      WARNING: tagging REMOVES the device's user ownership. Rules that match it by
+//      user (autogroup:member, you@...) stop matching, and key expiry is disabled.
+//      Add explicit rules for anything you still need on that box (your SSH, its web UIs)
+//      BEFORE tagging.
+//   2. MERGE the blocks below into the existing policy (admin console > Access controls).
+//      Do not paste over it.
+//   3. Save. The "tests" block makes the console check the rules on save.
+//
+// WARNING (default allow-all policy): Tailscale ACLs only ADD permissions. While a
+// `src * -> dst *:*` rule exists, this file restricts NOTHING. The restriction only
+// takes effect once allow-all is replaced by explicit rules (same prerequisite as
+// the fleet draft: docs/tasks/infra/feature/2026-10-27_2109-fleet-updates/tailscale-acl.hujson).
+//
+// PORT: per spec, Connect is published ONLY by `tailscale serve` in HTTPS on 443
+// (`https://<name>.<tailnet>.ts.net`); connect-api itself listens on localhost only,
+// so 8080 must not be reachable from the tailnet (secret-read requires https://).
+//
+// The work Mac (mac-pro) gets no Connect token: it is not a source here.
+{
+	"tagOwners": {
+		"tag:op-connect": ["autogroup:admin"],
+	},
+
+	"acls": [
+		// Your desktops (user-owned devices) and the fleet hosts read secrets via Connect.
+		{
+			"action": "accept",
+			"src":    ["autogroup:member", "tag:fleet-master", "tag:fleet-target"],
+			"dst":    ["tag:op-connect:443"],
+		},
+		// Your own admin access to the server once it is tagged (adjust ports).
+		// {"action": "accept", "src": ["autogroup:admin"], "dst": ["tag:op-connect:22"]},
+	],
+
+	"tests": [
+		{"src": "tag:fleet-target", "accept": ["tag:op-connect:443"]},
+		// A fleet host must not reach anything else on the Connect server.
+		{"src": "tag:fleet-target", "deny": ["tag:op-connect:22", "tag:op-connect:8080"]},
+	],
+}
