@@ -232,3 +232,26 @@
 ## Ship Pipeline State — 2026-12-03 (batch 2)
 - PRs from base `834c8d3c` (rollback point): #107 `feat/op-connect-s2`, #108 `feat/livesync-s2`, #109 `docs/session-learnings-batch2`. CI green on all three (validate + Package layers ubuntu/macos/windows); this closes op-connect S2's "CI green" criterion.
 - Phase: waiting for the user to merge on GitHub (merge = fleet rollout). #107 and #108 both add a line to `validate.yml`: after the first merges, merge `main` into the other and resolve.
+
+## 2026-12-04 — Parallel execution: onepassword-connect batch 3 + livesync-cli batch 3
+- Execution Mode: Autonomous. Same choice as batches 1-2: both batch 3s in parallel, separate worktrees from origin/main `2ad80273`.
+- onepassword-connect S3 (generated config from Infra, gates G2/G3 done) + S4 (fleet on Infra + Windows contract; G8 user review pending → blocks merge only) → `feat/op-connect-b3`.
+- livesync-cli S3 (Linux daemon + agentsvc) + S4 (vault-git-backup) → `feat/livesync-b3`. Status: IN PROGRESS.
+- livesync-cli batch 3: COMPLETE (local scope) on `feat/livesync-b3` (tip 788be5e2), in `../dotfiles-ls-b3`. S3 15/15 tasks, 9/9 AC; S4 21/21 tasks, 7/7 AC (real git, local bare repos). Tests py3 + py3.9: daemon 96, cli 77, update 100, settings 33, vault_git_backup 40, t3_paseo 32; shellcheck clean; 10 in-scope invariants pass (one flaky first run of the destructive-commands check, 4 clean reruns). Review NEEDS CHANGES, no BLOCKING, 1 fix round. BLOCKED live: systemd/linger, CouchDB, real Node fetch, GitHub deploy keys + anti-force-push, hourly timer, Sprint 0.
+- Open (user): mass-deletion guard override (deleting a folder's only note blocks backups); StartLimit on livesync-mirror@.service (amends spec unit text); `--mode cli` should disable an existing daemon unit? LOW left: agentsvc restart glob no-op, network-online.target useless in user units.
+- [ENV] Sprint executors' git commands were refused inside an orchestrator-made worktree (harness worktree sandbox); the orchestrator ran their checks/commits itself.
+- [LOGIC] Bash 3.2 invariant grep also matches comments (`readlink -f` in a comment fails): tests should reuse the invariant's exact regex.
+- [SECURITY] Never echo `$1` in "unknown argument" errors (`--opt=secret` leaks): print the option name only.
+- [SECURITY] Under `set -e`, `git diff | sort > f` hides git failures, so guards pass silently: write to a temp file and check the exit status.
+- onepassword-connect batch 3: COMPLETE (local scope) on `feat/op-connect-b3` (tip e444cf46; fix round a71d2be0), in `../dotfiles-op-b3`. S3 7/7 tasks, 8/8 AC (fake secret-read); S4 7/7 tasks, 9/10 AC — 10th is G8 (user review of the authorized_keys source change: `op read` → `python3 "$SECRET_READ" ... </dev/null`, `op://Infra/Fleet`; diff in sprints/04 Agent Notes). Tests py3 + py3.9: generated_config 47, chezmoi_consistency 9, op_backend 17, secret_read 72, fleet 669. Invariants pass except test_secret_refs.py (Sprint 5 creates it). Flaky once: test_fleet_agent SchemaV1 test_update_final_state_lists_changes (untouched, 3/3 alone). Review NEEDS CHANGES, no BLOCKING, both HIGH fixed. BLOCKED live: 1Password/Connect, chezmoi apply on hosts, Windows.
+- Open (user): G8 review before merge; empty Private Shell Secrets → error like Infra?; `secrets` read failure exits non-zero on every host (origin/main behaviour) OK?; Infra unreadable → Private still published, duplicate-label check skipped (documented in docs/GENERATED_CONFIG.md) OK?
+- [ENV] sprint-executor gets its own forced worktree at origin/main; git writes elsewhere refused (even `git grep`): have it move its own worktree onto the feature branch tip instead of using pre-made sprint worktrees.
+- [ENV] Under memory pressure the harness kills background commands; the full py3+py3.9 fleet suite (~10 min) must be split.
+- [LOGIC] `executable_secret-read` is mode 644 in the source tree: callers run it via `python3`/`sys.executable`.
+- [SECURITY] Validate op refs before `--batch` stdin / argv: `^op://[^\s\x00-\x1f\x7f]+$` (newline injection, leading `-`).
+- Next: batch 4 of both PRDs (op-connect S5; livesync S5 is gated by the manual deployment grid) in a new session.
+
+## Ship Pipeline State — 2026-12-04 (batch 3)
+- PRs from base `2ad80273` (rollback point): #110 `feat/op-connect-b3` (merge gated on G8), #111 `feat/livesync-b3`, #112 `docs/session-learnings-batch3`. No shared files between #110 and #111.
+- Local gate before push: `git diff --check` clean on both, Python compile OK (9 + 3 files), shellcheck -S warning OK (5 livesync scripts). Full suites were run by the orchestrators (see entries above).
+- Phase: waiting for CI, then for the user to merge on GitHub (merge = fleet rollout).
