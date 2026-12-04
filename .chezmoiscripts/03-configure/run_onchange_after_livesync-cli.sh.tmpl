@@ -1,0 +1,198 @@
+{{- /* LiveSync CLI install, driven by [data.livesync] (see .chezmoi.toml.tmpl). Data only: no host
+       name here, ever. Rendered empty on Windows, FreeBSD, Alpine and mac-pro; `deny` is
+       evaluated first and only drops a marker. The vault list is validated at render time
+       and emitted as quoted literals, so nothing from the data reaches the shell unchecked. */ -}}
+{{- $mp := includeTemplate "machine-profile" . -}}
+{{- $os := .chezmoi.os -}}
+{{- $deny := eq (toString (dig "livesync" "deny" false .)) "true" -}}
+{{- $excluded := has $mp (list "alpine" "freebsd" "mac-pro") -}}
+{{- $poste := has $mp (list "mac-personal" "fedora-desktop" "fedora-atomic" "toolbox" "ubuntu-desktop" "arch-desktop" "omarchy") -}}
+{{- $daemonOk := and (eq $os "linux") (not $poste) -}}
+{{- if or (eq $os "linux") (eq $os "darwin") -}}
+{{- if $deny -}}
+#!/usr/bin/env bash
+# LiveSync CLI: this host is denied (data.livesync.deny = true). Drop the marker and do
+# nothing else. The marker is never removed automatically (remove it by hand).
+set -u
+umask 077
+CONF="$HOME/.config/livesync-cli"
+mkdir -p "$CONF" || exit 0
+printf 'set by chezmoi\n' > "$CONF/deny" || echo "livesync-cli: could not write $CONF/deny"
+chmod 600 "$CONF/deny" 2>/dev/null || true
+echo "livesync-cli: host denied by chezmoi data, nothing installed"
+exit 0
+{{- else if not $excluded -}}
+{{- $names := list -}}
+{{- $calls := list -}}
+{{- $ignored := 0 -}}
+{{- range $v := dig "livesync" "vaults" (list) . -}}
+{{- if kindIs "map" $v -}}
+{{- $name := dig "name" "" $v | toString -}}
+{{- $path := dig "path" "" $v | toString -}}
+{{- $mirror := eq (toString (dig "mirror" false $v)) "true" -}}
+{{- $backup := eq (toString (dig "backup" false $v)) "true" -}}
+{{- if and (regexMatch "^[a-z0-9][a-z0-9-]{0,31}$" $name) (or (eq $path "") (regexMatch "^/[A-Za-z0-9._/@+-]+$" $path)) (not (has $name $names)) -}}
+{{- $names = append $names $name -}}
+{{- $want := "cli" -}}{{- if and $mirror $daemonOk -}}{{- $want = "daemon" -}}{{- end -}}
+{{- $calls = append $calls (printf "process_vault %s %s %s %s %s" (squote $name) (squote $path) $want (ternary "1" "0" $mirror) (ternary "1" "0" $backup)) -}}
+{{- else -}}{{- $ignored = add1 $ignored -}}{{- end -}}
+{{- else -}}{{- $ignored = add1 $ignored -}}{{- end -}}
+{{- end -}}
+{{- $pushTo := list -}}
+{{- range $h := dig "livesync" "push_to" (list) . -}}
+{{- if regexMatch "^[A-Za-z0-9._@-]+$" (toString $h) -}}{{- $pushTo = append $pushTo (toString $h) -}}{{- else -}}{{- $ignored = add1 $ignored -}}{{- end -}}
+{{- end -}}
+{{- $build := ne (toString (dig "livesync" "build" true .)) "false" -}}
+#!/usr/bin/env bash
+# =============================================================================
+# Self-hosted LiveSync CLI: per-vault install driven by chezmoi data
+# ([data.livesync], default vaults = []). Never breaks `chezmoi apply` (exit 0).
+# A host-wide or per-vault opt-out marker (livesync-uninstall) is always respected.
+# Content hashes below re-run this script when a pinned file or tool changes.
+# =============================================================================
+# pin.env: {{ include "dot_local/share/livesync-cli/pin.env" | sha256sum }}
+# runtime/package.json: {{ include "dot_local/share/livesync-cli/runtime/package.json" | sha256sum }}
+# runtime/package-lock.json: {{ include "dot_local/share/livesync-cli/runtime/package-lock.json" | sha256sum }}
+# settings.base.json: {{ include "dot_local/share/livesync-cli/settings.base.json" | sha256sum }}
+# livesync-update: {{ include "dot_local/bin/executable_livesync-update" | sha256sum }}
+# livesync-setup: {{ include "dot_local/bin/executable_livesync-setup" | sha256sum }}
+# livesync: {{ include "dot_local/bin/executable_livesync" | sha256sum }}
+# livesync-settings: {{ include "dot_local/bin/executable_livesync-settings" | sha256sum }}
+# livesync-uninstall: {{ include "dot_local/bin/executable_livesync-uninstall" | sha256sum }}
+# vault-git-backup: {{ include "dot_local/bin/executable_vault-git-backup" | sha256sum }}
+# vault-gitignore: {{ include "dot_local/share/livesync-cli/vault-gitignore" | sha256sum }}
+# livesync-mirror@.service: {{ include "dot_local/share/livesync-cli/livesync-mirror@.service" | sha256sum }}
+# vault-git-backup@.service: {{ include "dot_local/share/livesync-cli/vault-git-backup@.service" | sha256sum }}
+# vault-git-backup@.timer: {{ include "dot_local/share/livesync-cli/vault-git-backup@.timer" | sha256sum }}
+
+set -u
+umask 077
+
+BIN="$HOME/.local/bin"
+CONF="$HOME/.config/livesync-cli"
+STATE="$HOME/.local/state/livesync-cli"
+LIB="$HOME/.local/lib/livesync-cli"
+LISTED="{{ range $names }} {{ . }}{{ end }} "
+REFUSED=0
+
+note() { printf 'livesync-cli: %s\n' "$*"; }
+
+# Host-wide opt-out (livesync-uninstall, no --instance): nothing at all.
+if [ -e "$STATE/opt-out" ]; then
+  note "uninstalled on purpose (host opt-out marker), nothing to do"
+  exit 0
+fi
+
+{{ if gt $ignored 0 -}}
+note "{{ $ignored }} invalid entry(ies) in data.livesync ignored (vault name, vault path or push_to host)"
+{{ end -}}
+# Installed instances that are no longer in the chezmoi list: report only, never remove.
+for f in "$CONF"/*/instance.env; do
+  [ -f "$f" ] || continue
+  n="$(basename "$(dirname "$f")")"
+  case "$LISTED" in *" $n "*) continue ;; esac
+  [ -e "$STATE/opt-out.d/$n" ] && continue
+  note "$n: removed from the list, run: livesync-uninstall --instance $n"
+done
+{{ if not $names }}
+# data.livesync.vaults is empty: nothing to install.
+exit 0
+{{- else }}
+active=0
+for n in $LISTED; do
+  [ -e "$STATE/opt-out.d/$n" ] || active=$((active + 1))
+done
+
+# Hand the update role (build or wait for a push) to this host's data.
+write_update_env() {
+  local tmp="$CONF/.update.env.$$"
+  mkdir -p "$CONF" || return 1
+  { printf 'LIVESYNC_BUILD=%s\n' "$1"; printf 'LIVESYNC_PUSH_TO="%s"\n' "$2"; } > "$tmp" || { rm -f "$tmp"; return 1; }
+  if chmod 600 "$tmp" && mv -f "$tmp" "$CONF/update.env"; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+write_update_env {{ ternary "1" "0" $build }} {{ join " " $pushTo | squote }} || note "update.env not written"
+
+op_ready() { command -v op >/dev/null 2>&1 && op whoami </dev/null >/dev/null 2>&1; }
+{{ if $daemonOk }}
+# Same test as livesync-setup: a graphical session or an Obsidian config is a workstation.
+headless() {
+  [ -z "${XDG_CURRENT_DESKTOP:-}${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || return 1
+  local d
+  for d in "$HOME/.config/obsidian" "$HOME/Library/Application Support/obsidian" "$HOME/.var/app/md.obsidian.Obsidian"; do
+    [ -e "$d" ] && return 1
+  done
+  return 0
+}
+{{ end }}
+# process_vault <name> <path> <mode> <mirror 0|1> <backup 0|1>
+process_vault() {
+{{- if $daemonOk }}
+  local name="$1" path="$2" mode="$3" backup="$5" rc
+{{- else }}
+  local name="$1" mode="$3" mirror="$4" rc
+{{- end }}
+  if [ -e "$STATE/opt-out.d/$name" ]; then
+    note "$name: uninstalled on purpose (opt-out marker), skipped"
+    return 0
+  fi
+  # Settings first: livesync-setup bootstraps and activates only once they exist.
+  if [ ! -f "$CONF/$name/settings.json" ]; then
+    if [ -x "$BIN/livesync-settings" ] && op_ready; then
+      "$BIN/livesync-settings" render --instance "$name" --from-op </dev/null
+      rc=$?
+      [ "$rc" -eq 0 ] || note "$name: livesync-settings render failed (code $rc)"
+    else
+      note "$name: no settings yet (1Password not available); render them, then re-run livesync-setup --instance $name"
+    fi
+  fi
+{{- if $daemonOk }}
+  if [ "$mode" = daemon ] && ! headless; then
+    note "$name: graphical session or Obsidian config found, mirror reduced to the CLI"
+    mode=cli
+  fi
+  if [ "$mode" = daemon ] && [ -n "$path" ]; then
+    "$BIN/livesync-setup" --mode "$mode" --instance "$name" --vault "$path"
+  else
+    "$BIN/livesync-setup" --mode "$mode" --instance "$name"
+  fi
+{{- else }}
+  [ "$mirror" = 1 ] && note "$name: mirror ignored on this host, CLI only"
+  "$BIN/livesync-setup" --mode "$mode" --instance "$name"
+{{- end }}
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    note "$name: livesync-setup refused or failed (code $rc)"
+    REFUSED=$((REFUSED + 1))
+    return 0
+  fi
+{{- if $daemonOk }}
+  if [ "$backup" = 1 ] && [ "$mode" = daemon ]; then
+    if [ -f "$CONF/$name/backup.env" ]; then
+      "$BIN/vault-git-backup" --install-timer --instance "$name" || note "$name: vault-git-backup --install-timer failed"
+    else
+      note "$name: backup requested, run: vault-git-backup init --instance $name --remote <url>"
+    fi
+  fi
+{{- end }}
+  return 0
+}
+
+# Single payload owner (livesync-update): one pass before the vaults, only when a payload
+# already exists; the livesync-setup calls below then see it up to date.
+if [ "$active" -gt 0 ] && [ -e "$LIB/current" ] && [ -x "$BIN/livesync-update" ]; then
+  "$BIN/livesync-update" </dev/null
+  rc=$?
+  [ "$rc" -eq 0 ] || note "livesync-update failed (code $rc)"
+fi
+
+{{ range $calls }}{{ . }}
+{{ end }}
+if [ "$REFUSED" -gt 0 ]; then
+  note "$REFUSED vault(s) refused"
+fi
+exit 0
+{{- end }}
+{{- end }}
+{{- end }}

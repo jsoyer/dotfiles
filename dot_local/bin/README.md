@@ -878,6 +878,136 @@ version with `npm install -g obsidian-headless@<latest>` — never `npm update
 overrides it; `OB_MISE_BUMP=1` lets it bump a mise pin on a host without
 agents-update).
 
+#### Self-hosted LiveSync CLI
+
+`livesync-cli` is the official command-line client of
+[Self-hosted LiveSync](https://github.com/vrtmrz/obsidian-livesync/tree/main/src/apps/cli):
+it syncs a vault with CouchDB without Obsidian. It is not on npm, so the payload
+is built from a **pinned** upstream tag (`dot_local/share/livesync-cli/pin.env`:
+tag + 40-hex commit, never "the latest"). One tool per role:
+
+| Tool | Role |
+|------|------|
+| `livesync-update` | sole owner of the payload (`~/.local/lib/livesync-cli/{releases,current,previous}`): builds the pinned release, tests it, switches atomically, rolls back, alerts |
+| `livesync-setup` | per-vault instance installer (`--mode cli\|daemon`, `--instance`, `--vault`, `--check`) |
+| `livesync` | wrapper agents call (`livesync --instance <n> sync\|ls\|cat\|put ...`); refuses destructive commands |
+| `livesync-settings` | writes `~/.config/livesync-cli/<n>/settings.json` (0600) |
+| `livesync-uninstall` | definitive removal with an opt-out marker |
+| `vault-git-backup` | commit-only GitHub backup of a vault (Linux, one pusher per vault) |
+
+**Vaults and modes.** Default set: `noxys`, `jsoyer` (both hosts and workstations)
+and `varonis`, the work vault, **on workstations only** (never a daemon host:
+`livesync-setup` refuses it with code 4, so does `agent-host-setup --livesync`).
+A workstation (a workstation profile, a graphical session or an Obsidian config)
+never runs a daemon: the Obsidian plug-in is its only syncer, the CLI is
+`cli` mode (on demand, `livesync --instance <n> sync`). A headless host
+(`rpi`, `debian`, `ubuntu-server`, `fedora-server`, `arch-server`,
+`arch-container`) may run `daemon` mode: a user unit `livesync-mirror@<n>` keeps
+the vault as plain files under `~/vaults/<n>` (0700). `alpine`, `freebsd`,
+`windows` and `mac-pro` install nothing. Syncthing in or above a vault is
+refused (code 4).
+
+**chezmoi data.** Everything per machine is data, in `~/.config/chezmoi/chezmoi.toml`;
+the default is an empty list, so nothing is installed until you opt in:
+
+```toml
+[data.livesync]
+    deny = false          # true: the host is denied, chezmoi drops ~/.config/livesync-cli/deny and does nothing else
+    build = true          # false = receiver: never builds, a builder pushes the payload (D18)
+    push_to = []          # SSH hosts a builder pushes the payload to
+    vaults = [
+      { name = "noxys",  path = "", mirror = true, backup = false },
+      { name = "jsoyer", path = "", mirror = true, backup = false },
+    ]
+```
+
+`chezmoi init` asks "Install the LiveSync CLI?" once (never on `base`,
+`alpine`, `freebsd`, `windows`, `mac-pro` or under `CI`); an existing table is
+re-emitted untouched (a hand-set `backup = true` or an added vault survives).
+`run_onchange_after_livesync-cli.sh` then, per vault: renders the settings from
+1Password when `op` is signed in, runs `livesync-setup`, and (daemon + `backup = true`
++ `backup.env`) installs the backup timer. It honours the opt-out markers, never
+reinstalls what `livesync-uninstall` removed, and only reports an instance that
+left the list (`livesync-uninstall --instance <n>`). On a host with a payload it
+calls `livesync-update` once first (build, or wait for a push).
+
+```bash
+livesync-setup --check                       # linger=, update_hook=, per instance mode/unit/settings
+livesync-setup --force --instance noxys      # reinstall after a livesync-uninstall
+livesync-uninstall --instance noxys --yes    # opt out one vault (--all: the whole host)
+livesync --instance noxys --pause-daemon cat "Notes/x.md"
+```
+
+A daemon needs `loginctl enable-linger <user>`: `livesync-setup` prints the exact
+root command (exit 1) when it cannot do it itself.
+
+**Settings** come from the 1Password item `LiveSync-<Name>` plus the non-secret
+`settings.base.json`. With `op`: `livesync-settings render --instance <n> --from-op`.
+Without `op` (a CT), pipe the item from a machine that has it:
+
+```bash
+op item get LiveSync-Noxys --vault Private --fields label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format json \
+  | ssh <ct> livesync-settings render --instance noxys --from-stdin
+```
+
+See [GENERATED_CONFIG.md](../../docs/GENERATED_CONFIG.md#livesync-settings).
+
+**livesync-update.** Builds only the pinned release (a bump is a commit that
+changes `pin.env`; the weekly `livesync-bump` workflow proposes it as one PR,
+merged by hand), `npm ci --omit=dev` from our own lockfile, tests, switches
+`current` and restarts the active instances; a failure restores the previous
+release and alerts. The `agents-update` unit runs it as `ExecStopPost` hook. A
+fragile host (heavy npm I/O trips its watchdog, under 1 900 000 kB of RAM) is a
+**receiver**: `build = false` in its data (written to
+`~/.config/livesync-cli/update.env` as `LIVESYNC_BUILD=0`), and the builder lists
+it in `push_to` (`LIVESYNC_PUSH_TO`). The builder's key is confined on the receiver
+to write-only rsync into `incoming/` by one `authorized_keys` line, verify
+`test -x /usr/bin/rrsync` first (fallback `/usr/local/bin/rrsync`, adjust the path):
+
+```
+command="/usr/bin/rrsync -wo /home/<user>/.local/share/livesync-cli/incoming",restrict,from="<tailnet IP of the builder>" ssh-ed25519 AAAA... livesync-push
+```
+
+The receiver activates a pushed release locally through the
+`livesync-incoming.path` unit; only the build step has a hardware guard.
+
+**Backup.** `vault-git-backup init --instance <n> --remote <url>` (daemon host,
+one deploy key per repository, `~/.ssh/vault-backup-<n>_ed25519` 0600) then
+`vault-git-backup run` / `--install-timer`: commit only, never a force-push; the
+vault is never written to. Other clones of the repository:
+`vault-git-backup --readonly-clone <path>` (Linux; on macOS
+`git -C <path> remote set-url --push origin DISABLED`). On an Obsidian clone,
+copy `data.json` and `workspace*.json` aside before the first `git pull` (the
+`.obsidian` policy only commits what is safe) and put them back afterwards. The
+`Varonis/` folder is a guard: a daemon refuses to start (code 4) while it exists
+in a mirrored vault, and the backup refuses it.
+
+**Hosts without chezmoi (headless, e.g. a CT).**
+
+- **A (recommended):** install chezmoi, write `~/.config/chezmoi/chezmoi.toml`
+  with `machine_profile = "debian"`, `package_profile = "base"` and a
+  `[data.livesync]` block listing `noxys` and `jsoyer` with `mirror = true`, then
+  `chezmoi init --apply jsoyer`: bumps, opt-out and the `run_onchange` script all work.
+- **B (fallback):** `agent-host-setup --livesync noxys,jsoyer` from a clone at a noted
+  SHA. It installs each vault in `daemon` mode, then prints, per vault, the stdin
+  command for the settings **followed by** `livesync-setup --mode daemon --instance <n>`
+  to run again (idempotent: bootstrap and activation happen on that second pass).
+  `agent-host-setup --check` prints `livesync=<n>:<state>,...`. Bumps need a re-copy.
+
+A host that must never carry LiveSync: `deny = true` in its chezmoi data, or by hand
+`mkdir -p ~/.config/livesync-cli && : > ~/.config/livesync-cli/deny && chmod 600 ~/.config/livesync-cli/deny`.
+The marker is never removed automatically; delete it by hand to lift it.
+
+**Agent policy.** On a daemon host work on the files under the vault (the base
+commands are refused while the unit is active, code 3, except with
+`--pause-daemon`). On a workstation run `livesync --instance <n> sync` before
+reading and after writing. In `ls`, `*` marks a conflict: report it. `put`, `rm`
+and `resolve` only under `LIVESYNC_WRITE_PREFIXES` (default `Robot Workspace/`,
+`21 - AI-Memory/`); never `rm` a human note. `rebuild`, `fetch`, `setup` and
+`remote-*` are blocked by the wrapper. `varonis` is the work vault: never copy its
+content to the other vaults. `livesync-cli` coexists with the Obsidian CLI
+(`ob`): different tools, never both on the same vault folder.
+
 ### update-herdr
 
 herdr is the odd one out: a **multiplexer, not a daemon**. Its server daemonizes
@@ -957,13 +1087,17 @@ pct-snapshot --install-timer <ctid> --at 04:20 --keep 3
 gh auth login && gh repo clone jsoyer/dotfiles ~/src/dotfiles -- --depth 1
 cd ~/src/dotfiles
 for f in agent-host-setup agents-update agent-alert \
+         livesync livesync-setup livesync-settings livesync-uninstall livesync-update \
+         vault-git-backup \
          t3-setup t3-health t3-pair t3-version t3-uninstall update-t3 \
          paseo-setup paseo-pair paseo-version paseo-uninstall update-paseo; do
   install -Dm755 "dot_local/bin/executable_$f" "$HOME/.local/bin/$f"
 done
 install -Dm644 dot_local/share/agent-host/mise-agents.toml ~/.local/share/agent-host/mise-agents.toml
+# only with --livesync (units, pin.env, settings.base.json, vault-gitignore, runtime/):
+mkdir -p ~/.local/share/livesync-cli && cp -R dot_local/share/livesync-cli/. ~/.local/share/livesync-cli/
 
-agent-host-setup [--paseo] [--vendor]         # mise + agents + ~/.bashrc + rtk hooks
+agent-host-setup [--paseo] [--vendor] [--livesync noxys,jsoyer]   # mise + agents + ~/.bashrc + rtk hooks (+ LiveSync vaults)
 #   then ONE server:
 t3-setup --host 127.0.0.1 --port 3773 --update-at 04:30   # + tailscale serve
 sudo ~/.local/bin/paseo-setup --user "$USER"              # then paseo daemon set-password
