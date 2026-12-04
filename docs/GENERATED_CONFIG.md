@@ -88,3 +88,34 @@ files) is left untouched by reset because its ownership cannot be determined.
 Malformed JSON or ownership data stops the operation before settings are
 changed. Preserve the `.aictx-*` sidecars when moving settings if you expect
 reset to reverse aictx's changes.
+
+## LiveSync settings
+
+`livesync-settings render` writes the per-vault settings of the Self-hosted
+LiveSync CLI. It is not run by `dotfiles-generated-config`; the chezmoi script
+`run_onchange_after_livesync-cli.sh` calls it for a vault whose `settings.json`
+is still missing (when `op` is signed in), and you can re-run it by hand.
+
+- **Source:** the 1Password item `LiveSync-<Name>` (`uri`, `user`, `password`,
+  `dbname`, `passphrase`) plus the non-secret model
+  `~/.local/share/livesync-cli/settings.base.json`.
+- **Target:** `~/.config/livesync-cli/<vault>/settings.json`, mode 0600, in a 0700
+  directory. The previous file is kept as `settings.json.bak` (0600); a failed write
+  leaves the existing file untouched. No secret value is printed, logged or put on argv.
+- **Per-device overrides:** the file is generated, so a tweak made on one device is
+  overwritten by the next `render`; reapply it from `settings.json.bak`.
+- **Hosts without `op`** (a CT): read the item elsewhere and pipe it through ssh,
+  the secrets travel on stdin only:
+
+  ```bash
+  op item get LiveSync-Noxys --vault Private --fields label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format json \
+    | ssh <ct> livesync-settings render --instance noxys --from-stdin
+  ```
+
+  then run `livesync-setup --mode daemon --instance noxys` again on the host: the
+  bootstrap and the activation happen on that second pass.
+- **Check:** `livesync-settings check --instance <vault>` prints `settings=`, `uri=`
+  (scheme, host, port only), `dbname=`, `encrypt=`, `passphrase=set|missing`.
+- **Rotation:** change the password or passphrase in the 1Password item, then
+  re-run `render` on every host that carries the vault. Rotating the E2EE passphrase
+  means rebuilding the remote database: do it deliberately, on one host first.

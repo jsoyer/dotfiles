@@ -70,6 +70,9 @@ jobs:
           python3 scripts/test_livesync_update.py
           python3 scripts/test_livesync_settings.py
           python3 scripts/test_livesync_cli.py
+          python3 scripts/test_livesync_daemon.py
+          python3 scripts/test_vault_git_backup.py
+          python3 scripts/test_livesync_chezmoi.py
           python3 scripts/test_agent_host_setup.py
           python3 scripts/test_sysup_os_check.py
           python3 scripts/test_chezmoi_autoupdate_dirs.py
@@ -124,6 +127,11 @@ jobs:
             override_tmux  = false
             override_git   = false
             override_wm    = false
+          [data.livesync]
+            deny  = false
+            build = true
+            push_to = []
+            vaults = []
           EOF
           ERRORS=0
           while IFS= read -r f; do
