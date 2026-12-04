@@ -31,7 +31,8 @@ Everything is tested in simulation; first real runs are still pending (see
 
 Everywhere: Tailscale up, `python3` (3.9+ is enough, stdlib only), `ssh`, `bash`.
 On masters additionally: `tailscale` CLI, `rsync` (state sync to the other master),
-1Password CLI `op` (Telegram settings, API credentials, public keys).
+`secret-read` (Telegram settings, API credentials, public keys: all read from the 1Password
+vault `Infra`; one `secret-read --batch` call per run, served from an in-memory cache).
 
 | Kind | Agent install | Prerequisites on the host |
 |------|---------------|---------------------------|
@@ -234,7 +235,7 @@ Same five verbs (`check update reboot-status reboot report`), same JSON v1, same
 statuses and exit codes (0/1/2/3) as the Unix agent. `ping` is not an agent verb.
 
 - **Bootstrap** (once, elevated PowerShell on the PC; public keys come from
-  `op://Private/Fleet/public-key-<master>`, the script reads no secret):
+  `op://Infra/Fleet/public-key-<master>`, the script reads no secret):
   `.\fleet-bootstrap.ps1 -MasterKey @{ diabolo = 'ssh-ed25519 AAAA...'; penelope = '...' } [-EnablePull]`.
   It installs OpenSSH Server (service automatic), limits port 22 to `100.64.0.0/10`
   (the stock OpenSSH rule is disabled), installs the agent in `C:\ProgramData\fleet-agent`
@@ -348,19 +349,24 @@ file. A delivery failure logs only the fixed text `pull notify: telegram deliver
 Messages are plain text `[<host>] fleet pull update` + one line, silent
 (`disable_notification=true`), without link preview.
 
-Unix (the user that runs the pull timer; the token comes from `op://Private/Telegram/bot-token`):
+Unix (the user that runs the pull timer; the token comes from `op://Infra/Telegram/bot-token`):
 
 ```bash
 umask 077
 install -d -m 700 ~/.config/fleet-agent
-op read op://Private/Telegram/bot-token > ~/.config/fleet-agent/telegram-token && chmod 600 ~/.config/fleet-agent/telegram-token
+secret-read op://Infra/Telegram/bot-token | install -m 600 /dev/stdin ~/.config/fleet-agent/telegram-token
+# or from a workstation that can read it:
+#   secret-read op://Infra/Telegram/bot-token | ssh <host> 'umask 077; cat > ~/.config/fleet-agent/telegram-token'
 # append to ~/.config/fleet-agent/pull.conf (chat-id and thread-fleet come from the same 1Password item):
 #   TELEGRAM_CHAT_ID=-100...
 #   TELEGRAM_THREAD_ID=<thread-fleet>
 #   TELEGRAM_TOKEN_FILE=/home/<user>/.config/fleet-agent/telegram-token
 ```
 
-Windows: place the same three keys in `C:\ProgramData\fleet-agent\pull.conf` and the token on the first
+Windows: the PowerShell agents never read 1Password (no `op`, no `secret-read`, no Connect token on the
+host): only the `TELEGRAM_TOKEN_FILE` carries the token. Read it on a workstation
+(`secret-read op://Infra/Telegram/bot-token`) and copy it by SSH stdin. Place the same three keys in
+`C:\ProgramData\fleet-agent\pull.conf` and the token on the first
 line of a file in that state folder (for example `telegram-token`). Keep the folder's existing ACL
 (SYSTEM and Administrators only): this is a secret store, do not loosen it, and do not run
 `icacls` changes beyond what `fleet-bootstrap.ps1` already set up.
@@ -395,7 +401,7 @@ Environment variables: `FLEET_DIR`, `FLEET_YML`, `FLEET_PYTHON`, `FLEET_SSH`,
 ## Notifications (Telegram)
 
 Configured in `fleet.yml` by a `telegram:` block that holds only `op://` references (never a
-value). The settings are read at run time (`op read`, or the overrides below), the token only
+value). The settings are read at run time (`secret-read`, or the overrides below), the token only
 ever goes into the request URL. Messages are masked, at most 20 lines, never a raw log.
 Undelivered messages are queued under `telegram-queue/` (state directory) and resent in order.
 Events: run summary, host stale over 30 days, reboot not back, command refused by an agent,
@@ -404,7 +410,7 @@ is gone: an inventory that still has its top-level block is rejected ("removed, 
 The `Notifier` stays a fan-out over a list of channels, so another channel can be added later.
 
 ```yaml
-telegram: {token_ref: "op://Private/Telegram/bot-token", chat_ref: "op://Private/Telegram/chat-id", thread_ref: "op://Private/Telegram/thread-fleet"}
+telegram: {token_ref: "op://Infra/Telegram/bot-token", chat_ref: "op://Infra/Telegram/chat-id", thread_ref: "op://Infra/Telegram/thread-fleet"}
 ```
 
 Overrides: `FLEET_TELEGRAM_TOKEN`, `FLEET_TELEGRAM_CHAT_ID`, `FLEET_TELEGRAM_THREAD_ID`
@@ -423,7 +429,7 @@ without the topic, prefixed `[sujet fleet introuvable]`; any other 4xx is perman
 The token lives on every host that notifies. Compromised host or exposed token:
 
 1. `/revoke` with @BotFather: the old token stops working everywhere at once.
-2. Store the new token in `op://Private/Telegram/bot-token`.
+2. Store the new token in `op://Infra/Telegram/bot-token`.
 3. Hosts with `op`: regenerate (`dotfiles-generated-config alert`); other hosts:
    `agent-alert --configure` (`--system` for root); each pull host: rewrite
    `TELEGRAM_TOKEN_FILE` (command above / Windows state folder).
@@ -434,7 +440,7 @@ resent in order once the token is valid), shell alerts go to the journal.
 
 ## Key revocation
 
-Public keys come from the 1Password item (`op://Private/Fleet/public-key-<master>`);
+Public keys come from the 1Password item (`op://Infra/Fleet/public-key-<master>`);
 the key marker is the comment `fleet-master-<master>` on each `authorized_keys` line.
 
 1. Emergency first (compromised key): on each target delete the line ending in
@@ -474,15 +480,15 @@ afterwards.
 
 Nothing below has been done by the code.
 
-- [ ] 1Password: create the item **`Fleet` in the vault `Private`** (the code reads
-      `op://Private/Fleet/...`; not a vault named Fleet). Fields:
+- [ ] 1Password: create the item **`Fleet` in the vault `Infra`** (the code reads
+      `op://Infra/Fleet/...`; not a vault named Fleet). Fields:
       `public-key-diabolo`, `public-key-penelope` (ssh-ed25519 public keys),
       `opnsense-api-key`, `opnsense-api-secret`,
       `ha-dijon-token`, `ha-nice-token`, `ha-garage-token`.
-- [ ] 1Password service account (or desktop integration) usable by `op` on both masters,
+- [ ] `secret-read` configured on both masters (Connect, or cloud service account for `Infra`),
       non-interactively (timer and `fleet up`).
 - [ ] Generate the two master ed25519 key pairs and set `FLEET_SSH_IDENTITY` on the masters.
-- [ ] 1Password: item **`Telegram`** in the vault `Private` with `bot-token`, `chat-id`,
+- [ ] 1Password: item **`Telegram`** in the vault `Infra` with `bot-token`, `chat-id`,
       `user-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`
       (the `telegram:` block of `fleet.yml` references `bot-token`, `chat-id`, `thread-fleet`).
 - [ ] Each pull host: token file + `TELEGRAM_*` keys in `pull.conf` (see "Telegram settings of a pull host").
@@ -541,5 +547,5 @@ Nothing below has been done by the code.
 - Workstations (Windows, macOS, WSL, pull mode) are implemented but only tested in
   simulation: PSScriptAnalyzer and `plutil -lint` have not run, and no real PC or Mac
   has been bootstrapped yet.
-- Correction to older notes: the 1Password item is `Fleet` in vault `Private`
+- Correction to older notes: the 1Password item is `Fleet` in vault `Infra`
   (not a vault named Fleet).
