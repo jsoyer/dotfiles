@@ -98,7 +98,39 @@ else
   CMD="$1"; shift
 fi
 
+# --alert-on-exit (ExecStopPost): at most one alert per 6 h and instance; only the
+# instance name and systemd's result/status words, never a setting
+alert_on_exit() {
+  local res st last now host msg a
+  res="$(printf '%s' "${SERVICE_RESULT:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
+  st="$(printf '%s' "${EXIT_STATUS:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
+  case "$res" in '' | success) return 0 ;; esac
+  mkdir -p "$STATE" 2>/dev/null && chmod 700 "$STATE" 2>/dev/null
+  now="$(date +%s)"
+  last="$(cat "$STATE/$INSTANCE.alerted" 2>/dev/null)"
+  case "$last" in '' | *[!0-9]*) last=0 ;; esac
+  [ $((now - last)) -ge 21600 ] || return 0
+  printf '%s\n' "$now" > "$STATE/$INSTANCE.alerted" 2>/dev/null
+  host="$(hostname 2>/dev/null)"
+  [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
+  msg="instance $INSTANCE stopped: result=$res${st:+ status=$st}"
+  a="$(command -v agent-alert 2>/dev/null)"
+  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
+  if [ -n "$a" ]; then
+    "$a" --title "livesync-cli $host" --priority high "$msg" >/dev/null 2>&1 || true
+  else
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg" >> "$STATE/$INSTANCE.log" 2>/dev/null
+  fi
+  return 0
+}
+
 # ---------------------------------------------------------------- instance
+# --alert-on-exit is an ExecStopPost: it never fails, even without a usable instance.env
+if [ "$ALERT_EXIT" = 1 ]; then
+  [ -n "$INSTANCE" ] || INSTANCE="${LIVESYNC_INSTANCE:-}"
+  if valid_instance "$INSTANCE"; then alert_on_exit; else warn "--alert-on-exit: no valid instance"; fi
+  exit 0
+fi
 if [ -z "$INSTANCE" ]; then
   if [ -n "${LIVESYNC_INSTANCE:-}" ]; then
     INSTANCE="$LIVESYNC_INSTANCE"
@@ -224,6 +256,18 @@ ensure_xdg() {
   XDG_RUNTIME_DIR="/run/user/$uid"; export XDG_RUNTIME_DIR
 }
 
+# unit_owned <unit>: the daemon owns the database while the unit is active, activating
+# (RestartSec auto-restart) or reloading; is-active alone is false in the restart gap
+unit_owned() {
+  local st
+  st="$(systemctl --user show -p ActiveState --value "$1" 2>/dev/null)"
+  case "$st" in
+    active | activating | reloading) return 0 ;;
+    '') systemctl --user is-active --quiet "$1" 2>/dev/null ;;
+    *) return 1 ;;
+  esac
+}
+
 # Coffre vide = absent, or no entry other than .git; base vide = absent, or no file.
 vault_is_empty() {
   [ -d "$1" ] || return 0
@@ -253,32 +297,6 @@ syncthing_root() {
     [ "$p" = "$d" ] && return 1
     d="$p"
   done
-}
-
-# --alert-on-exit (ExecStopPost): at most one alert per 6 h and instance; only the
-# instance name and systemd's result/status words, never a setting
-alert_on_exit() {
-  local res st last now host msg a
-  res="$(printf '%s' "${SERVICE_RESULT:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
-  st="$(printf '%s' "${EXIT_STATUS:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
-  case "$res" in '' | success) return 0 ;; esac
-  mkdir -p "$STATE" 2>/dev/null && chmod 700 "$STATE" 2>/dev/null
-  now="$(date +%s)"
-  last="$(cat "$STATE/$INSTANCE.alerted" 2>/dev/null)"
-  case "$last" in '' | *[!0-9]*) last=0 ;; esac
-  [ $((now - last)) -ge 21600 ] || return 0
-  printf '%s\n' "$now" > "$STATE/$INSTANCE.alerted" 2>/dev/null
-  host="$(hostname 2>/dev/null)"
-  [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
-  msg="instance $INSTANCE stopped: result=$res${st:+ status=$st}"
-  a="$(command -v agent-alert 2>/dev/null)"
-  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
-  if [ -n "$a" ]; then
-    "$a" --title "livesync-cli $host" --priority high "$msg" >/dev/null 2>&1 || true
-  else
-    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg" >> "$STATE/$INSTANCE.log" 2>/dev/null
-  fi
-  return 0
 }
 
 # check_payload: sets NODE; exit 1 when the payload or the settings are missing
@@ -320,7 +338,6 @@ daemon_exec() {
   exec "$NODE" "$LIB/current/dist/index.cjs" "$DB" --settings "$CONF/$INSTANCE/settings.json" --vault "$E_VAULT" daemon
 }
 
-if [ "$ALERT_EXIT" = 1 ]; then alert_on_exit; exit 0; fi
 if [ "$DAEMON_EXEC" = 1 ]; then daemon_exec; fi
 
 # ---------------------------------------------------------------- policy
@@ -422,8 +439,8 @@ if [ "$(uname -s 2>/dev/null)" = Linux ] && command -v systemctl >/dev/null 2>&1
   ensure_xdg
   if [ "$PAUSE" = 1 ]; then
     [ "$MODE" = daemon ] || { warn "--pause-daemon: instance $INSTANCE has no daemon unit (mode $MODE)"; exit 2; }
-    if systemctl --user is-active --quiet "$UNIT" 2>/dev/null; then WAS_ACTIVE=1; fi
-  elif [ "$MODE" = daemon ] && systemctl --user is-active --quiet "$UNIT" 2>/dev/null; then
+    if unit_owned "$UNIT"; then WAS_ACTIVE=1; fi
+  elif [ "$MODE" = daemon ] && unit_owned "$UNIT"; then
     warn "démon actif : utiliser les fichiers de ${E_VAULT:-the vault} ou --pause-daemon"; exit 3
   fi
 fi

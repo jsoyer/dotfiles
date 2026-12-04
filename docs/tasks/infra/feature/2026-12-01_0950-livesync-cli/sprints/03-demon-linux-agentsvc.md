@@ -191,3 +191,16 @@ absence d'`agent-alert` ⇒ ligne dans `~/.local/state/livesync-cli/<instance>.l
 - `scripts/test_happy_setup.py` (Verification + AC) n'existe plus (Happy retiré le 2026-12-02) : non exécutable ; `test_t3_paseo.py` (32 tests) reste vert.
 - Aucun fichier hors périmètre modifié. `validate.yml` non touché (sprint 5) ; l'invariant « Dossier de travail » exige aussi `vault-git-backup` (sprint 4).
 - Non traité : repasser une instance de `daemon` à `cli` ne désactive pas l'unité (le démon se refuse alors en code 4 au redémarrage).
+
+### Review fix round 1 (orchestrator review, batch 3)
+Code review (sonnet, diff-only): NEEDS CHANGES, no BLOCKING. Fixed by a sprint-executor (tests first, 8 red before the fix); the harness then refused its compound verification command (worktree scoping), so the orchestrator ran the checks and committed.
+1. HIGH, setup bootstrap lock without `$STATE`: `acquire_lock` now creates `$STATE` (0700). The test did not reproduce (setup already creates `$STATE` earlier); kept as defence in depth.
+2. MEDIUM: "DB empty AND vault empty" re-checked after the instance lock is taken; otherwise code 4, no fetch.
+3. MEDIUM: failed fetch removes the DB directory only when it did not exist before this run (`DB_PREEXISTED`), else prints the exact `rm -rf '<db>'` instruction; exit 1.
+4. MEDIUM: `unit_owned` (`systemctl --user show -p ActiveState --value`: active, activating, reloading; falls back to `is-active`) is used for the code-3 refusal and `--pause-daemon`, which covers the `activating (auto-restart)` window.
+5. LOW: `abort_fetch` does `kill -TERM`, `wait`, then releases the lock.
+6. LOW: `--alert-on-exit` runs before the instance.env requirement and always exits 0.
+7. LOW: `livesync-uninstall` sets `XDG_RUNTIME_DIR` when missing and warns when `disable --now` fails.
+Test harness: fake `node` now writes the fake DB to `$2` (the DB path), not `$1` (`index.cjs`), so `FAKE_FETCH_DB` really populates the DB; fake `systemctl` supports `show -p ActiveState` and a forced disable failure. Orchestrator: SC2015 in `acquire_lock` fixed.
+Left open (LOW, not fixed): `livesync-mirror@.service` has no `StartLimitIntervalSec`/`StartLimitBurst`, so a missing payload (exit 1) retries every 10 s; `agentsvc restart/update` with the `livesync-mirror@*` glob is a no-op when no instance is loaded. Switching an instance from daemon back to cli does not disable its unit.
+Verification (2026-12-04): daemon 96, cli 77, update 100, settings 33 OK on py3 and py3.9; t3_paseo 32 OK; shellcheck -x, bash -n, diff --check, bash 3.2 grep clean. `scripts/test_happy_setup.py` no longer exists (Happy retired 2026-12-02).

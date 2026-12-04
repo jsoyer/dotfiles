@@ -444,6 +444,8 @@ fi
 urc=$?
 [ "$urc" = 0 ] || die "livesync-update failed (exit $urc): no instance written"
 
+DB_PREEXISTED=0
+[ -e "$DB" ] && DB_PREEXISTED=1
 mkdir -p "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db" || die "cannot create the instance directories"
 chmod 700 "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db"
 
@@ -509,11 +511,16 @@ release_lock() {
 }
 # shellcheck disable=SC2329  # invoked through trap
 abort_fetch() {
-  [ -z "$FETCH_PID" ] || kill -TERM "$FETCH_PID" 2>/dev/null
+  if [ -n "$FETCH_PID" ]; then
+    kill -TERM "$FETCH_PID" 2>/dev/null
+    wait "$FETCH_PID" 2>/dev/null
+    FETCH_PID=""
+  fi
   release_lock
 }
 acquire_lock() {
   local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
+  { mkdir -p "$STATE" && chmod 700 "$STATE"; } || die "cannot create $STATE"
   case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
   while :; do
     if mkdir "$LOCKDIR" 2>/dev/null; then
@@ -547,6 +554,11 @@ bootstrap_fetch() {
   trap 'abort_fetch; exit 130' INT HUP
   trap release_lock EXIT
   acquire_lock
+  # both emptiness checks were made before the lock: another run may have filled either since
+  if ! { db_is_empty "$DB" && vault_is_empty "$VAULT"; }; then
+    warn "base ou coffre rempli pendant l'attente du verrou : rien n'est récupéré, relancer livesync-setup"
+    exit 4
+  fi
   say "empty vault and empty database: fetching the remote state into $VAULT"
   "$node" "$LIB/current/dist/index.cjs" "$DB" --settings "$SETTINGS_FILE" --vault "$VAULT" fetch --force --write-settings </dev/null >/dev/null &
   FETCH_PID=$!
@@ -557,7 +569,14 @@ bootstrap_fetch() {
   chmod 600 "$SETTINGS_FILE" 2>/dev/null
   release_lock
   trap - EXIT TERM INT HUP
-  [ "$frc" = 0 ] || die "fetch failed (exit $frc): nothing activated"
+  if [ "$frc" != 0 ]; then
+    if [ "$DB_PREEXISTED" = 0 ]; then
+      rm -rf "$DB"
+    elif ! db_is_empty "$DB"; then
+      warn "partial database left in $DB: remove it before rerunning: rm -rf '$DB'"
+    fi
+    die "fetch failed (exit $frc): nothing activated"
+  fi
   if w="$(work_only_dir "$VAULT")"; then
     warn "base distante encore porteuse de \`$w/\` : supprimer le coffre et la base locale, terminer le sprint 0"
     exit 4
