@@ -43,10 +43,13 @@ case " $* " in
     [ -n "${FAKE_NODE_PIDFILE:-}" ] && echo $$ > "$FAKE_NODE_PIDFILE"
     exec sleep "${FAKE_DAEMON_SLEEP:-30}" ;;
   *" fetch "*)
-    [ -n "${FAKE_FETCH_FAIL:-}" ] && exit 1
+    if [ -n "${FAKE_FETCH_FAIL:-}" ]; then
+      [ -n "${FAKE_FETCH_DB:-}" ] && echo ldb > "$2/000001.ldb"
+      exit 1
+    fi
     [ -n "${FAKE_FETCH_CHECK_LOCK:-}" ] && ls "$HOME"/.local/state/livesync-cli/*.lock/pid >> "$FAKE_FETCH_CHECK_LOCK" 2>&1
     for f in ${FAKE_FETCH_FILES:-}; do mkdir -p "$(dirname "$vault/$f")"; echo x > "$vault/$f"; done
-    [ -n "${FAKE_FETCH_DB:-}" ] && echo ldb > "$1/000001.ldb"
+    [ -n "${FAKE_FETCH_DB:-}" ] && echo ldb > "$2/000001.ldb"
     if [ -n "${FAKE_FETCH_REWRITE:-}" ]; then
       rm -f "$settings"
       (umask 022; echo '{"passphrase": "TEST-rewritten"}' > "$settings")
@@ -63,8 +66,15 @@ SYSTEMCTL = r"""#!/bin/bash
 echo "systemctl $*" >> "$CALLS"
 A="$ACTIVEFILE"
 case "$*" in
+  *"show -p ActiveState"*)
+    if [ -n "${FAKE_ACTIVE_STATE:-}" ]; then echo "$FAKE_ACTIVE_STATE"
+    elif [ -e "$A" ]; then echo active; else echo inactive; fi
+    exit 0 ;;
   *is-active*) [ -e "$A" ]; exit $? ;;
-  *"disable --now"*) rm -f "$A"; exit 0 ;;
+  *"disable --now"*)
+    echo "xdg=${XDG_RUNTIME_DIR:-unset}" >> "$CALLS.xdg"
+    [ -n "${FAKE_DISABLE_FAIL:-}" ] && exit 1
+    rm -f "$A"; exit 0 ;;
   *"enable --now"*)
     [ -n "${FAKE_ENABLE_FAIL:-}" ] && exit 1
     [ -z "${FAKE_STAY_INACTIVE:-}" ] && : > "$A"
@@ -1067,6 +1077,112 @@ class StaticTest(unittest.TestCase):
 
     def test_validate_yml_is_left_to_sprint_5(self):
         self.assertTrue(C.VALIDATE)
+
+
+# ======================================================= review fix round 1
+class ReviewFix1Test(DBase):
+    def test_bootstrap_on_a_fresh_host_without_the_state_directory(self):
+        self.box.write_settings("noxys")
+        self.assertFalse(self.box.state.exists())
+        rc, _, err = self.box.dsetup(FAKE_FETCH_FILES="Note.md", FAKE_FETCH_DB="1", LIVESYNC_LOCK_WAIT="3")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(stat.S_IMODE(self.box.state.stat().st_mode), 0o700)
+        self.assertEqual(len([ln for ln in self.box.lines() if " fetch " in ln]), 1)
+
+    def test_vault_filled_while_waiting_for_the_lock_is_code_4_without_fetch(self):
+        b = self.box
+        b.write_settings("noxys")
+        vault = b.vault / "noxys"
+        lock = b.state / "noxys.lock"
+        lock.mkdir(parents=True)
+        holder = subprocess.Popen(
+            ["bash", "-c", 'sleep 2; mkdir -p "$1"; echo x > "$1/Note.md"; rm -rf "$2"', "h", str(vault), str(lock)],
+            stdout=subprocess.DEVNULL,
+        )
+        self.addCleanup(holder.kill)
+        (lock / "pid").write_text("%d\n" % holder.pid)
+        rc, _, err = b.dsetup(LIVESYNC_LOCK_WAIT="20", FAKE_FETCH_FILES="Other.md")
+        self.assertEqual(rc, 4, err)
+        self.assertEqual([ln for ln in b.lines() if " fetch " in ln], [])
+        self.assertNotIn("enable", b.calls_text())
+        self.assertFalse((vault / "Other.md").exists())
+
+    def test_failed_fetch_removes_the_database_setup_created(self):
+        b = self.box
+        b.write_settings("noxys")
+        rc, _, err = b.dsetup(FAKE_FETCH_FAIL="1", FAKE_FETCH_DB="1")
+        self.assertNotEqual(rc, 0, err)
+        self.assertFalse((b.share / "noxys/db").exists(), "partial database must not survive")
+        self.assertFalse((b.state / "noxys.lock").exists())
+        # the next run is not locked out by a half-filled database
+        rc, _, err = b.dsetup(FAKE_FETCH_FILES="Note.md", FAKE_FETCH_DB="1")
+        self.assertEqual(rc, 0, err)
+
+    def test_failed_fetch_keeps_a_preexisting_database_directory_and_says_how_to_clean(self):
+        b = self.box
+        b.write_settings("noxys")
+        db = b.share / "noxys/db"
+        db.mkdir(parents=True)
+        rc, _, err = b.dsetup(FAKE_FETCH_FAIL="1", FAKE_FETCH_DB="1")
+        self.assertNotEqual(rc, 0, err)
+        self.assertTrue((db / "000001.ldb").exists())
+        self.assertIn("rm -rf", err)
+        self.assertIn(str(db), err)
+
+    def test_daemon_in_auto_restart_still_owns_the_database(self):
+        b = self.box
+        b.make_instance("noxys")
+        rc, _, err = b.wrap("--instance", "noxys", "ls", FAKE_ACTIVE_STATE="activating")
+        self.assertEqual(rc, 3, err)
+        self.assertEqual(b.nodecalls.read_text(), "")
+
+    def test_pause_daemon_stops_and_restarts_an_activating_unit(self):
+        b = self.box
+        b.make_instance("noxys")
+        rc, out, err = b.wrap("--instance", "noxys", "--pause-daemon", "ls", FAKE_ACTIVE_STATE="activating")
+        self.assertEqual(rc, 0, err)
+        stops = b.calls_with("systemctl --user stop livesync-mirror@noxys.service")
+        starts = b.calls_with("systemctl --user start livesync-mirror@noxys.service")
+        self.assertEqual((len(stops), len(starts)), (1, 1), b.calls_text())
+        self.assertEqual(len(b.node_calls()), 1)
+
+    def test_inactive_state_text_does_not_refuse(self):
+        self.box.make_instance("noxys")
+        rc, _, err = self.box.wrap("--instance", "noxys", "ls", FAKE_ACTIVE_STATE="inactive")
+        self.assertEqual(rc, 0, err)
+
+    def test_alert_on_exit_exits_0_when_instance_env_is_gone(self):
+        b = self.box
+        b.make_instance("noxys")
+        (b.cfg / "noxys/instance.env").unlink()
+        rc, _, err = b.run(
+            C.WRAP, "--instance", "noxys", "--alert-on-exit",
+            INVOCATION_ID="i", SERVICE_RESULT="exit-code", EXIT_STATUS="1",
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(b.calls_with("agent-alert")), 1)
+
+    def test_alert_on_exit_exits_0_without_any_instance(self):
+        rc, _, err = self.box.run(C.WRAP, "--alert-on-exit", INVOCATION_ID="i", SERVICE_RESULT="exit-code")
+        self.assertEqual(rc, 0, err)
+
+    def test_uninstall_sets_xdg_runtime_dir_before_disable(self):
+        b = self.box
+        b.make_instance("noxys", mode="cli")
+        self.assertEqual(b.dsetup("noxys")[0], 0)
+        rc, _, err = b.uninstall("--instance", "noxys")
+        self.assertEqual(rc, 0, err)
+        text = open(str(b.calls) + ".xdg").read()
+        self.assertNotIn("xdg=unset", text)
+        self.assertIn("/run/user/", text)
+
+    def test_uninstall_warns_when_disable_fails(self):
+        b = self.box
+        b.make_instance("noxys", mode="cli")
+        self.assertEqual(b.dsetup("noxys")[0], 0)
+        rc, _, err = b.uninstall("--instance", "noxys", FAKE_DISABLE_FAIL="1")
+        self.assertIn("livesync-mirror@noxys.service", err)
+        self.assertIn("disable", err)
 
 
 if __name__ == "__main__":
