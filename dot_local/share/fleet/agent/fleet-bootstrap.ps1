@@ -20,7 +20,7 @@
       7. winget check (reported, not fixed)
 
     Public keys are passed in (read them from 1Password with the op CLI:
-    op://Private/Fleet/public-key-<master>); this script never reads a secret.
+    op://Infra/Fleet/public-key-<master>); this script never reads a secret.
     Tailscale SSH must stay OFF on this PC: it bypasses the forced command.
 
 .PARAMETER MasterKey

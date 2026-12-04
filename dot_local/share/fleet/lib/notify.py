@@ -127,18 +127,55 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OP_OUTPUT_CAP = 4096
+BATCH_OUTPUT_CAP = 64 * 1024
+# One secret-read call lasts at most 20 s (Connect) + 15 s (op) = 35 s: 40 s leaves a margin.
+SECRET_TIMEOUT = 40
+
+# Run-scoped, in-memory only (never on disk, never in state/): reference -> value, or None
+# when the reference could not be read. Filled by prefetch_secrets, emptied by clear_secret_cache.
+_SECRET_CACHE: Dict[str, Optional[str]] = {}
+_SECRET_CACHE_LOCK = threading.Lock()
 
 
-def default_op_runner(args: List[str], env: Optional[Dict[str, str]] = None) -> str:
-    """Run ``op read``; stdout is read at most OP_OUTPUT_CAP bytes, stderr is discarded."""
-    cmd = [(env if env is not None else os.environ).get("FLEET_OP", "op")] + args[1:]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            stdin=subprocess.DEVNULL)
-    watchdog = threading.Timer(20, proc.kill)
+def clear_secret_cache() -> None:
+    with _SECRET_CACHE_LOCK:
+        _SECRET_CACHE.clear()
+
+
+def _secret_read_cmd(env: Dict[str, str]) -> Optional[List[str]]:
+    """The secret-read command prefix, or None when the FLEET_OP test double is in charge."""
+    if env.get("FLEET_SECRET_READ"):
+        return [env["FLEET_SECRET_READ"]]
+    if env.get("FLEET_OP"):
+        return None
+    home = env.get("HOME") or os.path.expanduser("~")
+    local = os.path.join(home, ".local", "bin", "secret-read")
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return [local]
+    return ["secret-read"]
+
+
+def _run_capped(
+    cmd: List[str], cap: int, stdin_data: Optional[bytes] = None
+) -> Tuple[bytes, int, bool]:
+    """(stdout up to ``cap`` bytes, exit code, output reached the cap). stderr is discarded."""
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_data is None else subprocess.PIPE,
+    )
+    watchdog = threading.Timer(SECRET_TIMEOUT, proc.kill)
     watchdog.start()
     try:
-        data = proc.stdout.read(OP_OUTPUT_CAP) if proc.stdout else b""
-        capped = len(data) >= OP_OUTPUT_CAP
+        if stdin_data is not None and proc.stdin:
+            try:
+                proc.stdin.write(stdin_data)
+                proc.stdin.close()
+            except OSError:
+                pass
+        data = proc.stdout.read(cap) if proc.stdout else b""
+        capped = len(data) >= cap
         if capped:
             proc.kill()
         rc = proc.wait()
@@ -149,9 +186,77 @@ def default_op_runner(args: List[str], env: Optional[Dict[str, str]] = None) -> 
             proc.wait()
         if proc.stdout:
             proc.stdout.close()
+    return data, rc, capped
+
+
+def default_op_runner(args: List[str], env: Optional[Dict[str, str]] = None) -> str:
+    """Read one secret through ``secret-read`` (``FLEET_OP`` keeps the ``op read`` test double).
+
+    Served from the run's prefetch cache first. stdout is read at most OP_OUTPUT_CAP bytes,
+    stderr is discarded; the error message never carries a reference or a value.
+    """
+    env = os.environ if env is None else env
+    ref = args[2] if len(args) > 2 else ""
+    with _SECRET_CACHE_LOCK:
+        cached = ref in _SECRET_CACHE
+        value = _SECRET_CACHE.get(ref)
+    if cached:
+        if value is None:
+            raise OSError("secret read failed")
+        return value
+    prefix = _secret_read_cmd(env)
+    cmd = (prefix + args[2:3]) if prefix is not None else [env["FLEET_OP"]] + args[1:]
+    data, rc, capped = _run_capped(cmd, OP_OUTPUT_CAP)
     if rc != 0 and not capped:
-        raise OSError("op read failed")
+        raise OSError("secret read failed")
     return data.decode("utf-8", "replace")
+
+
+def _parse_batch(raw: bytes, refs: List[str]) -> Dict[str, Optional[str]]:
+    """Per-reference values of a ``secret-read --batch`` answer; every reference is in the result."""
+    result: Dict[str, Optional[str]] = {ref: None for ref in refs}
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return result
+    if not isinstance(doc, dict):
+        return result
+    for ref in refs:
+        entry = doc.get(ref)
+        if (
+            isinstance(entry, dict)
+            and entry.get("ok") is True
+            and isinstance(entry.get("value"), str)
+        ):
+            result[ref] = entry["value"]
+    return result
+
+
+def prefetch_secrets(refs: Sequence[str], env: Optional[Dict[str, str]] = None) -> None:
+    """One ``secret-read --batch`` call for the whole run (references on stdin, never argv).
+
+    Fills the in-memory cache per reference: a missing one fails only its consumer. Any global
+    failure (exit 2/3, bad JSON, timeout, oversize) marks every reference failed: no retry, no
+    single read afterwards. With the ``FLEET_OP`` test double there is no batch.
+    """
+    env = os.environ if env is None else env
+    unique = list(dict.fromkeys(r for r in refs if isinstance(r, str) and r))
+    prefix = _secret_read_cmd(env)
+    if not unique or prefix is None:
+        return
+    values: Dict[str, Optional[str]] = {ref: None for ref in unique}
+    try:
+        raw, rc, capped = _run_capped(
+            prefix + ["--batch"],
+            BATCH_OUTPUT_CAP,
+            ("\n".join(unique) + "\n").encode("utf-8"),
+        )
+        if rc in (0, 4) and not capped:
+            values = _parse_batch(raw, unique)
+    except OSError:
+        pass
+    with _SECRET_CACHE_LOCK:
+        _SECRET_CACHE.update(values)
 
 
 def valid_message(msg: Any) -> bool:
