@@ -6,6 +6,11 @@ name: LiveSync pin bump (proposal)
 # manual (spec D19). GITHUB_TOKEN pushes do not trigger other workflows, hence the
 # explicit workflow_dispatch of validate.yml on the branch.
 # Needs the repo setting "Allow GitHub Actions to create and approve pull requests".
+# The bot owns the branch livesync/pin-bump: it is recreated from main on every run and
+# pushed with --force-with-lease, which overwrites any human commit added to that branch.
+# Do your own work on another branch. The token comes from the environment only (never
+# echoed, no shell tracing) and reaches git through an env-provided http header for the fetch
+# and the push alone, never through argv or the stored checkout credentials.
 
 on:
   schedule:
@@ -30,6 +35,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -44,6 +50,14 @@ jobs:
           pin=dot_local/share/livesync-cli/pin.env
           branch=livesync/pin-bump
           tag_re='^[0-9]+\.[0-9]+\.[0-9]+(-patch[0-9]+)?-cli$'
+
+          # Credentials for the two network git calls only (checkout keeps none).
+          git_auth() {
+            local basic
+            basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic" "$@"
+          }
 
           cur="$(sed -n 's/^LIVESYNC_TAG=//p' "$pin" | head -n 1)"
           printf '%s\n' "$cur" | grep -Eq "$tag_re" || { echo "bad LIVESYNC_TAG in $pin"; exit 1; }
@@ -76,8 +90,8 @@ jobs:
             exit 0
           fi
           git commit -m "chore(livesync): propose pin $latest"
-          git fetch origin "$branch:refs/remotes/origin/$branch" 2>/dev/null || true
-          git push --force-with-lease="$branch" origin "$branch"
+          git_auth git fetch origin "$branch:refs/remotes/origin/$branch" 2>/dev/null || true
+          git_auth git push --force-with-lease="$branch" origin "$branch"
 
           title="chore(livesync): bump the CLI pin to $latest"
           body="Proposed by the weekly livesync-bump workflow: pin.env now points to $latest ($commit) and the runtime lockfile was regenerated. Review the upstream changes, check validate.yml on this branch, then merge by hand. After the merge verify the canary host before the others."

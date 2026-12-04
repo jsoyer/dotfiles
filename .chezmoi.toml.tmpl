@@ -150,6 +150,7 @@ encryption = "age"
 {{- $lsVaults := list }}
 {{- if hasKey $lsExisting "vaults" }}
 {{-   $lsVaults = dig "livesync" "vaults" (list) . }}
+{{- else if $lsDeny }}
 {{- else if or (eq $pp "base") (has $mp (list "windows" "alpine" "freebsd" "mac-pro")) (env "CI") }}
 {{- else if promptBoolOnce . "livesync_enable" "Install the LiveSync CLI?" false }}
 {{-   if has $mp $lsPoste }}
@@ -170,10 +171,14 @@ encryption = "age"
 {{- if $lsVaults }}
     vaults = [
 {{- range $v := $lsVaults }}
+{{- if kindIs "map" $v }}
 {{- $known := list "name" "path" "mirror" "backup" }}
       { {{ $first := true }}
 {{- range $k := $known }}{{ if hasKey $v $k }}{{ if not $first }}, {{ end }}{{ $first = false }}{{ $k }} = {{ index $v $k | toJson }}{{ end }}{{ end }}
-{{- range $k := keys $v | sortAlpha }}{{ if not (has $k $known) }}{{ if not $first }}, {{ end }}{{ $first = false }}{{ $k }} = {{ index $v $k | toJson }}{{ end }}{{ end }} },
+{{- range $k := keys $v | sortAlpha }}{{ if not (has $k $known) }}{{ if not $first }}, {{ end }}{{ $first = false }}{{ if regexMatch "^[A-Za-z0-9_-]+$" $k }}{{ $k }}{{ else }}{{ $k | toJson }}{{ end }} = {{ index $v $k | toJson }}{{ end }}{{ end }} },
+{{- else }}
+      # ignored non-table entry in data.livesync.vaults ({{ kindOf $v }})
+{{- end }}
 {{- end }}
     ]
 {{- else }}

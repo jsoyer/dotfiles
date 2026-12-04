@@ -228,12 +228,20 @@ RTK_TARGETS=(
 livesync_summary() {
   local setup="$HOME/.local/bin/livesync-setup"
   [[ -x "$setup" ]] || { echo absent; return 0; }
-  "$setup" --check 2>/dev/null | awk -F= '
+  # A failing --check with no instance in its output is "error", distinct from "none"
+  # (no instance installed). A failing --check that still lists instances (e.g. linger
+  # missing) keeps the per-instance summary and adds the exit code.
+  local out rc=0
+  out="$("$setup" --check 2>/dev/null </dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]] && ! printf '%s\n' "$out" | grep -q '^instance='; then
+    echo error; return 0
+  fi
+  printf '%s\n' "$out" | awk -F= -v rc="$rc" '
     function emit() { st = u; if (s != "0600") st = st "+settings-" s; list = list (list == "" ? "" : ",") n ":" st }
     $1 == "instance" { if (n != "") emit(); n = $2; u = "?"; s = "?"; next }
     $1 == "unit" { u = $2 }
     $1 == "settings" { s = $2 }
-    END { if (n != "") emit(); print (list == "" ? "none" : list) }'
+    END { if (n != "") emit(); print (list == "" ? "none" : list) (rc != 0 ? " (check=" rc ")" : "") }'
 }
 
 # --- check --------------------------------------------------------------------
