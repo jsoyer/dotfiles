@@ -179,13 +179,13 @@ unattended jobs must use Connect or a service account, not the desktop app.
 
 Order matters; do not skip the canary.
 
-1. Merge the work on the integration branch; CI green.
-2. Canary `looping` (pause chezmoi-autoupdate, check out the integration branch in the
+1. CI green on the branch under test (or on `main` once merged).
+2. Canary `<canary-host>` (pause chezmoi-autoupdate, check out the branch under test (or `main` once merged) in the
    source `chezmoi` actually reads): `chezmoi apply`, `secret-read --status`,
    `secret-read --backend connect op://Infra/Telegram/chat-id`, then `--backend cloud` if
    a service account is configured. Check the journal and `ps` for leaks.
-3. Stop Connect: `looping` on `connect` gives exit 3, generated files unchanged (checksums),
-   one `connect-down` alert. Switch `looping` to `auto` with a service account: fallback,
+3. Stop Connect: `<canary-host>` on `connect` gives exit 3, generated files unchanged (checksums),
+   one `connect-down` alert. Switch `<canary-host>` to `auto` with a service account: fallback,
    one `fallback` alert, none on the second run. Restart Connect: `backend=connect`.
 4. A macOS workstation on `auto` (Connect, then desktop app with biometrics).
 5. A fleet master: `fleet notify-test`, `fleet check` on a router/Home Assistant host.
