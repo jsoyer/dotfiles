@@ -266,16 +266,16 @@ autres coffres.
 
 ## Acceptance Criteria
 
-- [ ] `python3 scripts/test_livesync_chezmoi.py` passe en CI (chezmoi présent, aucun `skip`).
-- [ ] Aucun rendu pour un profil poste ne contient `--mode daemon`.
-- [ ] Aucun rendu par défaut pour un profil sans écran ne contient `varonis`.
-- [ ] Opt-out et marqueur `deny` respectés par le script `run_onchange` (tests d'exécution simulée).
-- [ ] Rendu pour le profil `mac-pro` ou avec `deny = true` : aucun appel à `livesync-setup`.
-- [ ] Aucun nom d'hôte du parc dans les modèles et scripts de ce sprint (test textuel).
-- [ ] `python3 scripts/test_agent_host_setup.py` et `python3 scripts/test_chezmoi_consistency.py` verts.
-- [ ] Les 6 fichiers de tests LiveSync sont lancés par `.github/workflows/validate.yml`.
-- [ ] La boucle `execute-template` de la CI rend tous les modèles sans erreur.
-- [ ] `livesync-bump.yml` : une seule PR ouverte ou mise à jour, jamais fusionnée par le robot, aucun secret ajouté ; CI de la branche lancée par `workflow_dispatch` (tests du sprint).
+- [ ] `python3 scripts/test_livesync_chezmoi.py` passe en CI (chezmoi présent, aucun `skip`). _(local only so far: 67 OK, 0 skipped with `LIVESYNC_REQUIRE_CHEZMOI=1` on python3; CI not run yet — open until the PR's `validate.yml` is green)_
+- [x] Aucun rendu pour un profil poste ne contient `--mode daemon`.
+- [x] Aucun rendu par défaut pour un profil sans écran ne contient `varonis`.
+- [x] Opt-out et marqueur `deny` respectés par le script `run_onchange` (tests d'exécution simulée).
+- [x] Rendu pour le profil `mac-pro` ou avec `deny = true` : aucun appel à `livesync-setup`.
+- [x] Aucun nom d'hôte du parc dans les modèles et scripts de ce sprint (test textuel).
+- [x] `python3 scripts/test_agent_host_setup.py` et `python3 scripts/test_chezmoi_consistency.py` verts.
+- [x] Les 6 fichiers de tests LiveSync sont lancés par `.github/workflows/validate.yml`.
+- [x] La boucle `execute-template` de la CI rend tous les modèles sans erreur. _(local replica of the CI loop with the CI mock config: 106 templates, 0 errors)_
+- [x] `livesync-bump.yml` : une seule PR ouverte ou mise à jour, jamais fusionnée par le robot, aucun secret ajouté ; CI de la branche lancée par `workflow_dispatch` (tests du sprint).
 
 ## Verification
 
@@ -329,3 +329,19 @@ autres coffres.
 - [ ] Bump : réglage du dépôt « Allow GitHub Actions to create and approve pull requests » activé ; `gh workflow run livesync-bump.yml` ⇒ aucune PR si l'épinglage est à jour, sinon une PR `livesync/pin-bump` avec CI `validate.yml` lancée ; fusion manuelle seulement ; après fusion, canari `looping` vérifié avant les autres hôtes.
 - [ ] Pendant une construction sur `penelope`, `vault-git-backup run` journalise « construction en cours » et le passage suivant sauvegarde normalement.
 - [ ] `varonis` : présent sur les postes seulement ; `chezmoi data` d'aucun hôte sans écran ne le liste.
+
+### Review fix round 1 (orchestrator review, batch 4)
+Code review (sonnet, diff-only): NEEDS CHANGES, no BLOCKING. The orchestrator also found that the run_onchange template lacked the literal `livesync-cli/deny` that the PRD invariant « Aucun nom d'hôte codé ; hôte interdit » greps for (it used `$CONF/deny`, so that invariant failed), and that the marker content was English: fixed (`DENY="$HOME/.config/livesync-cli/deny"`, content « posé par chezmoi »). One executor wrote the tests (red), a second one the fixes; both stopped on guard refusals (a soft block on a reset of the executor worktree, a force-push soft block triggered by test-fixture text in a Bash heredoc, a worktree-scope refusal on a test loop), so the orchestrator ran the checks, made the `--check` change in item 11 and committed.
+1. Deny marker: literal path and content tests; mode 0600 in the sandbox run.
+2. `livesync-bump.yml`: `actions/checkout` with `persist-credentials: false`; the token reaches git only on `fetch` and `push` through `GIT_CONFIG_COUNT/KEY_0/VALUE_0` (`http.https://github.com/.extraheader`), never argv, never echoed; the header says the bot owns `livesync/pin-bump` and `--force-with-lease` overwrites human commits there. Tests: token only on fetch/push; "nothing to commit" ⇒ no push, no `gh pr`.
+3. `push_to` entries: `^[A-Za-z0-9._@][A-Za-z0-9._@-]*$` (no leading `-`, so no ssh/rsync option injection). Stricter than the spec contract regex `^[A-Za-z0-9._@-]+$` (most restrictive option, spec §15). Test with `-oProxyCommand=x`.
+4. `CHEZMOI_AUTOUPDATE` non-empty: neither `op whoami` nor `livesync-settings render --from-op`; a note asks to render by hand (supersedes the decision above "same under CHEZMOI_AUTOUPDATE").
+5. Vault paths with `..` segments or `//` rejected at render time.
+6. `.chezmoi.toml.tmpl`: non-table `vaults` entries dropped with a `# ignored non-table entry` comment instead of aborting `chezmoi init`; extra keys quoted; existing `deny = true` without `vaults` ⇒ no prompt.
+7. Rendered config parsed with `tomllib` (Python ≥ 3.11; these 3 tests skip on 3.9 only; CI's python3 runs them), including a path with a quote/backslash.
+8. Vacuous tests fixed: no-prompt cases now answer yes and still get `[]`; darwin asserts the exact `cli` argument; the fake `op` prints a `TEST-` secret that must never appear; the invariant-regex test fails instead of skipping under CI/`LIVESYNC_REQUIRE_CHEZMOI`.
+9. Coverage: invalid-only list (no `update.env`, no `livesync-update`); all vaults opted out (no `livesync-update`); `render` failure (setup still called, others processed, exit 0).
+10. Hash comments also cover `livesync-incoming.path` and `livesync-incoming.service`.
+11. `agent-host-setup --check`: `livesync=error` when `livesync-setup --check` fails without listing instances; when it fails but still lists instances (e.g. linger missing), the summary is kept with ` (check=<rc>)` (orchestrator change, test added). Hyphenated names print the same item as `livesync-settings` (`LiveSync-My-vault`).
+Left open (LOW): the poste profile list is duplicated in `.chezmoi.toml.tmpl`, the run_onchange template and `livesync-setup` (a shared `.chezmoitemplates` entry would remove drift); pre-existing SC2015 (agent-host-setup step 8) and E741 (`scripts/test_agent_host_setup.py:66`) untouched; a PostToolUse formatter reformatted `scripts/test_livesync_chezmoi.py` (large diff, no behaviour change).
+Verification (2026-12-04, feature tip): livesync_chezmoi 67 (py3.9: 3 tomllib skips), agent_host_setup 19, chezmoi_consistency 9, update 100, settings 33, cli 77, daemon 96, vault_git_backup 40, all OK on py3 and py3.9; local replica of the CI `execute-template` loop: 106 templates, 0 errors; CI-style `--init` render gives `vaults = []`; shellcheck clean on renders (rpi, mac-personal, fedora-desktop, deny); `bash -n`, `git diff --check`, host-name grep clean; PRD invariants: see the batch 4 entry in progress.json.
