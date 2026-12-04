@@ -68,8 +68,8 @@
         "title": "Revue de Jérôme : changement authorized_keys (sprint 4) et toute règle sudoers (aucune prévue)",
         "owner": "user",
         "blocks": "sprint 4 merge",
-        "status": "pending",
-        "evidence": null
+        "status": "done",
+        "evidence": "2026-12-05 : relu et accepté par Jérôme APRÈS fusion (PR #110, 7c8471bf, porte non tenue avant fusion). Seule la source de lecture change (op://Private/Fleet -> op://Infra/Fleet, op read -> python3 secret-read </dev/null) ; aucune règle sudoers. Infra/Fleet absent : lecture en échec, authorized_keys inchangé (comme avant)."
       }
     ]
   },
@@ -135,8 +135,8 @@
       "batch": 3,
       "model": "sonnet",
       "branch": "feat/op-connect-b3",
-      "merged": false,
-      "review": "required: Jérôme (authorized_keys source change) before merge to main",
+      "merged": true,
+      "review": "done 2026-12-05: Jérôme accepted the authorized_keys source change (after merge, PR #110)",
       "gates": [
         "G8"
       ],
