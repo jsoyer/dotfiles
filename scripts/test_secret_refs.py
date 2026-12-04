@@ -171,11 +171,11 @@ class TestVaultRules(RuleCase):
     def test_no_varonis_in_infra(self):
         self.assert_repo_clean("varonis")
         self.assert_injection_fails(
-            "varonis", "op://Infra/LiveSync-" + "Varonis/password"
+            "varonis", "op://" + "Infra/LiveSync-" + "Varonis/password"
         )
-        self.assert_injection_fails("varonis", "op://Infra/" + "varonis-lab/x")
-        self.assert_injection_fails("varonis", "op://Infra/" + "Work Varonis/x")
-        self.assert_injection_fails("varonis", "op://Infra/" + "my varonis item/x")
+        self.assert_injection_fails("varonis", "op://" + "Infra/" + "varonis-lab/x")
+        self.assert_injection_fails("varonis", "op://" + "Infra/" + "Work Varonis/x")
+        self.assert_injection_fails("varonis", "op://" + "Infra/" + "my varonis item/x")
 
     def test_varonis_outside_infra_is_not_this_rules_business(self):
         rule = RULES["varonis"]
