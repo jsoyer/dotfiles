@@ -225,3 +225,17 @@ Sprint executor (sonnet) wrote the code and tests; the harness then refused its 
 - INVARIANTS in scope: secrets, no force push, hostnames (grep part), `WORK_ONLY_DIRS` (vault-git-backup part), bash 3.2 portability: PASS.
 - `systemd-analyze --user verify` on the templates only reports the not-yet-installed `~/.local/bin/vault-git-backup` (expected).
 - Not verified (needs real infra): real GitHub push with a deploy key, anti force-push branch rule, real hourly timer, Sprint 0 prerequisites.
+
+### Review fix round 1 (orchestrator review, batch 3)
+Code review (sonnet, diff-only): NEEDS CHANGES, no BLOCKING. Fixed by a sprint-executor (tests first, 10 red); the harness refused its compound verification command (worktree scoping), so the orchestrator finished the checks and committed.
+1. Unknown-argument errors no longer echo the value (`bad_arg`), so `--remote=https://u:token@…` cannot leak: `test_unknown_argument_value_never_echoed`.
+2-3. `canary_index` and `mass_deletion` write git output to files with explicit status checks and fail closed (reset, alert, code 4): `test_canary_diff_failure_fails_closed`, `test_mass_deletion_diff_failure_fails_closed`, `test_mass_deletion_ls_tree_failure_fails_closed`.
+4. `git diff --cached --quiet`: 0 nothing, 1 changes, other = reset, alert, code 1: `test_cached_quiet_error_is_not_a_change`.
+5. `backup.env` chmod/mv checked (init code 1): `test_init_fails_when_backup_env_cannot_be_secured`.
+6. Leading `-` on URL, user or host refused (code 4): `test_ssh_url_with_leading_dash_refused`.
+7. `GIT_SSH_COMMAND` adds `-o ControlMaster=no -o ControlPath=none` (no ssh master inheriting the lock fd).
+8. Empty canary pattern file fails closed (code 4, no values): `test_empty_canary_fails_closed`.
+9. `init` takes `backup-<instance>.lock` (`flock -n`, busy = code 1): `test_init_busy_lock_exits_1`. Consequence: `test_two_vaults_are_independent` now asserts that jsoyer's lock file is unchanged (mtime, inode) by the noxys run, instead of absent (orchestrator, same intent).
+Fake git accepts `VBT_FAIL=<substring>` to fail one subcommand.
+Open (not fixed, for the user): mass-deletion false positives (a one-file top-level directory deleted, or 1 deletion in a repo of fewer than 10 files, gives a permanent code 4 + hourly alert, no override flag); `network-online.target` does nothing in a user manager, so a `Persistent=true` catch-up at login before the network is up fails with code 1 + alert.
+Verification (2026-12-04): 40 tests OK on py3 and py3.9; shellcheck, bash -n, diff --check, force/pull greps and bash 3.2 grep clean.
