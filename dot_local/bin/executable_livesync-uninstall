@@ -15,8 +15,14 @@
 #   --yes         no confirmation prompt
 # One of --instance / --all is required (exit 2). The shared payload
 # (~/.local/lib/livesync-cli) is removed with --all, or when no other vault keeps an
-# instance.env (the instance being removed does not count). livesync-mirror@*.service
-# user units are stopped when systemctl exists (absent units are not an error).
+# instance.env (the instance being removed does not count). livesync-mirror@<N>.service
+# user units are stopped and disabled (`systemctl --user disable --now`) when systemctl
+# exists (absent units are not an error). The unit template copied by livesync-setup
+# (~/.config/systemd/user/livesync-mirror@.service) goes with the payload (--all, or no other
+# instance left). With --all only, the receiver is removed too: livesync-incoming.path
+# disabled, its two copied units and ~/.local/share/livesync-cli/incoming/ deleted.
+# vault-git-backup timers are never touched here (vault-git-backup --uninstall-timer);
+# they are only listed when present.
 #
 # --purge refuses (exit 2, nothing removed) when an instance's LIVESYNC_VAULT (read from
 # instance.env, never sourced) is, or lies under, its config or data directory. It takes
@@ -31,6 +37,7 @@ umask 077
 
 SELF="livesync-uninstall"
 LIB="$HOME/.local/lib/livesync-cli"
+UDIR="$HOME/.config/systemd/user"
 STATE="$HOME/.local/state/livesync-cli"
 CONF="$HOME/.config/livesync-cli"
 DATA="$HOME/.local/share/livesync-cli"
@@ -81,6 +88,28 @@ stop_units() { # stop_units <name...>; names may be globs, absent units are fine
   if [ -z "${XDG_RUNTIME_DIR:-}" ]; then uid="$(id -u 2>/dev/null)"; XDG_RUNTIME_DIR="/run/user/$uid"; export XDG_RUNTIME_DIR; fi
   for n in "$@"; do
     systemctl --user stop "livesync-mirror@$n.service" >/dev/null 2>&1 || true
+  done
+  return 0
+}
+
+disable_units() { # disable_units <name...>: stop first (stop_units), then never started again
+  local n
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then XDG_RUNTIME_DIR="/run/user/$(id -u 2>/dev/null)"; export XDG_RUNTIME_DIR; fi
+  for n in "$@"; do
+    systemctl --user disable --now "livesync-mirror@$n.service" >/dev/null 2>&1 ||
+      warn "could not disable livesync-mirror@$n.service (systemctl --user disable --now failed)"
+  done
+  return 0
+}
+
+# names of the instances whose unit is enabled (a *.wants link), instance.env or not
+enabled_units() {
+  local l n
+  for l in "$UDIR"/*.wants/livesync-mirror@*.service; do
+    [ -e "$l" ] || [ -L "$l" ] || continue
+    n="${l##*/livesync-mirror@}"; n="${n%.service}"
+    valid_instance "$n" && printf '%s\n' "$n"
   done
   return 0
 }
@@ -281,8 +310,11 @@ fi
 if [ "$ALL" = 1 ]; then
   # shellcheck disable=SC2086  # instance names hold no blanks or globs
   stop_units $TARGETS '*'
+  # shellcheck disable=SC2046,SC2086  # instance names hold no blanks or globs
+  disable_units $TARGETS $(enabled_units)
 else
   stop_units "$INSTANCE"
+  disable_units "$INSTANCE"
 fi
 
 if [ "$ALL" = 1 ]; then
@@ -297,6 +329,28 @@ if [ "$PURGE" = 1 ]; then
   for n in $PURGE_TARGETS; do purge_instance "$n"; done
 fi
 release_locks
+
+# units copied by livesync-setup: the template goes with the payload, the receiver with --all
+UNITS_CHANGED=0
+if [ "$REMOVE_LIB" = 1 ] && [ -e "$UDIR/livesync-mirror@.service" ]; then
+  rm -f "$UDIR/livesync-mirror@.service"; UNITS_CHANGED=1
+fi
+if [ "$ALL" = 1 ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now livesync-incoming.path >/dev/null 2>&1 || true
+  fi
+  for u in livesync-incoming.path livesync-incoming.service; do
+    if [ -e "$UDIR/$u" ]; then rm -f "$UDIR/$u"; UNITS_CHANGED=1; fi
+  done
+  rm -rf "${DATA:?}/incoming"
+fi
+if [ "$UNITS_CHANGED" = 1 ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
+for u in "$UDIR"/vault-git-backup@*; do
+  [ -e "$u" ] || continue
+  say "vault-git-backup unit still installed (not touched here): ${u##*/}"
+done
 
 if [ "$REMOVE_LIB" = 1 ]; then
   rm -rf "$LIB"
