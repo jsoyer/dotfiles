@@ -33,6 +33,7 @@ Everywhere: Tailscale up, `python3` (3.9+ is enough, stdlib only), `ssh`, `bash`
 On masters additionally: `tailscale` CLI, `rsync` (state sync to the other master),
 `secret-read` (Telegram settings, API credentials, public keys: all read from the 1Password
 vault `Infra`; one `secret-read --batch` call per run, served from an in-memory cache).
+The expected items and fields are listed in [ONEPASSWORD_ITEMS.md](ONEPASSWORD_ITEMS.md).
 
 | Kind | Agent install | Prerequisites on the host |
 |------|---------------|---------------------------|

@@ -15,6 +15,8 @@ app; `SECRET_READ_BIN`, else `~/.local/bin/secret-read`, else `PATH`):
 - `op://Private/Shell Secrets` (personal fields, only on hosts whose
   `~/.config/secret-read/config` has `OP_CLOUD_MODE=desktop`)
 
+Expected labels, formats and the migration order: [ONEPASSWORD_ITEMS.md](ONEPASSWORD_ITEMS.md).
+
 Targets:
 
 - `~/.zsh/secrets.zsh` and `~/.bash/secrets.bash` (when `~/.bash` exists) from Infra

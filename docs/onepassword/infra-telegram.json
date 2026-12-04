@@ -1,0 +1,49 @@
+{
+  "title": "Telegram",
+  "category": "SECURE_NOTE",
+  "fields": [
+    {
+      "id": "notesPlain",
+      "type": "STRING",
+      "purpose": "NOTES",
+      "label": "notesPlain",
+      "value": "Expected fields: docs/ONEPASSWORD_ITEMS.md in the dotfiles repo."
+    },
+    {
+      "id": "bot-token",
+      "type": "CONCEALED",
+      "label": "bot-token",
+      "value": ""
+    },
+    {
+      "id": "chat-id",
+      "type": "STRING",
+      "label": "chat-id",
+      "value": ""
+    },
+    {
+      "id": "thread-fleet",
+      "type": "STRING",
+      "label": "thread-fleet",
+      "value": ""
+    },
+    {
+      "id": "thread-agents",
+      "type": "STRING",
+      "label": "thread-agents",
+      "value": ""
+    },
+    {
+      "id": "thread-chezmoi",
+      "type": "STRING",
+      "label": "thread-chezmoi",
+      "value": ""
+    },
+    {
+      "id": "thread-media",
+      "type": "STRING",
+      "label": "thread-media",
+      "value": ""
+    }
+  ]
+}
