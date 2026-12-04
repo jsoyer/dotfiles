@@ -107,8 +107,10 @@ done
 write_update_env() {
   local tmp="$CONF/.update.env.$$"
   mkdir -p "$CONF" || return 1
-  { printf 'LIVESYNC_BUILD=%s\n' "$1"; printf 'LIVESYNC_PUSH_TO="%s"\n' "$2"; } > "$tmp" \
-    && chmod 600 "$tmp" && mv -f "$tmp" "$CONF/update.env" || { rm -f "$tmp"; return 1; }
+  { printf 'LIVESYNC_BUILD=%s\n' "$1"; printf 'LIVESYNC_PUSH_TO="%s"\n' "$2"; } > "$tmp" || { rm -f "$tmp"; return 1; }
+  if chmod 600 "$tmp" && mv -f "$tmp" "$CONF/update.env"; then return 0; fi
+  rm -f "$tmp"
+  return 1
 }
 write_update_env {{ ternary "1" "0" $build }} {{ join " " $pushTo | squote }} || note "update.env not written"
 
@@ -124,9 +126,13 @@ headless() {
   return 0
 }
 {{ end }}
-# process_vault <name> <path> <cli|daemon> <mirror 0|1> <backup 0|1>
+# process_vault <name> <path> <mode> <mirror 0|1> <backup 0|1>
 process_vault() {
-  local name="$1" path="$2" mode="$3" mirror="$4" backup="$5" rc
+{{- if $daemonOk }}
+  local name="$1" path="$2" mode="$3" backup="$5" rc
+{{- else }}
+  local name="$1" mode="$3" mirror="$4" rc
+{{- end }}
   if [ -e "$STATE/opt-out.d/$name" ]; then
     note "$name: uninstalled on purpose (opt-out marker), skipped"
     return 0
