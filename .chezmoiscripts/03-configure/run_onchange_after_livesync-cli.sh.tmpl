@@ -16,9 +16,10 @@
 set -u
 umask 077
 CONF="$HOME/.config/livesync-cli"
+DENY="$HOME/.config/livesync-cli/deny"
 mkdir -p "$CONF" || exit 0
-printf 'set by chezmoi\n' > "$CONF/deny" || echo "livesync-cli: could not write $CONF/deny"
-chmod 600 "$CONF/deny" 2>/dev/null || true
+printf 'posé par chezmoi\n' > "$DENY" || echo "livesync-cli: could not write $DENY"
+chmod 600 "$DENY" 2>/dev/null || true
 echo "livesync-cli: host denied by chezmoi data, nothing installed"
 exit 0
 {{- else if not $excluded -}}
