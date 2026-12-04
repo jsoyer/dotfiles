@@ -164,45 +164,78 @@ https sans identifiants>`, `BACKUP_BRANCH=main`. État :
 
 ## Tasks
 
-- [ ] Test d'abord (RED) dans `scripts/test_vault_git_backup.py` : vrai `git` (configuré dans le bac à sable : `HOME` temporaire, `GIT_CONFIG_GLOBAL` vide, `init.defaultBranch=main`), dépôt nu local comme `origin`, faux `agent-alert` qui journalise argv ; puis implémentation.
-- [ ] `init` : cas nominal (le dépôt nu contient `.obsidian/app.json` + `a.md` ; le coffre contient `a.md` modifié + `b.md`) ⇒ après `init`, `.obsidian/app.json` présent dans l'index mais **pas** écrit dans le coffre (liste des fichiers du coffre identique avant/après), `git status --porcelain` montre `a.md` modifié et `b.md` nouveau, `.git/info/exclude` contient la politique. Refus si autre `origin` ; refus si instance non démon.
-- [ ] `init` refuse (code 4) `https://u:p@h/r.git` et `https://tok@h/r.git` sans rien écrire (ni `.git/config`, ni `backup.env`) et sans afficher l'URL complète ; accepte `git@h:r.git` et `https://h/r.git`. Clé `VAULT_BACKUP_SSH_KEY` en 0644 ou sous le coffre ⇒ code 4 ; en 0600 ⇒ `GIT_SSH_COMMAND` utilisé par `fetch`/`push` (vérifié via un faux `ssh` ou l'environnement du faux `git`).
-- [ ] `run` nominal ⇒ un commit au message attendu, poussé ; second `run` sans changement ⇒ aucun commit ; aucun fichier du coffre créé, modifié ni supprimé par `run` (empreinte du coffre avant/après, hors `.git`).
-- [ ] Entrées cachées : `.obsidian/app.json` absent du coffre ⇒ toujours suivi après `run`, jamais commité comme supprimé, jamais recréé sur disque ; un nouveau fichier caché (`.trash/x.md`) n'est pas indexé.
-- [ ] Politique : dépôt nu avec `.obsidian/plugins/obsidian-livesync/data.json` et `.obsidian/workspace.json` suivis ⇒ après `run`, ces chemins ne sont plus suivis, `.gitignore` d'`origin` contient les motifs (ajoutés à un `.gitignore` existant sans en retirer de ligne), aucun fichier écrit dans le coffre ; second `run` ⇒ aucun commit.
-- [ ] Canari complet à `init` : la valeur de `passphrase` dans `notes/x.md` déjà commité ⇒ `init` code 4, pas de `backup.env`, sortie et alerte avec le chemin et la remédiation, sans la valeur ; la même valeur seulement dans `.obsidian/plugins/obsidian-livesync/data.json` ⇒ `init` code 0 avec l'avertissement (rotation, purge facultative).
-- [ ] Canari : un fichier contenant la valeur de `passphrase` du faux `settings.json` ⇒ code 4, rien commité, alerte sans la valeur (vérifier argv du faux `agent-alert` et stdout/stderr) ; chemin `.livesync/…` ou `x-livesync-v2/…` jamais indexé.
-- [ ] Commit étranger : commit `cursor[bot]` sur le dépôt nu modifiant `a.md` (même ligne que le coffre) ⇒ `run` code 0, une alerte listant le SHA court et l'auteur, commit poussé dont `a.md` = contenu du coffre, le commit étranger reste dans l'historique ; aucun `rebase`/`merge`/`pull`/`checkout` dans le journal du faux `git` enveloppant le vrai (ou dans le script, test textuel).
-- [ ] Push refusé : un commit arrive sur le dépôt nu entre le `fetch` et le `push` (crochet `pre-receive` de test ou faux `git push`) ⇒ code 1, alerte, aucun forçage ; `run` suivant pousse.
-- [ ] Aucune option de forçage : test par recherche de texte (`--force`, `-f ` après `push`, `+HEAD`, `+refs`, `--force-with-lease`) sur le script.
-- [ ] `run --instance jsoyer` sans `backup.env` (coffre non confié à cet hôte) ⇒ code 4, aucun appel git réseau.
-- [ ] Garde `Varonis/` : `Varonis/a.md` dans le coffre ⇒ `init` et `run` code 4 ; `Varonis/` seulement dans `origin/main` ⇒ code 4 aussi ; rien écrit, rien poussé.
-- [ ] Suppression massive : dépôt nu avec `Archives/` (25 notes) absent du coffre ⇒ code 4, alerte, aucun commit ni push, index recalé sur `origin` ; dossier `Archives/` de 2 notes absent ⇒ code 4 aussi ; 3 suppressions sur 100 fichiers dans des dossiers qui gardent d'autres fichiers ⇒ commit normal.
-- [ ] Verrou : second `run` concurrent ⇒ code 0 « en cours ».
-- [ ] `--readonly-clone` : URL de push = `DISABLED`, `git push` échoue ensuite ; idempotent.
-- [ ] `--install-timer` / `--uninstall-timer` avec faux `systemctl` : modèles copiés, `enable --now vault-git-backup@noxys.timer` puis `@jsoyer.timer` ; retrait de `noxys` laisse `jsoyer` actif ; aucun drop-in.
-- [ ] Deux coffres : `init` de `noxys` et de `jsoyer` vers deux dépôts nus distincts, chacun avec sa clé ; `run --instance noxys` ne touche ni le dépôt ni le verrou de `jsoyer`.
-- [ ] Aucun nom d'hôte du parc (`REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `openbot`, `orcadev`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) dans le script ni dans les unités (test textuel).
-- [ ] Opt-out : marqueur présent ⇒ `run` code 0 sans action.
-- [ ] `--help` (en-tête de commentaires), `bash -n`, pas de bash4-isme (même règle que le sprint 2 par cohérence).
+- [x] Test d'abord (RED) dans `scripts/test_vault_git_backup.py` : vrai `git` (configuré dans le bac à sable : `HOME` temporaire, `GIT_CONFIG_GLOBAL` vide, `init.defaultBranch=main`), dépôt nu local comme `origin`, faux `agent-alert` qui journalise argv ; puis implémentation.
+- [x] `init` : cas nominal (le dépôt nu contient `.obsidian/app.json` + `a.md` ; le coffre contient `a.md` modifié + `b.md`) ⇒ après `init`, `.obsidian/app.json` présent dans l'index mais **pas** écrit dans le coffre (liste des fichiers du coffre identique avant/après), `git status --porcelain` montre `a.md` modifié et `b.md` nouveau, `.git/info/exclude` contient la politique. Refus si autre `origin` ; refus si instance non démon.
+- [x] `init` refuse (code 4) `https://u:p@h/r.git` et `https://tok@h/r.git` sans rien écrire (ni `.git/config`, ni `backup.env`) et sans afficher l'URL complète ; accepte `git@h:r.git` et `https://h/r.git`. Clé `VAULT_BACKUP_SSH_KEY` en 0644 ou sous le coffre ⇒ code 4 ; en 0600 ⇒ `GIT_SSH_COMMAND` utilisé par `fetch`/`push` (vérifié via un faux `ssh` ou l'environnement du faux `git`).
+- [x] `run` nominal ⇒ un commit au message attendu, poussé ; second `run` sans changement ⇒ aucun commit ; aucun fichier du coffre créé, modifié ni supprimé par `run` (empreinte du coffre avant/après, hors `.git`).
+- [x] Entrées cachées : `.obsidian/app.json` absent du coffre ⇒ toujours suivi après `run`, jamais commité comme supprimé, jamais recréé sur disque ; un nouveau fichier caché (`.trash/x.md`) n'est pas indexé.
+- [x] Politique : dépôt nu avec `.obsidian/plugins/obsidian-livesync/data.json` et `.obsidian/workspace.json` suivis ⇒ après `run`, ces chemins ne sont plus suivis, `.gitignore` d'`origin` contient les motifs (ajoutés à un `.gitignore` existant sans en retirer de ligne), aucun fichier écrit dans le coffre ; second `run` ⇒ aucun commit.
+- [x] Canari complet à `init` : la valeur de `passphrase` dans `notes/x.md` déjà commité ⇒ `init` code 4, pas de `backup.env`, sortie et alerte avec le chemin et la remédiation, sans la valeur ; la même valeur seulement dans `.obsidian/plugins/obsidian-livesync/data.json` ⇒ `init` code 0 avec l'avertissement (rotation, purge facultative).
+- [x] Canari : un fichier contenant la valeur de `passphrase` du faux `settings.json` ⇒ code 4, rien commité, alerte sans la valeur (vérifier argv du faux `agent-alert` et stdout/stderr) ; chemin `.livesync/…` ou `x-livesync-v2/…` jamais indexé.
+- [x] Commit étranger : commit `cursor[bot]` sur le dépôt nu modifiant `a.md` (même ligne que le coffre) ⇒ `run` code 0, une alerte listant le SHA court et l'auteur, commit poussé dont `a.md` = contenu du coffre, le commit étranger reste dans l'historique ; aucun `rebase`/`merge`/`pull`/`checkout` dans le journal du faux `git` enveloppant le vrai (ou dans le script, test textuel).
+- [x] Push refusé : un commit arrive sur le dépôt nu entre le `fetch` et le `push` (crochet `pre-receive` de test ou faux `git push`) ⇒ code 1, alerte, aucun forçage ; `run` suivant pousse.
+- [x] Aucune option de forçage : test par recherche de texte (`--force`, `-f ` après `push`, `+HEAD`, `+refs`, `--force-with-lease`) sur le script.
+- [x] `run --instance jsoyer` sans `backup.env` (coffre non confié à cet hôte) ⇒ code 4, aucun appel git réseau.
+- [x] Garde `Varonis/` : `Varonis/a.md` dans le coffre ⇒ `init` et `run` code 4 ; `Varonis/` seulement dans `origin/main` ⇒ code 4 aussi ; rien écrit, rien poussé.
+- [x] Suppression massive : dépôt nu avec `Archives/` (25 notes) absent du coffre ⇒ code 4, alerte, aucun commit ni push, index recalé sur `origin` ; dossier `Archives/` de 2 notes absent ⇒ code 4 aussi ; 3 suppressions sur 100 fichiers dans des dossiers qui gardent d'autres fichiers ⇒ commit normal.
+- [x] Verrou : second `run` concurrent ⇒ code 0 « en cours ».
+- [x] `--readonly-clone` : URL de push = `DISABLED`, `git push` échoue ensuite ; idempotent.
+- [x] `--install-timer` / `--uninstall-timer` avec faux `systemctl` : modèles copiés, `enable --now vault-git-backup@noxys.timer` puis `@jsoyer.timer` ; retrait de `noxys` laisse `jsoyer` actif ; aucun drop-in.
+- [x] Deux coffres : `init` de `noxys` et de `jsoyer` vers deux dépôts nus distincts, chacun avec sa clé ; `run --instance noxys` ne touche ni le dépôt ni le verrou de `jsoyer`.
+- [x] Aucun nom d'hôte du parc (`REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST`, `openbot`, `orcadev`, `REDACTED-HOST`, `REDACTED-HOST`, `REDACTED-HOST` (liste de l'invariant « Aucun nom d'hôte codé ; hôte interdit » ; `docker`, nom générique, n'est pas testé textuellement)) dans le script ni dans les unités (test textuel).
+- [x] Opt-out : marqueur présent ⇒ `run` code 0 sans action.
+- [x] `--help` (en-tête de commentaires), `bash -n`, pas de bash4-isme (même règle que le sprint 2 par cohérence).
 
 ## Acceptance Criteria
 
-- [ ] `python3 scripts/test_vault_git_backup.py` passe (≥ 18 tests couvrant chaque tâche).
-- [ ] Aucun chemin d'exécution ne pousse avec forçage (test textuel + test fonctionnel du push refusé).
-- [ ] Les entrées cachées suivies ne sont jamais commitées comme supprimées (hors fichiers de la politique, retirés explicitement).
-- [ ] `init` et `run` n'écrivent jamais dans le coffre (hors `.git/`) et ne réécrivent jamais l'historique.
-- [ ] Un chemin `Varonis/` (coffre ou `origin`) bloque `init` et `run`.
-- [ ] `init` refuse toute URL de remote contenant des identifiants et toute clé de déploiement non 0600 ou située dans le coffre.
-- [ ] Aucun secret ni contenu de note dans argv d'`agent-alert`, stdout/stderr ou `backup-<instance>.log`.
+- [x] `python3 scripts/test_vault_git_backup.py` passe (≥ 18 tests couvrant chaque tâche).
+- [x] Aucun chemin d'exécution ne pousse avec forçage (test textuel + test fonctionnel du push refusé).
+- [x] Les entrées cachées suivies ne sont jamais commitées comme supprimées (hors fichiers de la politique, retirés explicitement).
+- [x] `init` et `run` n'écrivent jamais dans le coffre (hors `.git/`) et ne réécrivent jamais l'historique.
+- [x] Un chemin `Varonis/` (coffre ou `origin`) bloque `init` et `run`.
+- [x] `init` refuse toute URL de remote contenant des identifiants et toute clé de déploiement non 0600 ou située dans le coffre.
+- [x] Aucun secret ni contenu de note dans argv d'`agent-alert`, stdout/stderr ou `backup-<instance>.log`.
 
 ## Verification
 
-- [ ] `python3 scripts/test_vault_git_backup.py`
-- [ ] `bash -n dot_local/bin/executable_vault-git-backup`
-- [ ] `! grep -nE 'push[^|;]*(--force|--force-with-lease| -f( |$)|\+HEAD|\+refs)' dot_local/bin/executable_vault-git-backup`
-- [ ] `! grep -vE '^[[:space:]]*#' dot_local/bin/executable_vault-git-backup | grep -nE 'git[^|;]* (pull|rebase|merge|checkout|filter-repo|filter-branch)( |$)'` (lignes de commentaire exclues)
+- [x] `python3 scripts/test_vault_git_backup.py`
+- [x] `bash -n dot_local/bin/executable_vault-git-backup`
+- [x] `! grep -nE 'push[^|;]*(--force|--force-with-lease| -f( |$)|\+HEAD|\+refs)' dot_local/bin/executable_vault-git-backup`
+- [x] `! grep -vE '^[[:space:]]*#' dot_local/bin/executable_vault-git-backup | grep -nE 'git[^|;]* (pull|rebase|merge|checkout|filter-repo|filter-branch)( |$)'` (lignes de commentaire exclues)
 
 ## Agent Notes
 
-_(rempli par le sprint-executor)_
+Sprint executor (sonnet) wrote the code and tests; the harness then refused its git-named shell commands (isolation worktree mismatch), so the orchestrator ran the remaining checks, fixed lint/portability findings and committed.
+
+### Décisions
+- `init`/`run` accept a local path or `file://` remote only with `VAULT_BACKUP_ALLOW_LOCAL=1` (test hook, no GitHub access); production accepts SSH and HTTPS without credentials only.
+- `init` takes an extra `--ssh-key PATH` (default `~/.ssh/vault-backup-<instance>_ed25519`); a missing key is refused (code 4) only for SSH remotes. If `init` refuses after creating `.git` or adding `origin`, it removes what it created (vault unchanged).
+- `run` without `backup.env`, without `.git` or with a bad key: alert + code 4. Missing/unreadable `settings.json` fails closed (code 4: the canary cannot run).
+- `git add -A` excludes hidden entries with three pathspecs (`**/.*`, `.*`, `**/.*/**`). Mass deletion is counted with `--no-renames`, ignoring hidden and policy-removed paths.
+- A `Varonis/` present only on origin is caught by the dedicated origin guard (and also by mass-deletion rule (c)).
+- Test sandbox: sandbox `HOME`, global gitconfig with `init.defaultBranch=main` and `insteadOf` rewrites so `https://h/` and `git@h:` fail locally (no network).
+
+### Orchestrator fixes
+- shellcheck SC2295 (3x, tab-separator expansions quoted).
+- `readlink -f` (forbidden by the "Portabilité bash 3.2" invariant) replaced by a `real_path` helper (`python3 os.path.realpath`), fail closed in `validate_key`.
+- `test_help_syntax_and_bash3_style` now uses the invariant's exact regex and a real executable-bit assertion (was `... or True`).
+
+### Vérifications (2026-12-04)
+- `python3 scripts/test_vault_git_backup.py`: 31 OK; `uvx --python 3.9 python ...`: 31 OK; `py_compile` OK; `bash -n`, shellcheck exit 0; `git diff --check` clean; the two Verification greps clean.
+- INVARIANTS in scope: secrets, no force push, hostnames (grep part), `WORK_ONLY_DIRS` (vault-git-backup part), bash 3.2 portability: PASS.
+- `systemd-analyze --user verify` on the templates only reports the not-yet-installed `~/.local/bin/vault-git-backup` (expected).
+- Not verified (needs real infra): real GitHub push with a deploy key, anti force-push branch rule, real hourly timer, Sprint 0 prerequisites.
+
+### Review fix round 1 (orchestrator review, batch 3)
+Code review (sonnet, diff-only): NEEDS CHANGES, no BLOCKING. Fixed by a sprint-executor (tests first, 10 red); the harness refused its compound verification command (worktree scoping), so the orchestrator finished the checks and committed.
+1. Unknown-argument errors no longer echo the value (`bad_arg`), so `--remote=https://u:token@…` cannot leak: `test_unknown_argument_value_never_echoed`.
+2-3. `canary_index` and `mass_deletion` write git output to files with explicit status checks and fail closed (reset, alert, code 4): `test_canary_diff_failure_fails_closed`, `test_mass_deletion_diff_failure_fails_closed`, `test_mass_deletion_ls_tree_failure_fails_closed`.
+4. `git diff --cached --quiet`: 0 nothing, 1 changes, other = reset, alert, code 1: `test_cached_quiet_error_is_not_a_change`.
+5. `backup.env` chmod/mv checked (init code 1): `test_init_fails_when_backup_env_cannot_be_secured`.
+6. Leading `-` on URL, user or host refused (code 4): `test_ssh_url_with_leading_dash_refused`.
+7. `GIT_SSH_COMMAND` adds `-o ControlMaster=no -o ControlPath=none` (no ssh master inheriting the lock fd).
+8. Empty canary pattern file fails closed (code 4, no values): `test_empty_canary_fails_closed`.
+9. `init` takes `backup-<instance>.lock` (`flock -n`, busy = code 1): `test_init_busy_lock_exits_1`. Consequence: `test_two_vaults_are_independent` now asserts that jsoyer's lock file is unchanged (mtime, inode) by the noxys run, instead of absent (orchestrator, same intent).
+Fake git accepts `VBT_FAIL=<substring>` to fail one subcommand.
+Open (not fixed, for the user): mass-deletion false positives (a one-file top-level directory deleted, or 1 deletion in a repo of fewer than 10 files, gives a permanent code 4 + hourly alert, no override flag); `network-online.target` does nothing in a user manager, so a `Persistent=true` catch-up at login before the network is up fails with code 1 + alert.
+Verification (2026-12-04): 40 tests OK on py3 and py3.9; shellcheck, bash -n, diff --check, force/pull greps and bash 3.2 grep clean.

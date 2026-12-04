@@ -1,0 +1,18 @@
+[Unit]
+Description=Self-hosted LiveSync CLI daemon (%i)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/livesync-cli/%i/instance.env
+ExecStart=%h/.local/bin/livesync --instance %i --daemon-exec
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=yes
+RestartPreventExitStatus=4
+ExecStopPost=%h/.local/bin/livesync --instance %i --alert-on-exit
+[Install]
+WantedBy=default.target

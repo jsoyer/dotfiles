@@ -1,0 +1,7 @@
+# vault-git-backup policy: paths that must never be backed up to GitHub.
+# Applied to the vault's .git/info/exclude, to the index (tracked matches are
+# removed from the next backup commit) and completed into the repository's .gitignore.
+.obsidian/plugins/*/data.json
+.obsidian/workspace*.json
+.livesync/
+*-livesync-v2*/

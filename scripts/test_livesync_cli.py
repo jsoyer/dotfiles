@@ -432,11 +432,18 @@ class SetupTest(Base):
         self.assertFalse(marker.exists())
 
     # --------------------------------------------------------------- guards
-    def test_daemon_is_code_2_outside_a_workstation(self):
+    def test_daemon_outside_a_workstation_needs_systemd_and_writes_nothing(self):
+        # definitive behaviour (Sprint 3): no more "sprint 3" refusal. This box has no
+        # systemctl, so the daemon mode is refused before any write; the workstation
+        # guard still comes first (code 4).
         rc, _, err = self.box.setup("--instance", "noxys", "--mode", "daemon")
         self.assertEqual(rc, 2)
-        self.assertIn("sprint 3", err)
+        self.assertNotIn("sprint 3", err)
+        self.assertIn("systemd", err)
         self.assertFalse((self.box.cfg / "noxys").exists())
+        self.assertEqual(self.box.calls_text(), "")
+        rc, _, _ = self.box.setup("--instance", "noxys", "--mode", "daemon", DISPLAY=":0")
+        self.assertEqual(rc, 4)
 
     def test_daemon_is_code_4_on_workstation_signals(self):
         cases = [

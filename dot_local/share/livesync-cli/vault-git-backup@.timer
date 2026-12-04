@@ -1,0 +1,10 @@
+[Unit]
+Description=LiveSync vault %i: hourly GitHub backup
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -8,10 +8,11 @@
 # Usage: livesync-setup [--mode cli|daemon] [--instance N] [--vault P] [--interval S]
 #                       [--no-node-install] [--force] [--dry-run] [--clear-host-opt-out]
 #        livesync-setup --check [--instance N]   one key=value line per check, no secret
-#   --mode      cli (default, or the mode already in instance.env) or daemon (never on a
-#               workstation; the daemon mode arrives with Sprint 3: exit 2 elsewhere)
+#   --mode      cli (default, or the mode already in instance.env) or daemon (Linux with
+#               systemd, never on a workstation: exit 4; exit 2 without systemd)
 #   --instance  vault name [a-z0-9][a-z0-9-]{0,31} (required to install)
-#   --vault     absolute vault folder (information only in cli mode)
+#   --vault     absolute vault folder (information only in cli mode; daemon default:
+#               ~/vaults/<instance>, created 0700)
 #   --interval  seconds, stored as LIVESYNC_INTERVAL
 #   --force     lift this vault's opt-out marker (never the host marker, never deny)
 #   --dry-run   print the actions, write nothing under HOME, livesync-update --dry-run
@@ -23,13 +24,29 @@
 #         ~/.config/livesync-cli/deny                               denied host
 # Settings are produced by `livesync-settings render`; instance.env is parsed, never sourced.
 #
-# Exit codes: 0 ok, 1 failure (livesync-update failed: its code is in the message),
-# 2 usage, 3 instance lock busy beyond 120 s (reserved: daemon bootstrap, Sprint 3),
-# 4 security refusal (deny, opt-out, excluded profile, workstation, workstation-only vault).
+# Daemon mode (user unit ~/.config/systemd/user/livesync-mirror@.service, copied from the
+# share directory, never `--system`), all refusals (exit 4) coming before any write:
+#   - a work-only folder (Varonis/) in the vault, or a .stfolder (Syncthing) in the vault or
+#     a parent up to $HOME;
+#   - an existing database with an empty vault (the first scan would propagate deletions);
+#   - an empty database with a non-empty vault (notes newer than the remote could be lost).
+# Empty database and empty vault: `fetch --force --write-settings` under the instance lock
+# (the only place a fetch is ever called), the work-only folder guard runs again, then
+# linger (loginctl, then sudo -n; both refused: unit enabled anyway, exit 1 and the exact
+# `sudo loginctl enable-linger <user>` line), `enable --now`, is-active check.
+# Without settings.json nothing is fetched nor activated (exit 0).
+#
+# Exit codes: 0 ok, 1 failure (livesync-update, fetch, unit or linger failed),
+# 2 usage (also: daemon mode without systemd), 3 instance lock busy beyond 120 s
+# (bootstrap fetch), 4 security refusal (deny, opt-out, excluded profile, workstation,
+# workstation-only vault, daemon guards).
 #
 # Environment: LIVESYNC_SHARE (directory holding pin.env, read by --check; default
 # ~/.local/share/livesync-cli); LIVESYNC_SYSTEM_UPDATER (path of the system copy of
-# livesync-update compared by --check, default /usr/local/bin/livesync-update).
+# livesync-update compared by --check, default /usr/local/bin/livesync-update);
+# LIVESYNC_AGENTS_UPDATE_UNIT (agents-update unit read for update_hook=, default
+# /etc/systemd/system/agents-update.service); LIVESYNC_LOCK_WAIT (default 120);
+# LIVESYNC_ACTIVATE_WAIT (seconds before the is-active check, default 2).
 # --vault must not be, nor lie under, ~/.config/livesync-cli, ~/.local/share/livesync-cli
 # or ~/.local/lib/livesync-cli (exit 2).
 
@@ -43,6 +60,8 @@ STATE="$HOME/.local/state/livesync-cli"
 CONF="$HOME/.config/livesync-cli"
 DATA="$HOME/.local/share/livesync-cli"
 
+# Folders that must never reach a mirrored vault (shared with livesync and vault-git-backup).
+WORK_ONLY_DIRS="Varonis"
 # Workstation profiles never run a daemon (the Obsidian plugin is the only syncer).
 POSTE_PROFILES="mac-personal mac-pro fedora-desktop fedora-atomic toolbox ubuntu-desktop arch-desktop omarchy"
 # Vaults reserved for workstations (U14).
@@ -194,6 +213,69 @@ opt_out_state() { # yes when the host or the given vault is opted out
   if [ -e "$STATE/opt-out" ] || { [ -n "$1" ] && [ -e "$STATE/opt-out.d/$1" ]; }; then echo yes; else echo no; fi
 }
 
+# ------------------------------------------------------------ daemon helpers
+ensure_xdg() {
+  local uid
+  [ -n "${XDG_RUNTIME_DIR:-}" ] && return 0
+  uid="$(id -u 2>/dev/null)"
+  XDG_RUNTIME_DIR="/run/user/$uid"; export XDG_RUNTIME_DIR
+}
+
+current_user() { printf '%s' "${USER:-$(id -un 2>/dev/null)}"; }
+
+# Coffre vide = absent, or no entry other than .git; base vide = absent, or no file.
+vault_is_empty() {
+  [ -d "$1" ] || return 0
+  [ -z "$(find "$1" -mindepth 1 -maxdepth 1 ! -name .git 2>/dev/null | head -n 1)" ]
+}
+db_is_empty() {
+  [ -d "$1" ] || return 0
+  [ -z "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
+}
+
+work_only_dir() { # prints the first work-only folder present in the vault
+  local d
+  for d in $WORK_ONLY_DIRS; do
+    if [ -e "$1/$d" ] || [ -L "$1/$d" ]; then printf '%s' "$d"; return 0; fi
+  done
+  return 1
+}
+
+syncthing_root() { # prints the directory holding a .stfolder: the vault or a parent up to $HOME
+  local d="$1" p
+  while :; do
+    if [ -e "$d/.stfolder" ]; then printf '%s' "$d"; return 0; fi
+    [ "$d" = "$HOME" ] && return 1
+    p="${d%/*}"; [ -n "$p" ] || p="/"
+    [ "$p" = "$d" ] && return 1
+    d="$p"
+  done
+}
+
+unit_state() { # unit_state <instance>: active|inactive|absent
+  if [ "${E_MODE:-cli}" != daemon ] || [ ! -f "$HOME/.config/systemd/user/livesync-mirror@.service" ] ||
+    ! command -v systemctl >/dev/null 2>&1; then
+    echo absent; return 0
+  fi
+  ensure_xdg
+  if systemctl --user is-active --quiet "livesync-mirror@$1.service" 2>/dev/null; then echo active; else echo inactive; fi
+}
+
+linger_state() {
+  local v
+  command -v loginctl >/dev/null 2>&1 || { echo no; return 0; }
+  v="$(loginctl show-user "$(current_user)" -p Linger 2>/dev/null | sed -n 's/^Linger=//p' | head -n 1)"
+  if [ "$v" = yes ]; then echo yes; else echo no; fi
+}
+
+update_hook_state() { # informative: the agents-update unit runs livesync-update after an update
+  if grep -q 'ExecStopPost=-/usr/local/bin/livesync-update' "${LIVESYNC_AGENTS_UPDATE_UNIT:-/etc/systemd/system/agents-update.service}" 2>/dev/null; then
+    echo yes
+  else
+    echo no
+  fi
+}
+
 # ------------------------------------------------------------------- check
 release_of_pin() {
   local tag="" commit="" line
@@ -227,6 +309,8 @@ check_global() {
   elif [ -f "$up_sys" ] && ! cmp -s "$up_local" "$up_sys"; then updater=stale
   else updater=current; fi
   say "updater=$updater"
+  say "linger=$(linger_state)"
+  say "update_hook=$(update_hook_state)"
 }
 
 check_instance() { # check_instance <name>
@@ -234,7 +318,7 @@ check_instance() { # check_instance <name>
   read_instance_env "$n"
   say "instance=$n"
   say "mode=${E_MODE:-cli}"
-  say "unit=absent"
+  say "unit=$(unit_state "$n")"
   if st="$(find_tool livesync-settings)"; then
     "$st" check --instance "$n" 2>/dev/null || say "settings=missing"
   else
@@ -294,8 +378,9 @@ REASON="$(poste_reason)"
 if [ "$MODE" = daemon ]; then
   [ -z "$REASON" ] || { warn "daemon refused: this host is a workstation ($REASON)"; exit 4; }
   in_list "$INSTANCE" "$POSTE_ONLY_VAULTS" && { warn "vault $INSTANCE is reserved to workstations: no daemon"; exit 4; }
-  warn "mode daemon: sprint 3"
-  exit 2
+  if [ "$(uname -s 2>/dev/null)" != Linux ] || ! command -v systemctl >/dev/null 2>&1; then
+    warn "mode daemon needs Linux with systemd (systemctl not found): nothing installed"; exit 2
+  fi
 fi
 if in_list "$INSTANCE" "$POSTE_ONLY_VAULTS" && [ -z "$REASON" ]; then
   warn "vault $INSTANCE is reserved to workstations and this host is not one"; exit 4
@@ -305,6 +390,7 @@ VAULT="${VAULT_ARG:-$E_VAULT}"
 INTERVAL="${INTERVAL_ARG:-$E_INTERVAL}"
 DB="${E_DB:-$DATA/$INSTANCE/db}"
 PREFIXES="$E_PREFIXES"
+if [ "$MODE" = daemon ] && [ -z "$VAULT" ]; then VAULT="$HOME/vaults/$INSTANCE"; fi
 for v in "$VAULT" "$INTERVAL" "$DB" "$PREFIXES"; do
   safe_value "$v" || { warn "a value for instance.env contains a forbidden character (quote, \$, backtick, backslash, control character)"; exit 2; }
 done
@@ -314,6 +400,25 @@ if [ -n "$VAULT" ]; then
   for d in "$HOME/.config/livesync-cli" "$HOME/.local/share/livesync-cli" "$HOME/.local/lib/livesync-cli"; do
     if inside_dir "$VAULT" "$d"; then warn "the vault must not be inside $d (purge would delete the vault)"; exit 2; fi
   done
+fi
+
+# daemon guards: refusals (4) before anything is written
+if [ "$MODE" = daemon ]; then
+  if w="$(work_only_dir "$VAULT")"; then
+    warn "dossier de travail $w/ dans le coffre : démon refusé (retirer le dossier du coffre et de la base locale, terminer le sprint 0, spec U16)"
+    exit 4
+  fi
+  if w="$(syncthing_root "$VAULT")"; then
+    warn "dossier Syncthing (.stfolder dans $w) : deux synchroniseurs, démon refusé"; exit 4
+  fi
+  if db_is_empty "$DB"; then
+    if ! vault_is_empty "$VAULT"; then
+      warn "coffre non vide sans base : risque d'écraser des notes plus récentes ; vider le dossier ou utiliser un autre --vault"
+      exit 4
+    fi
+  elif vault_is_empty "$VAULT"; then
+    warn "base existante et coffre vide : le premier scan propagerait des suppressions, démon refusé"; exit 4
+  fi
 fi
 
 UPDATER="$(find_tool livesync-update)" || die "livesync-update not found (PATH or ~/.local/bin)"
@@ -327,6 +432,9 @@ if [ "$DRY" = 1 ]; then
   "$UPDATER" $UARGS || die "livesync-update failed (exit $?)"
   [ "$VAULT_OPT_OUT" = 1 ] && say "dry-run: would remove $STATE/opt-out.d/$INSTANCE"
   say "dry-run: would create $CONF/$INSTANCE/instance.env (mode $MODE) and $DB"
+  if [ "$MODE" = daemon ]; then
+    say "dry-run: would copy livesync-mirror@.service to ~/.config/systemd/user, bootstrap the vault if empty, enable linger and livesync-mirror@$INSTANCE.service"
+  fi
   exit 0
 fi
 
@@ -336,6 +444,8 @@ fi
 urc=$?
 [ "$urc" = 0 ] || die "livesync-update failed (exit $urc): no instance written"
 
+DB_PREEXISTED=0
+[ -e "$DB" ] && DB_PREEXISTED=1
 mkdir -p "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db" || die "cannot create the instance directories"
 chmod 700 "$STATE" "$CONF" "$CONF/$INSTANCE" "$DATA/$INSTANCE" "$DATA/$INSTANCE/db"
 
@@ -356,5 +466,171 @@ if [ "$VAULT_OPT_OUT" = 1 ]; then rm -f "$STATE/opt-out.d/$INSTANCE"; fi
 say "instance $INSTANCE ready (mode $MODE)"
 if [ ! -f "$CONF/$INSTANCE/settings.json" ]; then
   say "no settings yet: run livesync-settings render --instance $INSTANCE --from-op (or --from-stdin)"
+  [ "$MODE" = daemon ] && say "daemon not fetched nor activated: rerun livesync-setup --instance $INSTANCE --mode daemon once the settings exist"
+  exit 0
 fi
+[ "$MODE" = daemon ] || exit 0
+
+# ------------------------------------------------------------ daemon activation
+SETTINGS_FILE="$CONF/$INSTANCE/settings.json"
+UNIT="livesync-mirror@$INSTANCE.service"
+LOCKDIR="$STATE/$INSTANCE.lock"
+HELD=0 FETCH_PID=""
+
+pid_alive() { # kill -0 fails on another user's process: fall back to ps
+  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+lock_is_stale() { # same protocol as the livesync wrapper: stale only when neither pid is alive
+  local pid npid
+  pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+  npid="$(cat "$LOCKDIR/node" 2>/dev/null)"
+  case "$pid" in
+    '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
+    *[!0-9]*) return 0 ;;
+    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
+  esac
+}
+reap_stale_lock() {
+  local guard="$LOCKDIR.reap"
+  if ! mkdir "$guard" 2>/dev/null; then
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$guard" 2>/dev/null; fi
+    return 1
+  fi
+  if [ -d "$LOCKDIR" ] && lock_is_stale; then
+    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
+  return 0
+}
+# shellcheck disable=SC2329  # invoked through trap
+release_lock() {
+  if [ "$HELD" = 1 ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCKDIR"; fi
+  HELD=0
+  return 0
+}
+# shellcheck disable=SC2329  # invoked through trap
+abort_fetch() {
+  if [ -n "$FETCH_PID" ]; then
+    kill -TERM "$FETCH_PID" 2>/dev/null
+    wait "$FETCH_PID" 2>/dev/null
+    FETCH_PID=""
+  fi
+  release_lock
+}
+acquire_lock() {
+  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
+  { mkdir -p "$STATE" && chmod 700 "$STATE"; } || die "cannot create $STATE"
+  case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
+  while :; do
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCKDIR/pid"
+      HELD=1
+      return 0
+    fi
+    if [ -d "$LOCKDIR" ] && lock_is_stale; then reap_stale_lock; continue; fi
+    if [ "$waited" -ge "$wait" ]; then
+      pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+      warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s: nothing fetched"
+      exit 3
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
+# Empty database and empty vault: the only fetch ever called, under the instance lock.
+bootstrap_fetch() {
+  local node frc
+  node="$(cat "$LIB/current/node-path" 2>/dev/null)"
+  if [ ! -f "$LIB/current/dist/index.cjs" ] || [ -z "$node" ] || [ ! -x "$node" ]; then
+    die "payload missing after livesync-update: nothing fetched"
+  fi
+  if [ ! -d "$VAULT" ]; then
+    mkdir -p "$VAULT" || die "cannot create the vault $VAULT"
+    chmod 700 "$VAULT"
+  fi
+  mkdir -p "$DB" || die "cannot create the database directory"
+  trap 'abort_fetch; exit 143' TERM
+  trap 'abort_fetch; exit 130' INT HUP
+  trap release_lock EXIT
+  acquire_lock
+  # both emptiness checks were made before the lock: another run may have filled either since
+  if ! { db_is_empty "$DB" && vault_is_empty "$VAULT"; }; then
+    warn "base ou coffre rempli pendant l'attente du verrou : rien n'est récupéré, relancer livesync-setup"
+    exit 4
+  fi
+  say "empty vault and empty database: fetching the remote state into $VAULT"
+  "$node" "$LIB/current/dist/index.cjs" "$DB" --settings "$SETTINGS_FILE" --vault "$VAULT" fetch --force --write-settings </dev/null >/dev/null &
+  FETCH_PID=$!
+  printf '%s\n' "$FETCH_PID" > "$LOCKDIR/node"
+  wait "$FETCH_PID"
+  frc=$?
+  FETCH_PID=""
+  chmod 600 "$SETTINGS_FILE" 2>/dev/null
+  release_lock
+  trap - EXIT TERM INT HUP
+  if [ "$frc" != 0 ]; then
+    if [ "$DB_PREEXISTED" = 0 ]; then
+      rm -rf "$DB"
+    elif ! db_is_empty "$DB"; then
+      warn "partial database left in $DB: remove it before rerunning: rm -rf '$DB'"
+    fi
+    die "fetch failed (exit $frc): nothing activated"
+  fi
+  if w="$(work_only_dir "$VAULT")"; then
+    warn "base distante encore porteuse de \`$w/\` : supprimer le coffre et la base locale, terminer le sprint 0"
+    exit 4
+  fi
+  if vault_is_empty "$VAULT" && ! db_is_empty "$DB"; then
+    warn "base distante vide : coffre vide avec une base existante, démon non activé"; exit 4
+  fi
+}
+
+# linger: loginctl for ourselves, then sudo -n; 0 when enabled
+ensure_linger() {
+  local u
+  u="$(current_user)"
+  [ "$(linger_state)" = yes ] && return 0
+  command -v loginctl >/dev/null 2>&1 || return 1
+  loginctl enable-linger "$u" >/dev/null 2>&1 && return 0
+  command -v sudo >/dev/null 2>&1 && sudo -n loginctl enable-linger "$u" >/dev/null 2>&1 && return 0
+  return 1
+}
+
+alert() { # alert <message>: never a secret
+  local a host
+  host="$(hostname 2>/dev/null)"; [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
+  a="$(find_tool agent-alert)" || return 0
+  "$a" --title "livesync-cli $host" --priority high "$1" >/dev/null 2>&1 || true
+}
+
+if db_is_empty "$DB" && vault_is_empty "$VAULT"; then bootstrap_fetch; fi
+
+ensure_xdg
+UDIR="$HOME/.config/systemd/user"
+[ -f "$SHARE/livesync-mirror@.service" ] || die "unit template missing: $SHARE/livesync-mirror@.service"
+mkdir -p "$UDIR" || die "cannot create $UDIR"
+UTMP="$(mktemp "$UDIR/.livesync-mirror.XXXXXX")" || die "cannot create a temporary file"
+if ! { cat "$SHARE/livesync-mirror@.service" > "$UTMP" && chmod 644 "$UTMP" && mv -f "$UTMP" "$UDIR/livesync-mirror@.service"; }; then
+  rm -f "$UTMP"; die "cannot install the unit template"
+fi
+systemctl --user daemon-reload || die "systemctl --user daemon-reload failed"
+
+LINGER_OK=1
+ensure_linger || LINGER_OK=0
+systemctl --user enable --now "$UNIT" || die "cannot enable $UNIT"
+sleep "${LIVESYNC_ACTIVATE_WAIT:-2}"
+ACTIVE=1
+systemctl --user is-active --quiet "$UNIT" || ACTIVE=0
+if [ "$ACTIVE" = 0 ]; then
+  warn "$UNIT is not active: see journalctl --user -u $UNIT -n 20"
+fi
+if [ "$LINGER_OK" = 0 ]; then
+  say "linger is off: the daemon stops at logout and is not started at boot. Run:"
+  say "sudo loginctl enable-linger $(current_user)"
+  alert "linger disabled for $(current_user): run sudo loginctl enable-linger $(current_user)"
+  exit 1
+fi
+[ "$ACTIVE" = 1 ] || exit 1
+say "daemon $UNIT active"
 exit 0
