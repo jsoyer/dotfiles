@@ -3,7 +3,6 @@
 
 import os
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -195,6 +194,35 @@ class AgentHostSetup(unittest.TestCase):
         r = sb.run("--check")
         self.assertIn("livesync=noxys:active,jsoyer:inactive+settings-missing", r.stdout)
 
+
+    def test_livesync_check_distinguishes_error_from_none(self):
+        sb = Sandbox(self)
+        self._fake_livesync(sb, "version=x")
+        self.assertIn("livesync=none", sb.run("--check").stdout)
+        # A livesync-setup whose --check fails must not read as "no instance".
+        failing = sb.home / ".local/bin/livesync-setup"
+        failing.write_text('#!/bin/sh\necho "livesync-setup $*" >> "%s"\n'
+                           'case "$1" in --check) echo "boom" >&2; exit 3;; esac\n' % sb.log)
+        failing.chmod(0o755)
+        out = sb.run("--check").stdout
+        self.assertIn("livesync=error", out)
+        self.assertNotIn("livesync=none", out)
+        # A failing --check that still lists instances (linger missing) keeps the summary.
+        failing.write_text('#!/bin/sh\ncase "$1" in --check) printf "instance=noxys\\nunit=inactive\\n'
+                           'settings=0600\\n"; exit 1;; esac\n')
+        out = sb.run("--check").stdout
+        self.assertIn("livesync=noxys:inactive (check=1)", out)
+        self.assertNotIn("livesync=error", out)
+
+    def test_livesync_hyphenated_name_prints_the_settings_item_name(self):
+        sb = Sandbox(self)
+        self._fake_livesync(sb)
+        r = sb.run("--no-rtk", "--livesync", "my-vault")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        name = "my-vault"
+        expected = "LiveSync-" + name.capitalize()  # same rule as livesync-settings
+        self.assertEqual(expected, "LiveSync-My-vault")
+        self.assertIn("op item get %s " % expected, r.stdout)
 
     def test_rejects_unknown_option(self):
         r = Sandbox(self).run("--bogus")
