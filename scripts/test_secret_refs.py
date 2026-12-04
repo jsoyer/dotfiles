@@ -46,6 +46,8 @@ PRIVATE_ALLOW = frozenset(
         "dot_config/msmtp/private_config.tmpl",
         "dot_config/nushell/config.nu",
         "dot_config/nvim/README.md",
+        "dot_local/bin/README.md",
+        "dot_local/bin/executable_agent-host-setup",
         "dot_local/bin/executable_dotfiles-generated-config",
         "dot_local/bin/executable_secret-read",
         "dot_shell_common/aliases.sh",
