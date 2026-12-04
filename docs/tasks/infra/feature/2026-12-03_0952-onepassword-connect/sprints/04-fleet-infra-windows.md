@@ -147,7 +147,7 @@ Windows : lecture sur un poste, copie par stdin SSH, ACL restreinte (procédure 
 - Outil de format automatique du dépôt : il reformate tout fichier édité via Edit ; les fichiers de lib et de tests ont donc été modifiés par script pour garder des diffs minimaux.
 
 ### Diff de la logique `authorized_keys` pour la revue de Jérôme
-Fichier : `.chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl`. Seules la source de lecture et son garde-fou changent ; ed25519, contrôle du blob base64, ligne existante conservée si lecture impossible, révocation des masters retirés, écriture atomique, lien symbolique, `exit 0` : inchangés.
+Fichier : `.chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl`. Seules la source de lecture, son garde-fou et `</dev/null` (stdin fermé : un backend interactif ne peut pas bloquer `chezmoi apply`) changent ; ed25519, contrôle du blob base64, ligne existante conservée si lecture impossible, révocation des masters retirés, écriture atomique, lien symbolique, `exit 0` : inchangés.
 ```
 -OP_ITEM="op://Private/Fleet"
 +OP_ITEM="op://Infra/Fleet"
@@ -157,7 +157,7 @@ Fichier : `.chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl
 +if [ ! -f "$SECRET_READ" ] || ! command -v python3 >/dev/null 2>&1; then
 +    warn "secret-read ou python3 absent : cles des masters non installees (authorized_keys inchange)."
 -    key="$(op read "${OP_ITEM}/public-key-${master}" 2>/dev/null || true)"
-+    key="$(python3 "$SECRET_READ" "${OP_ITEM}/public-key-${master}" 2>/dev/null || true)"
++    key="$(python3 "$SECRET_READ" "${OP_ITEM}/public-key-${master}" 2>/dev/null </dev/null || true)"
 ```
 En-tête (empreinte) : ligne `1Password CLI present au rendu` remplacée par `secret sha256: <hash de executable_secret-read>` et `secret-read configure : backend=<op-backend>`. Même changement de source côté `bootstrap.py` : `OP_ITEM = "op://Infra/Fleet"` et lecture via `default_op_runner` (donc `secret-read`).
 

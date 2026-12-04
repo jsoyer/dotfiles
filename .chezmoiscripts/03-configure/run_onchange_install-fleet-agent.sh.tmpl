@@ -117,7 +117,7 @@ done
 
 fetched=0
 for master in $MASTERS; do
-    key="$(python3 "$SECRET_READ" "${OP_ITEM}/public-key-${master}" 2>/dev/null || true)"
+    key="$(python3 "$SECRET_READ" "${OP_ITEM}/public-key-${master}" 2>/dev/null </dev/null || true)"
     # Seule une cle publique ed25519 bien formee est acceptee : type + blob.
     # Le commentaire eventuel est ecarte (il est remplace par fleet-master-<master>).
     type="$(printf '%s' "$key" | awk 'NR == 1 { print $1 }')"

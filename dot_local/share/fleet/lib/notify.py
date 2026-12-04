@@ -155,6 +155,14 @@ def _secret_read_cmd(env: Dict[str, str]) -> Optional[List[str]]:
     return ["secret-read"]
 
 
+_REF_RE = re.compile(r"op://[^\s\x00-\x1f\x7f]+")
+
+
+def valid_ref(ref: Any) -> bool:
+    """Only a plain ``op://`` reference: no whitespace/control char (batch stdin injection), no leading ``-``."""
+    return isinstance(ref, str) and _REF_RE.fullmatch(ref) is not None
+
+
 def _run_capped(
     cmd: List[str], cap: int, stdin_data: Optional[bytes] = None
 ) -> Tuple[bytes, int, bool]:
@@ -171,9 +179,13 @@ def _run_capped(
         if stdin_data is not None and proc.stdin:
             try:
                 proc.stdin.write(stdin_data)
-                proc.stdin.close()
             except OSError:
                 pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
         data = proc.stdout.read(cap) if proc.stdout else b""
         capped = len(data) >= cap
         if capped:
@@ -204,6 +216,8 @@ def default_op_runner(args: List[str], env: Optional[Dict[str, str]] = None) -> 
         if value is None:
             raise OSError("secret read failed")
         return value
+    if not valid_ref(ref):
+        raise OSError("secret read failed")
     prefix = _secret_read_cmd(env)
     cmd = (prefix + args[2:3]) if prefix is not None else [env["FLEET_OP"]] + args[1:]
     data, rc, capped = _run_capped(cmd, OP_OUTPUT_CAP)
@@ -240,19 +254,22 @@ def prefetch_secrets(refs: Sequence[str], env: Optional[Dict[str, str]] = None) 
     single read afterwards. With the ``FLEET_OP`` test double there is no batch.
     """
     env = os.environ if env is None else env
-    unique = list(dict.fromkeys(r for r in refs if isinstance(r, str) and r))
+    candidates = list(dict.fromkeys(r for r in refs if isinstance(r, str) and r))
     prefix = _secret_read_cmd(env)
-    if not unique or prefix is None:
+    if not candidates or prefix is None:
         return
-    values: Dict[str, Optional[str]] = {ref: None for ref in unique}
+    values: Dict[str, Optional[str]] = {ref: None for ref in candidates}
+    unique = [r for r in candidates if valid_ref(r)]
     try:
+        if not unique:
+            raise OSError("no valid reference")
         raw, rc, capped = _run_capped(
             prefix + ["--batch"],
             BATCH_OUTPUT_CAP,
             ("\n".join(unique) + "\n").encode("utf-8"),
         )
         if rc in (0, 4) and not capped:
-            values = _parse_batch(raw, unique)
+            values.update(_parse_batch(raw, unique))
     except OSError:
         pass
     with _SECRET_CACHE_LOCK:

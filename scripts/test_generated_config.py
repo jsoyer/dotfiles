@@ -2,6 +2,7 @@
 """Exercise generated files in isolated homes with fake 1Password and real parsers."""
 
 import contextlib
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import importlib.machinery
 import importlib.util
@@ -740,6 +741,203 @@ class RenderedGenerators(unittest.TestCase):
             self.assertNotEqual(second, self.render(text, source))
             self.assertIn("--locked", first)
             self.assertIn("exit 1", first)
+
+
+STUB_GENERATOR = """#!{python}
+import os, sys
+with open(os.path.join(os.environ["STUB_LOG"], "generator.log"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+sys.exit(int(os.environ.get("STUB_" + sys.argv[1].upper() + "_RC", "0")))
+"""
+
+
+class GenerateSecretsScript(unittest.TestCase):
+    """Render run_onchange_generate-secrets.sh.tmpl in a sandbox source and run it."""
+
+    TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl"
+    TOOLS = ("bash", "sed", "tail", "tr", "grep", "cat", "env")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.chezmoi = shutil.which("chezmoi")
+        if not cls.chezmoi:
+            if os.environ.get("CI"):
+                raise AssertionError("chezmoi is required when CI is set")
+            raise unittest.SkipTest("chezmoi not installed")
+        if os.name != "posix":
+            raise unittest.SkipTest("POSIX required")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.source = self.tmp / "src"
+        (self.source / "dot_local/bin").mkdir(parents=True)
+        (self.source / "dot_private").mkdir()
+        shutil.copytree(ROOT / ".chezmoitemplates", self.source / ".chezmoitemplates")
+        shutil.copy(
+            ROOT / "dot_private/package-layers.json", self.source / "dot_private"
+        )
+        shutil.copy(
+            ROOT / "dot_local/bin/executable_secret-read",
+            self.source / "dot_local/bin",
+        )
+        gen = self.source / "dot_local/bin/executable_dotfiles-generated-config"
+        gen.write_text(STUB_GENERATOR.format(python=sys.executable))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.log = self.tmp / "log"
+        self.log.mkdir()
+        self.opbin = self.tmp / "opbin"
+        self.opbin.mkdir()
+        (self.opbin / "op").write_text("#!/bin/sh\nexit 0\n")
+        (self.opbin / "op").chmod(0o755)
+        self.bare = self.tmp / "bare"  # no op: only what the script needs
+        self.bare.mkdir()
+        for tool in self.TOOLS:
+            found = shutil.which(tool)
+            if found:
+                (self.bare / tool).symlink_to(found)
+        (self.bare / "python3").symlink_to(sys.executable)
+
+    def render(self, data=None, with_op=True):
+        data = {"package_profile": "personal", "machine_profile": "fedora-server", **(data or {})}
+        config = self.tmp / "empty.toml"
+        config.write_text("")
+        env = dict(os.environ)
+        if with_op:
+            env["PATH"] = str(self.opbin) + os.pathsep + env["PATH"]
+        result = subprocess.run(
+            [
+                self.chezmoi, "--config", str(config), "--source", str(self.source),
+                "execute-template", "--override-data", json.dumps(data),
+            ],
+            input=self.TMPL.read_text(),
+            capture_output=True, text=True, encoding="utf-8", timeout=60, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.strip(), "template rendered empty")
+        script = self.tmp / "script.sh"
+        script.write_text(result.stdout)
+        return script, result.stdout
+
+    def run_script(self, script, with_op=True, stdin=subprocess.DEVNULL, **extra):
+        env = {
+            "HOME": str(self.home),
+            "PATH": (str(self.opbin) + os.pathsep if with_op else "") + str(self.bare),
+            "STUB_LOG": str(self.log),
+            **extra,
+        }
+        return subprocess.run(
+            ["bash", str(script)], env=env, stdin=stdin,
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def generator_calls(self):
+        path = self.log / "generator.log"
+        return path.read_text().split() if path.exists() else []
+
+    def test_no_connect_and_no_op_skips_with_message(self):
+        script, _ = self.render()
+        result = self.run_script(script, with_op=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no Connect host and no op", result.stdout)
+        self.assertEqual(self.generator_calls(), [])
+
+    def test_connect_host_set_runs_generator_without_op(self):
+        script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
+        result = self.run_script(script, with_op=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.generator_calls(), ["secrets", "alert"])
+
+    def test_connect_host_secrets_read_failure_is_nonzero(self):
+        script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
+        result = self.run_script(script, with_op=False, STUB_SECRETS_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_connect_host_alert_read_failure_is_nonzero(self):
+        script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
+        result = self.run_script(script, with_op=False, STUB_ALERT_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("agent-alert config NOT generated", result.stdout)
+
+    def test_no_connect_alert_failure_keeps_exit_zero(self):
+        script, _ = self.render()
+        result = self.run_script(script, STUB_ALERT_RC="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("agent-alert config NOT generated", result.stdout)
+
+    def test_no_connect_secrets_failure_stays_nonzero_like_before(self):
+        script, _ = self.render()
+        result = self.run_script(script, STUB_SECRETS_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_mac_pro_skips_alert(self):
+        script, _ = self.render({"machine_profile": "mac-pro"})
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.generator_calls(), ["secrets"])
+
+    def test_header_fingerprint_tracks_secret_read_and_backend_data(self):
+        _, first = self.render()
+        digest = hashlib.sha256(
+            (ROOT / "dot_local/bin/executable_secret-read").read_bytes()
+        ).hexdigest()
+        self.assertIn("# secret-read: " + digest, first)
+        for key in ("op-backend: ", "op_connect_host: ", "op_service_account: "):
+            self.assertIn("# " + key, first)
+        _, other = self.render({"op_connect_host": "https://c.example.ts.net"})
+        self.assertNotEqual(first, other)
+        _, account = self.render({"op_service_account": "svc"})
+        self.assertNotEqual(first, account)
+        _, backend = self.render({"op_backend": "cloud"})
+        self.assertNotEqual(first, backend)
+
+    def test_no_prompt_when_autoupdate_or_without_tty(self):
+        script, _ = self.render()
+        config = self.home / ".config/secret-read/config"
+        config.parent.mkdir(parents=True)
+        config.write_text('OP_CLOUD_MODE="desktop"\n')
+        (self.opbin / "op").write_text("#!/bin/sh\nexit 1\n")  # no account, not signed in
+        no_tty = self.run_script(script)
+        self.assertEqual(no_tty.returncode, 0, no_tty.stderr)
+        self.assertNotIn("Set up now", no_tty.stdout)
+        self.assertNotIn("Connect now", no_tty.stdout)
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        auto = self.run_script(script, stdin=slave, CHEZMOI_AUTOUPDATE="1")
+        self.assertEqual(auto.returncode, 0, auto.stderr)
+        self.assertNotIn("Set up now", auto.stdout)
+        self.assertNotIn("Connect now", auto.stdout)
+        self.assertIn("skipping secrets generation", auto.stdout)
+
+
+class ReadItemLimits(FakeSecretRead, unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.install_fake(tmp.name)
+
+    def test_timeout_raises_config_error_without_chained_context(self):
+        def boom(*args, **kwargs):
+            raise subprocess.TimeoutExpired(args[0], 60)
+
+        with patch.object(generated.subprocess, "run", boom):
+            with self.assertRaises(generated.ConfigError) as ctx:
+                generated.read_item(INFRA_SECRETS)
+        self.assertIn("timed out", str(ctx.exception))
+        self.assertIsNone(ctx.exception.__context__)
+
+    def test_oversize_output_is_refused(self):
+        self.serve(INFRA_SECRETS, b"A" * (generated.MAX_ITEM_BYTES + 1))
+        with self.assertRaises(generated.ConfigError) as ctx:
+            generated.read_item(INFRA_SECRETS)
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_output_at_the_limit_is_accepted(self):
+        self.serve(INFRA_SECRETS, b"A" * generated.MAX_ITEM_BYTES)
+        self.assertEqual(len(generated.read_item(INFRA_SECRETS)), generated.MAX_ITEM_BYTES)
 
 
 if __name__ == "__main__":

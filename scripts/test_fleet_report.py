@@ -1513,7 +1513,7 @@ class ReviewFixRound1Test(unittest.TestCase):
         fake = Path(d) / "fakeop"
         fake.write_text("#!/bin/sh\nhead -c 200000 /dev/zero | tr '\\0' 'A'\n")
         fake.chmod(0o755)
-        out = notify.default_op_runner(["op", "read", "x"], {"FLEET_OP": str(fake)})
+        out = notify.default_op_runner(["op", "read", "op://Infra/X/y"], {"FLEET_OP": str(fake)})
         self.assertLessEqual(len(out), 4096)
         self.assertGreater(len(out), 0)
 
@@ -1524,7 +1524,7 @@ class ReviewFixRound1Test(unittest.TestCase):
         fake.write_text("#!/bin/sh\necho secret\nexit 1\n")
         fake.chmod(0o755)
         with self.assertRaises(OSError):
-            notify.default_op_runner(["op", "read", "x"], {"FLEET_OP": str(fake)})
+            notify.default_op_runner(["op", "read", "op://Infra/X/y"], {"FLEET_OP": str(fake)})
 
     def test_empty_notifier_getattr_raises_attribute_error(self):
         n = notify.Notifier([])
@@ -1670,6 +1670,74 @@ class SecretRunnerOrder(SecretReaderBase):
             notify.default_op_runner(
                 ["op", "read", "op://Infra/X/y"], {"FLEET_SECRET_READ": fake}
             )
+
+
+class SecretRefValidation(SecretReaderBase):
+    BAD = [
+        "op://Infra/X/y\n--evil",
+        "op://Infra/X y",
+        "--batch",
+        "-op://Infra/X/y",
+        "op://",
+        "op://Infra/X/y\n",
+        "",
+    ]
+
+    def test_runner_rejects_invalid_refs_without_calling_anything(self):
+        fake = self.fake_secret_read({})
+        for bad in self.BAD:
+            with self.assertRaises(OSError) as ctx:
+                notify.default_op_runner(["op", "read", bad], {"FLEET_SECRET_READ": fake})
+            self.assertNotIn("op://", str(ctx.exception))
+        self.assertEqual(self.calls(), [])
+
+    def test_prefetch_drops_invalid_refs_from_stdin_and_marks_them_failed(self):
+        good = TG_REFS[0]
+        fake = self.fake_secret_read({good: {"ok": True, "value": "v0"}})
+        env = {"FLEET_SECRET_READ": fake}
+        notify.prefetch_secrets([good, "op://Infra/X/y\n--evil", "-x"], env)
+        self.assertEqual(self.stdin_log.read_text().split(), [good])
+        self.assertEqual(notify.default_op_runner(["op", "read", good], env).strip(), "v0")
+        with self.assertRaises(OSError):
+            notify.default_op_runner(["op", "read", "-x"], env)
+        self.assertEqual(self.calls(), ["1:--batch"])
+
+    def test_prefetch_with_only_invalid_refs_makes_no_call(self):
+        fake = self.fake_secret_read({})
+        notify.prefetch_secrets(["op://a\nb"], {"FLEET_SECRET_READ": fake})
+        self.assertEqual(self.calls(), [])
+
+    def test_stdin_closed_when_write_raises(self):
+        closed = []
+
+        class Stdin:
+            def write(self, _):
+                raise BrokenPipeError()
+
+            def close(self):
+                closed.append(True)
+
+        class Proc:
+            stdin = Stdin()
+            stdout = None
+
+            def __init__(self, *a, **k):
+                pass
+
+            def poll(self):
+                return 0
+
+            def wait(self):
+                return 0
+
+            def kill(self):
+                pass
+
+        orig = notify.subprocess.Popen
+        notify.subprocess.Popen = Proc
+        self.addCleanup(setattr, notify.subprocess, "Popen", orig)
+        notify._run_capped(["x"], 10, b"data")
+        self.assertEqual(closed, [True])
 
 
 class SecretPrefetch(SecretReaderBase):
