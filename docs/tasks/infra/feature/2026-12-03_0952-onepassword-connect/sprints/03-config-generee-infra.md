@@ -118,3 +118,11 @@ Le générateur l'appelle par le chemin `SECRET_READ_BIN` (env) sinon
 - Assumptions: OP_CLOUD_MODE read from ~/.config/secret-read/config (🟢). Private item with 0 labels still publishes an empty personal file (🟡, spec only protects Infra).
 - Not verifiable here: live 1Password/Connect reads; real chezmoi apply on hosts.
 - No files outside boundaries needed.
+
+### Fix round 1 (code review, orchestrator)
+
+- Added `GenerateSecretsScript` tests: the template is rendered with `chezmoi execute-template --override-data` and run with stubs (skip without Connect/op, non-zero on Connect read failure, fingerprint lines, mac-pro skips `alert`, no prompt under `CHEZMOI_AUTOUPDATE=1` or without TTY). A real interactive TTY prompt is not tested.
+- `alert` failure exits non-zero only when `op_connect_host` is set (spec); without Connect it prints and exits 0 as on origin/main. A `secrets` failure still propagates on every host (unchanged from origin/main).
+- `ReadItemLimits` tests: timeout (patched `subprocess.run`, the 60 s value is hard-coded), oversize > 1 MiB, exactly at limit.
+- Documented in `docs/GENERATED_CONFIG.md`: when Infra is unreadable the duplicate-label check cannot run, so the personal file may shadow a stale Infra value (publications stay independent per spec).
+- Open: a Private item with zero useful labels still publishes an empty `secrets-personal.*` (spec protects only Infra).

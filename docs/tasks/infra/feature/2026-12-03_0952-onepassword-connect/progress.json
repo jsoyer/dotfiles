@@ -107,37 +107,41 @@
       "id": 3,
       "file": "sprints/03-config-generee-infra.md",
       "title": "Configuration générée depuis Infra",
-      "status": "in_progress",
+      "status": "complete",
       "depends_on": [
         1,
         2
       ],
       "batch": 3,
       "model": "sonnet",
-      "branch": "sprint/op-connect-s3",
+      "branch": "feat/op-connect-b3",
       "merged": false,
       "gates": [
         "G2",
         "G3"
-      ]
+      ],
+      "completed_tasks": "7/7",
+      "notes": "8/8 AC met locally (fake secret-read). Review round 1 fixes in a71d2be0 (render-and-run tests of run_onchange_generate-secrets, alert failure non-zero only with Connect host, read_item timeout/oversize tests). 47 unittest OK py3+py3.9. Not verified: live 1Password/Connect, real chezmoi apply on hosts, interactive TTY prompt."
     },
     {
       "id": 4,
       "file": "sprints/04-fleet-infra-windows.md",
       "title": "Fleet sur Infra et contrat Windows",
-      "status": "in_progress",
+      "status": "complete",
       "depends_on": [
         1,
         2
       ],
       "batch": 3,
       "model": "sonnet",
-      "branch": "sprint/op-connect-s4",
+      "branch": "feat/op-connect-b3",
       "merged": false,
       "review": "required: Jérôme (authorized_keys source change) before merge to main",
       "gates": [
         "G8"
-      ]
+      ],
+      "completed_tasks": "7/7",
+      "notes": "9/10 AC met; the 10th is G8 (Jérôme's review of the authorized_keys change) - pending, blocks merge to main. Review round 1: </dev/null on the key read, ref validation (valid_ref) in runner and prefetch, stdin closed in finally. 669 fleet tests OK py3+py3.9. Not verified: live Connect/1Password, Windows hosts, main() end-to-end prefetch wiring."
     },
     {
       "id": 5,
