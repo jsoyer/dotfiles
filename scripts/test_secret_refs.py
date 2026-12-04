@@ -86,11 +86,15 @@ RULES = {
         True,
         PRIVATE_ALLOW,
     ),
-    "admin-ref": Rule("admin-vault-reference", "op://" + ADMIN_VAULT, False),
+    "admin-ref": Rule("admin-vault-reference", "op://" + ADMIN_VAULT, True),
     "admin-word": Rule(
-        "admin-vault-word-outside-allowlist", ADMIN_VAULT, False, ADMIN_WORD_ALLOW
+        "admin-vault-word-outside-allowlist",
+        # not preceded by a word char or hyphen: the vendored agent `windows-infra-admin` is no vault
+        r"(^|[^A-Za-z0-9-])" + ADMIN_VAULT,
+        True,
+        ADMIN_WORD_ALLOW,
     ),
-    "varonis": Rule("varonis-item-in-infra", r"op://Infra/[^ \"']*varonis", True),
+    "varonis": Rule("varonis-item-in-infra", r"op://Infra/[^\"'/]*varonis", True),
     "telegram-token": Rule("telegram-token-format", r"[0-9]{6,}:[A-Za-z0-9_-]{30,}"),
     "connect-token": Rule("connect-token-format", r"eyJ[A-Za-z0-9_.=-]{97,}"),
     "service-account-token": Rule(
@@ -131,7 +135,10 @@ def candidate_files(rule):
 def scan_repo(rule):
     found = []
     for rel in candidate_files(rule):
-        found += scan_file(rule, os.path.join(REPO, rel), rel)
+        path = os.path.join(REPO, rel)
+        if not os.path.exists(path):  # deleted in the working tree, not yet staged
+            continue
+        found += scan_file(rule, path, rel)
     return found
 
 
@@ -167,6 +174,8 @@ class TestVaultRules(RuleCase):
             "varonis", "op://Infra/LiveSync-" + "Varonis/password"
         )
         self.assert_injection_fails("varonis", "op://Infra/" + "varonis-lab/x")
+        self.assert_injection_fails("varonis", "op://Infra/" + "Work Varonis/x")
+        self.assert_injection_fails("varonis", "op://Infra/" + "my varonis item/x")
 
     def test_varonis_outside_infra_is_not_this_rules_business(self):
         rule = RULES["varonis"]
@@ -180,6 +189,8 @@ class TestVaultRules(RuleCase):
     def test_no_infra_admin_ref(self):
         self.assert_repo_clean("admin-ref")
         self.assert_injection_fails("admin-ref", "op://" + ADMIN_VAULT + "/x/y")
+        self.assert_injection_fails("admin-ref", "op://" + "infra-admin/x/y")
+        self.assert_injection_fails("admin-ref", "op://" + "INFRA-ADMIN/x/y")
 
     def test_admin_ref_forbidden_even_in_allowlisted_files(self):
         rule = RULES["admin-ref"]
@@ -193,7 +204,10 @@ class TestVaultRules(RuleCase):
     def test_admin_word_allowlist(self):
         self.assert_repo_clean("admin-word")
         self.assert_injection_fails("admin-word", "the " + ADMIN_VAULT + " vault")
+        self.assert_injection_fails("admin-word", "the " + "INFRA-ADMIN" + " vault")
+        self.assert_injection_fails("admin-word", "the " + "infra-admin" + " vault")
         rule = RULES["admin-word"]
+        self.assertEqual(check_lines(rule, "x.md", ["**windows-infra-admin**"]), [])
         for allowed in ADMIN_WORD_ALLOW:
             self.assertEqual(
                 check_lines(rule, allowed, ["the " + ADMIN_VAULT + " vault"]),
@@ -291,9 +305,8 @@ class TestOpBackendVocabulary(unittest.TestCase):
             with open(os.path.join(REPO, rel), "r", encoding="utf-8") as handle:
                 text = handle.read()
             for value in ("auto", "connect", "cloud"):
-                self.assertIn(
-                    '"%s"' % value,
-                    text,
+                self.assertTrue(
+                    '"%s"' % value in text or "'%s'" % value in text,
                     "%s: op_backend value %s missing" % (rel, value),
                 )
 
