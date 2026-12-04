@@ -66,7 +66,11 @@ macOS, Fedora, Fedora Atomic, Toolbox, Arch, OmArchy, Ubuntu, RPi, Windows. GUI 
 - `aictx` keeps per-project overrides aligned by re-linking `~/.claude` agents/skills on every directory change (`aictx apply --auto`).
 
 ### Secret Management
-`secrets.zsh` auto-generated from 1Password (`op://Private/Shell Secrets`). Secrets single-quoted, file created with umask 077. Fallback: preserves existing file if 1Password unavailable.
+Machine secrets live in the 1Password vault `Infra`, personal ones in `Private`; the admin vault (`Infra-Admin`) is never read by the dotfiles. `dotfiles-generated-config` reads through `secret-read`:
+- `op://Infra/Shell Secrets` (machine, every configured host) writes `~/.zsh/secrets.zsh`
+- `op://Private/Shell Secrets` (personal, desktops only) writes `~/.zsh/secrets-personal.zsh`
+
+Secrets single-quoted, files created with umask 077. Fallback: preserves existing files if 1Password is unavailable. `secret-read` picks the backend per host (`op_backend`: `auto`, `connect`, `cloud`). Runbook (Connect, tokens, travel hosts, revocation, rollout): `docs/SECRETS.md`. `scripts/test_secret_refs.py` enforces the vault rules in CI.
 
 ## Security Notes
 

@@ -480,6 +480,17 @@ secret-age                     # Default 90-day threshold
 secret-age --days 60           # Custom threshold
 ```
 
+**`secret-read`** — Single 1Password read entry point for automation
+
+Reads `op://Infra/...` through 1Password Connect, a read-only service account or the desktop app, depending on the host's `op_backend`. The personal vault is served by the desktop app only; the admin vault is refused (exit 2). Exit codes: 0 served, 2 refused, 3 no backend served, 4 not found. Values never reach argv or the journal. Runbook: [docs/SECRETS.md](../../docs/SECRETS.md).
+
+```bash
+secret-read op://Infra/Telegram/chat-id        # one field
+secret-read --item "op://Infra/Shell Secrets"  # whole item as JSON
+printf '%s\n' REF1 REF2 | secret-read --batch  # JSON per reference
+secret-read --status                           # backend, Connect, tokens, last journal line
+```
+
 ### Maintenance & Recovery
 
 **`cmrollback`** — Interactive commit rollback
@@ -750,7 +761,7 @@ No config at all stays a quiet, explicit journal-only choice.
 agent-alert --configure            # user file, prompts (token via read -s)
 sudo agent-alert --configure --system
 agent-alert --test                 # reports backend + config file, exits 1 on failure
-dotfiles-generated-config alert    # user file from 1Password (op://Private/Telegram)
+dotfiles-generated-config alert    # user file from 1Password (op://Infra/Telegram)
 ```
 
 **Rotating the bot token:** revoke/regenerate it with @BotFather, update the
