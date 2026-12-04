@@ -8,7 +8,15 @@
 #
 # Usage: livesync [--instance N] [--pause-daemon] <command> [args...]
 #   --instance N    vault instance (default: the only one present, else $LIVESYNC_INSTANCE)
-#   --pause-daemon  accepted, no effect until the daemon mode (Sprint 3)
+#   --pause-daemon  daemon instance: stop the livesync-mirror@N unit, wait for the instance
+#                   lock, run the command, then start the unit again (also on error, INT,
+#                   TERM); exit 2 when the instance has no unit. Without systemctl: no effect.
+#   Reserved to the systemd unit (refused with exit 2 when $INVOCATION_ID is empty):
+#   --daemon-exec   refuse (exit 4) a work-only folder in the vault, a Syncthing folder, or an
+#                   existing database with an empty vault; take the instance lock, then exec
+#                   the daemon (the lock keeps the daemon pid)
+#   --alert-on-exit ExecStopPost: one agent-alert per 6 h and instance when $SERVICE_RESULT
+#                   is not "success"; always exit 0
 #
 # Runs:  <node-path> ~/.local/lib/livesync-cli/current/dist/index.cjs <db> --settings
 #        ~/.config/livesync-cli/<N>/settings.json <command> [args...]
@@ -32,15 +40,19 @@
 #   must exist and resolve inside the exchange dir, symlink targets refused, push needs a
 #   regular file. node receives the absolute path. Residual risk: same-user race only.
 # Refused (exit 4): mirror in cli mode; --vault is never passed.
+# Daemon instance (LIVESYNC_MODE=daemon): while its unit is active the database belongs to
+#   the daemon, so every database command exits 3 (read the vault files, or --pause-daemon).
 #
 # Exit codes: the command's own code; 1 payload or settings missing (run livesync-setup);
-# 2 usage / forbidden / bad path; 3 instance lock busy beyond LIVESYNC_LOCK_WAIT (120 s);
-# 4 refusal.
+# 2 usage / forbidden / bad path; 3 instance lock busy beyond LIVESYNC_LOCK_WAIT (120 s) or
+# daemon active; 4 refusal.
 
 set -u
 umask 077
 
 SELF="livesync"
+# Folders that must never reach a mirrored vault (shared with livesync-setup and vault-git-backup).
+WORK_ONLY_DIRS="Varonis"
 LIB="$HOME/.local/lib/livesync-cli"
 STATE="$HOME/.local/state/livesync-cli"
 CONF="$HOME/.config/livesync-cli"
@@ -50,6 +62,7 @@ DEFAULT_PREFIXES="Robot Workspace/:21 - AI-Memory/"
 INSTANCE=""
 HELD=0
 LOCKDIR=""
+PAUSE=0 DAEMON_EXEC=0 ALERT_EXIT=0
 
 usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
 warn() { printf '%s\n' "$SELF: $*" >&2; }
@@ -66,16 +79,24 @@ while [ $# -gt 0 ]; do
     --instance)
       if [ $# -lt 2 ] || [ -z "$2" ]; then warn "--instance needs a value"; exit 2; fi
       INSTANCE="$2"; shift ;;
-    --pause-daemon) ;;
-    --daemon-exec) warn "mode daemon: sprint 3"; exit 2 ;;
+    --pause-daemon) PAUSE=1 ;;
+    --daemon-exec) DAEMON_EXEC=1 ;;
+    --alert-on-exit) ALERT_EXIT=1 ;;
     --) shift; break ;;
     -*) warn "unknown option"; usage >&2; exit 2 ;;
     *) break ;;
   esac
   shift
 done
-[ $# -ge 1 ] || { usage >&2; exit 2; }
-CMD="$1"; shift
+if [ "$DAEMON_EXEC" = 1 ] || [ "$ALERT_EXIT" = 1 ]; then
+  # unit-only modes: no command, no other mode
+  if [ $# -ne 0 ] || [ $((DAEMON_EXEC + ALERT_EXIT + PAUSE)) -ne 1 ]; then usage >&2; exit 2; fi
+  [ -n "${INVOCATION_ID:-}" ] || { warn "reserved to the systemd unit"; exit 2; }
+  CMD=""
+else
+  [ $# -ge 1 ] || { usage >&2; exit 2; }
+  CMD="$1"; shift
+fi
 
 # ---------------------------------------------------------------- instance
 if [ -z "$INSTANCE" ]; then
@@ -95,12 +116,14 @@ valid_instance "$INSTANCE" || { warn "invalid instance name"; exit 2; }
 [ -f "$CONF/$INSTANCE/instance.env" ] || { warn "unknown instance: $INSTANCE (livesync-setup --instance $INSTANCE)"; exit 2; }
 
 # instance.env is parsed, never sourced; the environment never provides these values
-E_MODE="" E_DB="" E_PREFIXES=""
+E_MODE="" E_DB="" E_PREFIXES="" E_VAULT="" E_INTERVAL=""
 while IFS= read -r line || [ -n "$line" ]; do
   v="${line#*=}"; v="${v#\"}"; v="${v%\"}"
   case "$line" in
     LIVESYNC_MODE=*) E_MODE="$v" ;;
     LIVESYNC_DB=*) E_DB="$v" ;;
+    LIVESYNC_VAULT=*) E_VAULT="$v" ;;
+    LIVESYNC_INTERVAL=*) E_INTERVAL="$v" ;;
     LIVESYNC_WRITE_PREFIXES=*) E_PREFIXES="$v" ;;
   esac
 done < "$CONF/$INSTANCE/instance.env"
@@ -108,6 +131,197 @@ MODE="${E_MODE:-cli}"
 DB="${E_DB:-$DATA/$INSTANCE/db}"
 case "$DB" in /*) ;; *) warn "LIVESYNC_DB in instance.env must be an absolute path"; exit 2 ;; esac
 PREFIXES="${E_PREFIXES:-$DEFAULT_PREFIXES}"
+
+# ---------------------------------------------------------------- lock
+# The lock is a directory holding `pid` (this wrapper) and `node` (its Node child).
+# It is stale only when neither process is alive. Reaping a stale lock is serialized
+# by a second directory ($LOCKDIR.reap): under it the pid is re-read and the staleness
+# re-checked, so a fresh lock taken by another contender is never moved away.
+# shellcheck disable=SC2329  # invoked through trap
+release_lock() {
+  # only remove a lock that still carries our pid
+  if [ "$HELD" = 1 ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
+    rm -rf "$LOCKDIR"
+  fi
+  HELD=0
+  return 0
+}
+
+pid_alive() { # pid_alive <pid>: kill -0, then ps (kill -0 fails on another user's process)
+  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+
+lock_is_stale() {
+  local pid npid
+  pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+  npid="$(cat "$LOCKDIR/node" 2>/dev/null)"
+  case "$pid" in
+    '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
+    *[!0-9]*) return 0 ;;
+    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
+  esac
+}
+
+# reap_stale_lock: returns 0 once the lock is gone or was moved away by us
+reap_stale_lock() {
+  local guard="$LOCKDIR.reap"
+  if ! mkdir "$guard" 2>/dev/null; then
+    # a guard left by a crashed contender expires after about a minute
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rmdir "$guard" 2>/dev/null
+    fi
+    return 1
+  fi
+  if [ -d "$LOCKDIR" ] && lock_is_stale; then
+    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
+  return 0
+}
+
+acquire_lock() {
+  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
+  case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
+  LOCKDIR="$STATE/$INSTANCE.lock"
+  mkdir -p "$STATE" || { warn "cannot create $STATE"; exit 1; }
+  chmod 700 "$STATE"
+  while :; do
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCKDIR/pid"
+      HELD=1
+      return 0
+    fi
+    if [ -d "$LOCKDIR" ] && lock_is_stale; then
+      reap_stale_lock
+      continue
+    fi
+    if [ "$waited" -ge "$wait" ]; then
+      pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+      warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s"
+      exit 3
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
+NPID=""
+# shellcheck disable=SC2329  # invoked through trap
+stop_node() { # stop_node <exit code>: forward the signal to Node, wait for it, then leave
+  if [ -n "$NPID" ]; then
+    kill -TERM "$NPID" 2>/dev/null
+    wait "$NPID" 2>/dev/null
+  fi
+  exit "$1"
+}
+
+
+# ---------------------------------------------------------------- daemon helpers
+ensure_xdg() {
+  local uid
+  [ -n "${XDG_RUNTIME_DIR:-}" ] && return 0
+  uid="$(id -u 2>/dev/null)"
+  XDG_RUNTIME_DIR="/run/user/$uid"; export XDG_RUNTIME_DIR
+}
+
+# Coffre vide = absent, or no entry other than .git; base vide = absent, or no file.
+vault_is_empty() {
+  [ -d "$1" ] || return 0
+  [ -z "$(find "$1" -mindepth 1 -maxdepth 1 ! -name .git 2>/dev/null | head -n 1)" ]
+}
+db_is_empty() {
+  [ -d "$1" ] || return 0
+  [ -z "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
+}
+
+# prints the first work-only folder present in the vault
+work_only_dir() {
+  local d
+  for d in $WORK_ONLY_DIRS; do
+    if [ -e "$1/$d" ] || [ -L "$1/$d" ]; then printf '%s' "$d"; return 0; fi
+  done
+  return 1
+}
+
+# prints the directory holding a .stfolder: the vault or a parent up to $HOME included
+syncthing_root() {
+  local d="$1" p
+  while :; do
+    if [ -e "$d/.stfolder" ]; then printf '%s' "$d"; return 0; fi
+    [ "$d" = "$HOME" ] && return 1
+    p="${d%/*}"; [ -n "$p" ] || p="/"
+    [ "$p" = "$d" ] && return 1
+    d="$p"
+  done
+}
+
+# --alert-on-exit (ExecStopPost): at most one alert per 6 h and instance; only the
+# instance name and systemd's result/status words, never a setting
+alert_on_exit() {
+  local res st last now host msg a
+  res="$(printf '%s' "${SERVICE_RESULT:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
+  st="$(printf '%s' "${EXIT_STATUS:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
+  case "$res" in '' | success) return 0 ;; esac
+  mkdir -p "$STATE" 2>/dev/null && chmod 700 "$STATE" 2>/dev/null
+  now="$(date +%s)"
+  last="$(cat "$STATE/$INSTANCE.alerted" 2>/dev/null)"
+  case "$last" in '' | *[!0-9]*) last=0 ;; esac
+  [ $((now - last)) -ge 21600 ] || return 0
+  printf '%s\n' "$now" > "$STATE/$INSTANCE.alerted" 2>/dev/null
+  host="$(hostname 2>/dev/null)"
+  [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
+  msg="instance $INSTANCE stopped: result=$res${st:+ status=$st}"
+  a="$(command -v agent-alert 2>/dev/null)"
+  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
+  if [ -n "$a" ]; then
+    "$a" --title "livesync-cli $host" --priority high "$msg" >/dev/null 2>&1 || true
+  else
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg" >> "$STATE/$INSTANCE.log" 2>/dev/null
+  fi
+  return 0
+}
+
+# check_payload: sets NODE; exit 1 when the payload or the settings are missing
+NODE=""
+check_payload() {
+  NODE="$(cat "$LIB/current/node-path" 2>/dev/null)"
+  if [ ! -f "$LIB/current/dist/index.cjs" ] || [ -z "$NODE" ] || [ ! -x "$NODE" ]; then
+    warn "non installé : lancer livesync-setup"; exit 1
+  fi
+  [ -f "$CONF/$INSTANCE/settings.json" ] || { warn "no settings: livesync-settings render --instance $INSTANCE --from-op"; exit 1; }
+  mkdir -p "$DB" || { warn "cannot create the database directory"; exit 1; }
+}
+
+# --daemon-exec: only the unit starts this. Refusals are code 4 (RestartPreventExitStatus=4).
+daemon_exec() {
+  local w
+  [ "$MODE" = daemon ] || { warn "instance $INSTANCE is not in daemon mode: refused"; exit 4; }
+  [ -n "$E_VAULT" ] || { warn "no vault in instance.env: refused"; exit 4; }
+  case "$E_VAULT" in /*) ;; *) warn "the vault must be an absolute path: refused"; exit 4 ;; esac
+  case "$E_INTERVAL" in *[!0-9]*) warn "LIVESYNC_INTERVAL must be a number of seconds: refused"; exit 4 ;; esac
+  if w="$(work_only_dir "$E_VAULT")"; then
+    warn "dossier de travail $w/ dans le coffre : démon refusé (retirer le dossier du coffre et de la base locale, terminer le sprint 0, spec U16)"
+    exit 4
+  fi
+  if w="$(syncthing_root "$E_VAULT")"; then
+    warn "dossier Syncthing (.stfolder dans $w) : deux synchroniseurs, démon refusé"; exit 4
+  fi
+  if vault_is_empty "$E_VAULT" && ! db_is_empty "$DB"; then
+    warn "base existante et coffre vide : le premier scan propagerait des suppressions, démon refusé"; exit 4
+  fi
+  check_payload
+  acquire_lock
+  # exec keeps this pid: the lock stays valid for the life of the daemon and is taken
+  # over as soon as the process is gone (no node file: stale when the pid is dead)
+  trap - EXIT TERM INT HUP
+  if [ -n "$E_INTERVAL" ]; then
+    exec "$NODE" "$LIB/current/dist/index.cjs" "$DB" --settings "$CONF/$INSTANCE/settings.json" --vault "$E_VAULT" --interval "$E_INTERVAL" daemon
+  fi
+  exec "$NODE" "$LIB/current/dist/index.cjs" "$DB" --settings "$CONF/$INSTANCE/settings.json" --vault "$E_VAULT" daemon
+}
+
+if [ "$ALERT_EXIT" = 1 ]; then alert_on_exit; exit 0; fi
+if [ "$DAEMON_EXEC" = 1 ]; then daemon_exec; fi
 
 # ---------------------------------------------------------------- policy
 # Allowlist: anything not listed is refused. The CLI parses its global options
@@ -197,100 +411,40 @@ case "$CMD" in
 esac
 
 # ---------------------------------------------------------------- payload
-NODE="$(cat "$LIB/current/node-path" 2>/dev/null)"
-if [ ! -f "$LIB/current/dist/index.cjs" ] || [ -z "$NODE" ] || [ ! -x "$NODE" ]; then
-  warn "non installé : lancer livesync-setup"; exit 1
+check_payload
+
+# ---------------------------------------------------------------- daemon
+# A daemon instance owns its database while the unit runs: database commands refuse (3).
+# --pause-daemon stops the unit and starts it again afterwards.
+UNIT="livesync-mirror@$INSTANCE.service"
+WAS_ACTIVE=0
+if [ "$(uname -s 2>/dev/null)" = Linux ] && command -v systemctl >/dev/null 2>&1; then
+  ensure_xdg
+  if [ "$PAUSE" = 1 ]; then
+    [ "$MODE" = daemon ] || { warn "--pause-daemon: instance $INSTANCE has no daemon unit (mode $MODE)"; exit 2; }
+    if systemctl --user is-active --quiet "$UNIT" 2>/dev/null; then WAS_ACTIVE=1; fi
+  elif [ "$MODE" = daemon ] && systemctl --user is-active --quiet "$UNIT" 2>/dev/null; then
+    warn "démon actif : utiliser les fichiers de ${E_VAULT:-the vault} ou --pause-daemon"; exit 3
+  fi
 fi
-[ -f "$CONF/$INSTANCE/settings.json" ] || { warn "no settings: livesync-settings render --instance $INSTANCE --from-op"; exit 1; }
-mkdir -p "$DB" || { warn "cannot create the database directory"; exit 1; }
 
-# ---------------------------------------------------------------- lock
-# The lock is a directory holding `pid` (this wrapper) and `node` (its Node child).
-# It is stale only when neither process is alive. Reaping a stale lock is serialized
-# by a second directory ($LOCKDIR.reap): under it the pid is re-read and the staleness
-# re-checked, so a fresh lock taken by another contender is never moved away.
 # shellcheck disable=SC2329  # invoked through trap
-release_lock() {
-  # only remove a lock that still carries our pid
-  if [ "$HELD" = 1 ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then
-    rm -rf "$LOCKDIR"
+finish() { # release the lock, then give the daemon back (only a unit we stopped ourselves)
+  release_lock
+  if [ "$WAS_ACTIVE" = 1 ]; then
+    WAS_ACTIVE=0
+    systemctl --user start "$UNIT" >/dev/null 2>&1 || warn "could not start $UNIT again"
   fi
-  HELD=0
   return 0
 }
 
-pid_alive() { # pid_alive <pid>: kill -0, then ps (kill -0 fails on another user's process)
-  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
-  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
-}
-
-lock_is_stale() {
-  local pid npid
-  pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
-  npid="$(cat "$LOCKDIR/node" 2>/dev/null)"
-  case "$pid" in
-    '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
-    *[!0-9]*) return 0 ;;
-    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
-  esac
-}
-
-# reap_stale_lock: returns 0 once the lock is gone or was moved away by us
-reap_stale_lock() {
-  local guard="$LOCKDIR.reap"
-  if ! mkdir "$guard" 2>/dev/null; then
-    # a guard left by a crashed contender expires after about a minute
-    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
-      rmdir "$guard" 2>/dev/null
-    fi
-    return 1
-  fi
-  if [ -d "$LOCKDIR" ] && lock_is_stale; then
-    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
-  fi
-  rmdir "$guard" 2>/dev/null
-  return 0
-}
-
-acquire_lock() {
-  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
-  case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
-  LOCKDIR="$STATE/$INSTANCE.lock"
-  mkdir -p "$STATE" || { warn "cannot create $STATE"; exit 1; }
-  chmod 700 "$STATE"
-  while :; do
-    if mkdir "$LOCKDIR" 2>/dev/null; then
-      printf '%s\n' "$$" > "$LOCKDIR/pid"
-      HELD=1
-      return 0
-    fi
-    if [ -d "$LOCKDIR" ] && lock_is_stale; then
-      reap_stale_lock
-      continue
-    fi
-    if [ "$waited" -ge "$wait" ]; then
-      pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
-      warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s"
-      exit 3
-    fi
-    sleep 1; waited=$((waited + 1))
-  done
-}
-
-NPID=""
-# shellcheck disable=SC2329  # invoked through trap
-stop_node() { # stop_node <exit code>: forward the signal to Node, wait for it, then leave
-  if [ -n "$NPID" ]; then
-    kill -TERM "$NPID" 2>/dev/null
-    wait "$NPID" 2>/dev/null
-  fi
-  exit "$1"
-}
-
-acquire_lock
-trap release_lock EXIT
+trap finish EXIT
 trap 'stop_node 143' TERM
 trap 'stop_node 130' INT HUP
+if [ "$WAS_ACTIVE" = 1 ]; then
+  systemctl --user stop "$UNIT" >/dev/null 2>&1 || warn "could not stop $UNIT"
+fi
+acquire_lock
 
 # Node runs as a child (not exec) so that the lock is released on every path; its pid is
 # recorded so that the lock stays valid if this wrapper is killed (SIGKILL) while Node runs.
