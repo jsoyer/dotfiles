@@ -262,3 +262,14 @@
 - [ENV] Root INVARIANTS.md L30/L46 run `python3 -m pytest`; under `bash -c`, `python3` is linuxbrew 3.15 without pytest (`uvx pytest` passes, 81). Switch them to `uvx pytest` in Sprint 5?
 - [ENV] The Bash tool runs zsh: unquoted `$var` lists don't word-split, and `"$py"` holding "uvx --python 3.9 python" is one command name. Use `bash -c` or arrays.
 - Open (user), extra: `scripts/test_happy_setup.py` named in livesync S3 spec no longer exists (Happy retired); empty `secrets-personal.*` when the Private item has no useful labels (low).
+
+## 2026-12-04 — [SECURITY] Secret values printed during a 1Password label inventory
+- A "labels only" inventory piped `op item get --format json` into `jq -rR 'fromjson? // .'`: with -R each line of the pretty JSON fails to parse and the fallback `// .` printed every raw line, values included (Private/Telegram, Private/Shell Secrets). Exposed values must be rotated.
+- Rule: never add a fallback that echoes the input when it comes from a secret store. Parse strictly (`jq -e` on the whole document, no -R, no `// .`), send errors to /dev/null, and dry-run the filter on a fake item first.
+
+## 2026-12-04 — 1Password Infra items for PR #110
+- Created `Infra/Telegram` (bot-token CONCEALED, chat-id, thread-fleet/agents/chezmoi/media) and `Infra/Shell Secrets` (GITHUB_TOKEN only: the other machine labels never existed in Private). Removed GITHUB_TOKEN from `Private/Shell Secrets`. Both pass the generator's `alert_values` / `secret_values`; no label set in both Shell Secrets items.
+- `Infra/Fleet` not created: `Private/Fleet` never existed (no master keys, no OPNsense/HA tokens; same state as main today). Master public keys unreachable from REDACTED-HOST (REDACTED-HOST denies the key, REDACTED-HOST has no Tailscale SSH).
+- Pre-existing: `Private/Shell Secrets` NOTION_API_KEY holds a `$(op read …)` string, LINEAR_ACCESS_TOKEN is not a generator label (expects LINEAR_API_KEY).
+- [ENV] Over SSH, dotfiles set `OP_BIOMETRIC_UNLOCK_ENABLED=false`: prefix `op` with `OP_BIOMETRIC_UNLOCK_ENABLED=true` to use the desktop app; `secret-read` refuses desktop mode without a /dev/tty (reason=no-session), by design.
+- [ENV] Merging a PR to main (fleet rollout) is refused by the auto-mode classifier even when the user delegated it: the user merges.
