@@ -18,6 +18,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+try:
+    import tomllib  # Python >= 3.11
+except ImportError:  # pragma: no cover
+    tomllib = None
+
 ROOT = Path(__file__).resolve().parents[1]
 TOML_TMPL = ROOT / ".chezmoi.toml.tmpl"
 RUN_TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl"
@@ -40,6 +45,7 @@ HOST_NAMES = ("penelope looping diabolo satanas gha-runner vps-noxys-ovh fedora-
 HASH_LABELS = ["pin.env", "runtime/package.json", "runtime/package-lock.json", "settings.base.json",
                "livesync-update", "livesync-setup", "livesync", "livesync-settings",
                "livesync-uninstall", "vault-git-backup", "vault-gitignore",
+               "livesync-incoming.path", "livesync-incoming.service",
                "livesync-mirror@.service", "vault-git-backup@.service", "vault-git-backup@.timer"]
 VAULT_RE = re.compile(r'\{ name = "([^"]+)", path = "([^"]*)", mirror = (true|false), backup = (true|false)')
 
@@ -73,8 +79,8 @@ class Render(unittest.TestCase):
         cmd += list(extra or [])
         run_env = {k: v for k, v in os.environ.items() if k != "CI"}
         run_env.update(env or {})
-        r = subprocess.run(cmd, input=Path(tmpl).read_text(), capture_output=True, text=True,
-                           env=run_env, timeout=60)
+        r = subprocess.run(cmd, input=Path(tmpl).read_text(encoding="utf-8"), capture_output=True, text=True,
+                           encoding="utf-8", env=run_env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
@@ -128,8 +134,8 @@ class ConfigTemplate(Render):
                                         ("windows", "windows", "server", None),
                                         ("alpine", "alpine", "server", None), ("freebsd", "freebsd", "server", None),
                                         ("CI", "rpi", "server", {"CI": "true"})):
-            # no --promptBool answer at all: a prompt would fail without a tty
-            out = self.toml(profile, pp=pp, env=env, prompts=self.PROMPTS[:4])
+            # the "Install the LiveSync CLI?=true" answer is given and must NOT be used
+            out = self.toml(profile, pp=pp, env=env)
             self.assertIn("vaults = []", out, label)
             self.assertIn("deny = false", out, label)
 
@@ -161,6 +167,84 @@ class ConfigTemplate(Render):
         out = self.toml("rpi", config=cfg)  # the yes answer is given and must be ignored
         self.assertIn("vaults = []", out)
 
+    def parsed(self, out):
+        """tomllib view of a rendered config, None below Python 3.11 (parse assertions skipped)."""
+        return tomllib.loads(out) if tomllib is not None else None
+
+    def ls_cfg(self, body, mp="rpi", pp="server"):
+        return ('[data]\n    machine_profile = "%s"\n    package_profile = "%s"\n[data.livesync]\n%s'
+                % (mp, pp, body))
+
+    def test_rendered_config_is_valid_toml_and_other_tables_are_unchanged(self):
+        out = self.toml("rpi")
+        d = self.parsed(out)
+        if d is None:
+            self.skipTest("tomllib needs Python >= 3.11")
+        ls = d["data"]["livesync"]
+        self.assertEqual((ls["deny"], ls["build"], ls["push_to"]), (False, True, []))
+        self.assertEqual([x["name"] for x in ls["vaults"]], ["noxys", "jsoyer"])
+        self.assertEqual(d["data"]["machine_profile"], "rpi")
+        self.assertEqual(d["age"]["recipient"], "age1TESTKEY")
+        self.assertEqual(d["edit"]["command"], "nvim")
+        self.assertEqual(d["merge"]["command"], "nvim")
+        self.assertEqual(d["git"]["autoAdd"], False)
+
+    def test_existing_values_survive_a_toml_round_trip(self):
+        cfg = self.ls_cfg('    deny = false\n    build = false\n    push_to = ["h1", "h.2"]\n'
+                          '    vaults = [\n'
+                          '      { name = "noxys", path = "", mirror = true, backup = true },\n'
+                          '      { name = "extra", path = "/srv/extra", mirror = false, backup = false, team = "a" },\n    ]\n')
+        out = self.toml("rpi", config=cfg)
+        d = self.parsed(out)
+        if d is None:
+            self.skipTest("tomllib needs Python >= 3.11")
+        ls = d["data"]["livesync"]
+        self.assertEqual((ls["deny"], ls["build"], ls["push_to"]), (False, False, ["h1", "h.2"]))
+        self.assertEqual(ls["vaults"], [
+            {"name": "noxys", "path": "", "mirror": True, "backup": True},
+            {"name": "extra", "path": "/srv/extra", "mirror": False, "backup": False, "team": "a"}])
+
+    def test_path_with_quote_or_backslash_stays_valid_toml(self):
+        weird = 'C:\\srv\\we"ird'
+        cfg = self.ls_cfg("    vaults = [\n      { name = 'noxys', path = '%s', mirror = false, backup = false },\n    ]\n" % weird)
+        out = self.toml("rpi", config=cfg)
+        d = self.parsed(out)
+        if d is None:
+            self.skipTest("tomllib needs Python >= 3.11")
+        self.assertEqual(d["data"]["livesync"]["vaults"][0]["path"], weird)
+
+    def test_non_table_vault_entries_are_dropped_loudly_not_fatal(self):
+        cfg = self.ls_cfg('    vaults = [\n      "junk",\n      42,\n'
+                          '      { name = "noxys", path = "", mirror = true, backup = false },\n    ]\n')
+        out = self.toml("rpi", config=cfg)
+        self.assertEqual(self.vaults(out), [("noxys", "", True, False)])
+        self.assertEqual(out.count("# ignored non-table entry"), 2)
+        d = self.parsed(out)
+        if d is not None:
+            self.assertEqual([x["name"] for x in d["data"]["livesync"]["vaults"]], ["noxys"])
+
+    def test_extra_keys_of_an_entry_are_emitted_with_valid_key_quoting(self):
+        cfg = self.ls_cfg('    vaults = [\n      { name = "noxys", path = "", mirror = true, backup = false, '
+                          '"odd key" = 1, "a.b" = "x", note = "hi" },\n    ]\n')
+        out = self.toml("rpi", config=cfg)
+        self.assertIn('"odd key" = 1', out)
+        self.assertIn('"a.b" = "x"', out)
+        d = self.parsed(out)
+        if d is not None:
+            v0 = d["data"]["livesync"]["vaults"][0]
+            self.assertEqual((v0["odd key"], v0["a.b"], v0["note"]), (1, "x", "hi"))
+
+    def test_existing_deny_without_vaults_key_does_not_prompt(self):
+        cfg = self.ls_cfg("    deny = true\n")
+        # no --promptBool answer for the LiveSync question: asking would fail without a tty
+        out = self.toml("rpi", config=cfg, prompts=self.PROMPTS[:4])
+        self.assertIn("deny = true", out)
+        self.assertIn("vaults = []", out)
+        d = self.parsed(out)
+        if d is not None:
+            self.assertEqual(d["data"]["livesync"]["vaults"], [])
+            self.assertIs(d["data"]["livesync"]["deny"], True)
+
     def test_only_the_livesync_block_is_added(self):
         text = TOML_TMPL.read_text()
         start = text.index("{{- /* LiveSync CLI: per-machine vault list")
@@ -177,6 +261,10 @@ class ConfigTemplate(Render):
             added = "\n".join(ln[1:] for ln in diff).strip()
             self.assertTrue(added.startswith("[data.livesync]"), (profile, added))
             self.assertIn("vaults = []", added)
+            if tomllib is not None:
+                fd, bd = tomllib.loads(full), tomllib.loads(base)
+                fd["data"].pop("livesync")
+                self.assertEqual(fd, bd, profile)
 
 
 # ----------------------------------------------------------------------------------
@@ -196,7 +284,11 @@ class Sandbox:
         for name in ("livesync-setup", "livesync-settings", "livesync-update", "vault-git-backup"):
             self._tool(self.bin / name, name)
         if with_op:
-            self._tool(self.fake / "op", "op")
+            # prints a fake secret on `item get`: it must never reach argv or the output
+            (self.fake / "op").write_text(
+                '#!/bin/sh\necho "op $*" >> "%s"\n'
+                'case "$*" in "item get"*) echo TEST-secret;; esac\nexit 0\n' % self.log)
+            (self.fake / "op").chmod(0o755)
         for t in ("bash", "sh", "cat", "chmod", "mkdir", "mv", "rm", "basename", "dirname", "printf", "env", "ls"):
             found = shutil.which(t)
             if found and not (self.fake / t).exists():
@@ -206,6 +298,7 @@ class Sandbox:
         path.write_text(
             '#!/bin/sh\n'
             'echo "%(n)s $*" >> "%(log)s"\n'
+            '[ "${FAKE_FAIL:-}" = "%(n)s" ] && exit 5\n'
             'case "$*" in *"--instance $FAKE_SETUP_FAIL_FOR"*) [ "%(n)s" = livesync-setup ] && [ -n "$FAKE_SETUP_FAIL_FOR" ] && exit 3;; esac\n'
             'exit 0\n' % {"n": name, "log": self.log})
         path.chmod(0o755)
@@ -219,10 +312,11 @@ class Sandbox:
 
     def run(self, script_text, env=None):
         script = self.tmp / "run.sh"
-        script.write_text(script_text)
+        script.write_text(script_text, encoding="utf-8")
         run_env = {"HOME": str(self.home), "PATH": str(self.fake), "LANG": "C"}
         run_env.update(env or {})
-        r = subprocess.run(["bash", str(script)], env=run_env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["bash", str(script)], env=run_env, capture_output=True, text=True,
+                           encoding="utf-8", timeout=60)
         return r
 
     def calls(self):
@@ -258,7 +352,12 @@ class RunOnchangeRender(Render):
     def test_darwin_forces_cli_even_for_a_headless_profile_name(self):
         text = self.script("debian", [v("noxys")], os_name="darwin")
         self.assertNotIn("--mode daemon", text)
-        self.assertIn("cli", text)
+        self.assertIn("process_vault 'noxys' '' cli 1 0", text)
+        sb = Sandbox(self)
+        r = sb.run(text)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c for c in sb.calls() if c.startswith("livesync-setup")],
+                         ["livesync-setup --mode cli --instance noxys"])
 
     def test_bootstrap_a_base_profile_with_two_vaults_gets_two_daemons(self):
         text = self.script("debian", [v("noxys"), v("jsoyer")], pp="base")
@@ -321,6 +420,42 @@ class RunOnchangeRender(Render):
         sb2.run(self.script("rpi", [v("noxys")]))
         self.assertEqual(sb2.conf("update.env").read_text(), 'LIVESYNC_BUILD=1\nLIVESYNC_PUSH_TO=""\n')
 
+    def test_push_to_entry_with_a_leading_dash_is_ignored(self):
+        text = self.script("rpi", [v("noxys")], push_to=["-oProxyCommand=x", "--x", "ok-host", "h.1@a"])
+        sb = Sandbox(self)
+        r = sb.run(text)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.conf("update.env").read_text(), 'LIVESYNC_BUILD=1\nLIVESYNC_PUSH_TO="ok-host h.1@a"\n')
+        self.assertIn("2 invalid entry(ies) in data.livesync ignored", r.stdout)
+        self.assertNotIn("ProxyCommand", text)
+
+    def test_vault_path_with_dotdot_or_double_slash_is_ignored(self):
+        bad = ["/srv/../etc", "/srv/..", "/../x", "/srv//x", "//srv", "/srv/a/../b"]
+        text = self.script("rpi", [v("ok1", path="/srv/a..b/c"), v("ok2", path="/srv/.hid")] +
+                           [v("bad%d" % i, path=p) for i, p in enumerate(bad)])
+        self.assertEqual(text.count("process_vault '"), 2, text)
+        self.assertIn("'/srv/a..b/c'", text)
+        self.assertIn("%d invalid entry" % len(bad), text)
+
+    def test_only_invalid_entries_write_nothing_and_never_call_the_updater(self):
+        sb = Sandbox(self)
+        (sb.home / ".local/lib/livesync-cli/current").mkdir(parents=True)
+        r = sb.run(self.script("rpi", [v("Bad"), "notamap", v("x y")], push_to=["h1"]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.calls(), [])
+        self.assertFalse(sb.conf("update.env").exists())
+        self.assertIn("invalid entry", r.stdout)
+
+    def test_all_vaults_opted_out_means_no_updater_call(self):
+        sb = Sandbox(self)
+        (sb.home / ".local/lib/livesync-cli/current").mkdir(parents=True)
+        sb.state("opt-out.d").mkdir(parents=True)
+        for n in ("noxys", "jsoyer"):
+            sb.state("opt-out.d", n).write_text("")
+        r = sb.run(self.script("rpi", [v("noxys"), v("jsoyer")]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.calls(), [])
+
     def test_invalid_entries_are_ignored_and_never_reach_the_shell(self):
         evil = [v("noxys"), v("Bad"), v("x; rm -rf /"), v("jsoyer", path="rel/path"), v("noxys"),
                 v("ok", path="/a b"), "notamap"]
@@ -348,6 +483,7 @@ class RunOnchangeRender(Render):
             marker = sb.conf("deny")
             self.assertTrue(marker.is_file(), profile)
             self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+            self.assertEqual(marker.read_bytes(), "pos\u00e9 par chezmoi\n".encode("utf-8"))
         self.assertEqual(self.script("rpi", [v("noxys")], deny=True, os_name="windows").strip(), "")
 
     def test_rendered_scripts_parse(self):
@@ -395,13 +531,35 @@ class RunOnchangeExecution(Render):
         self.run_script(sb)
         self.assertFalse([c for c in sb.calls() if c.startswith("livesync-settings")])
 
+    def test_unattended_autoupdate_never_renders_nor_asks_op(self):
+        sb = Sandbox(self, with_op=True)
+        r = self.run_script(sb, vaults=[v("noxys")], env={"CHEZMOI_AUTOUPDATE": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = sb.calls()
+        self.assertFalse([c for c in calls if c.startswith(("livesync-settings", "op"))], calls)
+        self.assertIn("by hand", r.stdout)
+        self.assertIn("livesync-settings render --instance noxys --from-op", r.stdout)
+        self.assertTrue([c for c in calls if c.startswith("livesync-setup")], calls)
+
+    def test_a_failed_render_still_runs_setup_for_every_vault(self):
+        sb = Sandbox(self, with_op=True)
+        r = self.run_script(sb, env={"FAKE_FAIL": "livesync-settings"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = sb.calls()
+        self.assertEqual(len([c for c in calls if c.startswith("livesync-settings")]), 2, calls)
+        self.assertEqual(len([c for c in calls if c.startswith("livesync-setup")]), 2, calls)
+        self.assertIn("noxys: livesync-settings render failed (code 5)", r.stdout)
+        self.assertIn("jsoyer: livesync-settings render failed (code 5)", r.stdout)
+
     def test_render_uses_from_op_without_secret_and_comes_before_setup(self):
         sb = Sandbox(self, with_op=True)
-        secret = "TEST-passphrase"
-        r = self.run_script(sb, vaults=[v("noxys")], env={"FAKE_SECRET": secret})
+        secret = "TEST-secret"  # what the fake `op item get` prints
+        r = self.run_script(sb, vaults=[v("noxys")])
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = sb.calls()
         self.assertIn("livesync-settings render --instance noxys --from-op", calls)
+        self.assertIn("op whoami", calls)
+        self.assertFalse([c for c in calls if c.startswith("op item")], calls)  # the script never reads items
         self.assertNotIn(secret, " ".join(calls) + r.stdout + r.stderr)
         self.assertLess(calls.index("livesync-settings render --instance noxys --from-op"),
                         next(i for i, c in enumerate(calls) if c.startswith("livesync-setup")))
@@ -479,10 +637,14 @@ class NoHostNames(unittest.TestCase):
     def test_invariant_regex_matches_nothing(self):
         # the invariant's own Verify list, when it can be read
         if not INVARIANTS.exists():
+            if REQUIRE:
+                self.fail("PRD INVARIANTS.md is required (CI or LIVESYNC_REQUIRE_CHEZMOI) but absent")
             self.skipTest("PRD INVARIANTS.md not in this checkout")
         names = "|".join(HOST_NAMES)
         pattern = re.compile(names)
-        self.assertIsNone(pattern.search(RUN_TMPL.read_text()))
+        self.assertIsNone(pattern.search(RUN_TMPL.read_text(encoding="utf-8")))
+        # the deny invariant greps this literal path
+        self.assertIn("livesync-cli/deny", RUN_TMPL.read_text(encoding="utf-8"))
 
 
 class IgnoreRules(Render):
@@ -583,6 +745,17 @@ class BumpWorkflowContract(unittest.TestCase):
         for bad in ("secrets.", "gh pr merge", "--auto", "set -x"):
             self.assertNotIn(bad, text, bad)
 
+    def test_checkout_does_not_persist_credentials(self):
+        text = BUMP.read_text()
+        self.assertRegex(text, r"uses: actions/checkout@v5\n        with:\n(?:          .*\n)*?          persist-credentials: false\n")
+        self.assertEqual(text.count("persist-credentials"), 1)
+
+    def test_header_warns_that_the_bot_owns_the_branch(self):
+        head = BUMP.read_text().split("\non:\n")[0]
+        self.assertIn("livesync/pin-bump", head)
+        self.assertIn("--force-with-lease", head)
+        self.assertRegex(head, r"overwrites? (any )?human")
+
     def test_no_expression_inside_run_except_token_via_env(self):
         text = BUMP.read_text()
         run = extract_run_block(text, "Propose the pin bump")
@@ -604,7 +777,7 @@ class BumpWorkflowContract(unittest.TestCase):
         self.assertIn("branch=livesync/pin-bump", run)
         pushes = [ln for ln in run.splitlines() if "git push" in ln]
         self.assertEqual(len(pushes), 1, pushes)
-        self.assertIn('--force-with-lease="$branch" origin "$branch"', pushes[0])
+        self.assertIn('git push --force-with-lease="$branch" origin "$branch"', pushes[0])
         self.assertNotIn("main", pushes[0])
         self.assertNotIn("--force ", run)
 
@@ -624,7 +797,7 @@ class BumpWorkflowContract(unittest.TestCase):
 class BumpWorkflowRun(unittest.TestCase):
     SHA = "a" * 40
 
-    def sandbox(self, current, tags, pr=""):
+    def sandbox(self, current, tags, pr="", staged=True):
         tmp = Path(tempfile.mkdtemp(prefix="lsbump-"))
         self.addCleanup(shutil.rmtree, str(tmp), True)
         repo = tmp / "repo"
