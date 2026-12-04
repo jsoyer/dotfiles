@@ -2,6 +2,7 @@
 """Exercise generated files in isolated homes with fake 1Password and real parsers."""
 
 import contextlib
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import importlib.machinery
 import importlib.util
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -22,14 +24,91 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 generated = importlib.util.module_from_spec(spec)
 loader.exec_module(generated)
 
+INFRA_SECRETS = "op://Infra/Shell Secrets"
+PRIVATE_SECRETS = "op://Private/Shell Secrets"
+INFRA_TELEGRAM = "op://Infra/Telegram"
+
+# Fake secret-read: logs argv, serves $FAKE_DIR/<ref>.json or exits with <ref>.exit.
+FAKE_SECRET_READ = """#!{python}
+import os, re, sys
+fake = os.environ["FAKE_DIR"]
+with open(os.path.join(fake, "argv.log"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+ref = sys.argv[sys.argv.index("--item") + 1] if "--item" in sys.argv else ""
+name = re.sub(r"[^A-Za-z0-9]", "_", ref)
+code = os.path.join(fake, name + ".exit")
+if os.path.exists(code):
+    sys.stderr.write("fake-leak-stderr")
+    sys.stdout.write("fake-leak-stdout")
+    sys.exit(int(open(code).read()))
+path = os.path.join(fake, name + ".json")
+if not os.path.exists(path):
+    sys.exit(4)
+sys.stdout.buffer.write(open(path, "rb").read())
+"""
+
+
+def private_item(label, value):
+    return json.dumps({"fields": [{"label": label, "value": value}]}).encode()
+
+
+class FakeSecretRead:
+    """Mixin: a fake secret-read executable selected through SECRET_READ_BIN."""
+
+    def install_fake(self, root, executable=True):
+        self.fake_dir = Path(root) / "fake-secret-read"
+        self.fake_dir.mkdir()
+        script = self.fake_dir / "secret-read"
+        script.write_text(FAKE_SECRET_READ.format(python=sys.executable))
+        script.chmod(0o755 if executable else 0o644)
+        env = patch.dict(
+            os.environ,
+            {"SECRET_READ_BIN": str(script), "FAKE_DIR": str(self.fake_dir)},
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+    @staticmethod
+    def _name(ref):
+        return "".join(c if c.isalnum() else "_" for c in ref)
+
+    def serve(self, ref, data):
+        (self.fake_dir / (self._name(ref) + ".json")).write_bytes(data)
+
+    def fail_with(self, ref, code):
+        (self.fake_dir / (self._name(ref) + ".exit")).write_text(str(code))
+
+    def fail_all(self, code):
+        for ref in (INFRA_SECRETS, PRIVATE_SECRETS, INFRA_TELEGRAM):
+            self.fail_with(ref, code)
+
+    def requested(self):
+        log = self.fake_dir / "argv.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def set_cloud_mode(self, home, mode):
+        config = home / ".config/secret-read/config"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('OP_CLOUD_MODE="%s"\n' % mode)
+
 
 @unittest.skipUnless(
     os.name == "posix" and shutil.which("ssh"), "Unix OpenSSH required"
 )
-class GeneratedFiles(unittest.TestCase):
+class GeneratedFiles(FakeSecretRead, unittest.TestCase):
+    @property
+    def raw(self):
+        return self._raw
+
+    @raw.setter
+    def raw(self, data):
+        self._raw = data
+        self.serve(INFRA_SECRETS, data)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
+        self.install_fake(self.temporary.name)
         self.home = Path(self.temporary.name) / "home with spaces"
         self.ssh = self.home / ".ssh/config"
         self.zsh = self.home / ".zsh/secrets.zsh"
@@ -54,7 +133,10 @@ class GeneratedFiles(unittest.TestCase):
                 "fields": [
                     {"label": "GITHUB_TOKEN", "value": "synthetic-token"},
                     # Still in the 1Password item until Jerome removes it: ignored.
-                    {"label": "CHEZMOI_" + ("nt" + "fy").upper() + "_TOKEN", "value": "tk_old"},
+                    {
+                        "label": "CHEZMOI_" + ("nt" + "fy").upper() + "_TOKEN",
+                        "value": "tk_old",
+                    },
                 ]
             }
         ).encode()
@@ -65,7 +147,7 @@ class GeneratedFiles(unittest.TestCase):
             if command[0] != "op":
                 return self.real_run(command, **kwargs)
             self.calls.append(command)
-            content = self.document if command[1:3] == ["document", "get"] else self.raw
+            content = self.document
             return subprocess.CompletedProcess(command, 0, stdout=content, stderr=b"")
 
         self.runner = patch.object(generated.subprocess, "run", side_effect=run)
@@ -149,21 +231,122 @@ class GeneratedFiles(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual(self.ssh.read_bytes(), self.document)
 
-    def test_read_failures_do_not_leak_output_or_replace_either_secret_file(self):
-        failure = subprocess.CompletedProcess(
-            ["op"], 42, stdout=b"private-partial-content", stderr=b"secret-error"
-        )
-        output = io.StringIO()
-        with patch.object(
-            generated.subprocess, "run", return_value=failure
-        ), contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            with self.assertRaises(generated.ConfigError) as raised:
+    def test_read_failures_do_not_leak_output_or_replace_any_secret_file(self):
+        self.set_cloud_mode(self.home, "desktop")
+        personal = self.home / ".zsh/secrets-personal.zsh"
+        personal.write_bytes(b"export OLD_PERSONAL=previous\n")
+        before = personal.read_bytes()
+        for code in (2, 3, 4):
+            self.fail_all(code)
+            output = io.StringIO()
+            with self.subTest(code=code), contextlib.redirect_stdout(
+                output
+            ), contextlib.redirect_stderr(output):
+                with self.assertRaises(generated.ConfigError) as raised:
+                    generated.generate_secrets(self.home)
+            self.assert_original()
+            self.assertEqual(personal.read_bytes(), before)
+            text = str(raised.exception) + output.getvalue()
+            self.assertNotIn("fake-leak", text)
+            self.assertEqual(
+                sorted(p.name for p in self.zsh.parent.iterdir()),
+                ["secrets-personal.zsh", "secrets.zsh"],
+            )
+
+    def test_missing_secret_read_preserves_files(self):
+        absent = str(self.home / "absent")
+        with patch.dict(os.environ, {"SECRET_READ_BIN": absent}), patch.object(
+            generated.shutil, "which", return_value=None
+        ), patch.object(
+            generated.os.path, "expanduser", return_value=str(self.home / "no")
+        ):
+            with self.assertRaises(generated.ConfigError):
                 generated.generate_secrets(self.home)
         self.assert_original()
-        self.assertNotIn(
-            "private-partial-content", str(raised.exception) + output.getvalue()
+
+    def test_non_executable_source_tree_file_runs_through_python(self):
+        (self.fake_dir / "secret-read").chmod(0o644)
+        generated.generate_secrets(self.home)
+        self.assertIn("export GITHUB_TOKEN=synthetic-token", self.zsh.read_text())
+
+    def test_infra_success_and_private_failure_keeps_personal_and_fails(self):
+        self.set_cloud_mode(self.home, "desktop")
+        personal = self.home / ".zsh/secrets-personal.zsh"
+        personal.write_bytes(b"export OLD_PERSONAL=previous\n")
+        self.fail_with(PRIVATE_SECRETS, 3)
+        with self.assertRaises(generated.ConfigError):
+            generated.generate_secrets(self.home)
+        self.assertIn("synthetic-token", self.zsh.read_text())
+        self.assertEqual(personal.read_bytes(), b"export OLD_PERSONAL=previous\n")
+
+    def test_private_success_and_infra_failure_updates_personal_only(self):
+        self.set_cloud_mode(self.home, "desktop")
+        self.fail_with(INFRA_SECRETS, 4)
+        self.serve(PRIVATE_SECRETS, private_item("LINEAR_API_KEY", "lin-1"))
+        with self.assertRaises(generated.ConfigError):
+            generated.generate_secrets(self.home)
+        self.assert_original()
+        personal = self.home / ".zsh/secrets-personal.zsh"
+        self.assertIn("export LINEAR_API_KEY=lin-1", personal.read_text())
+
+    def test_desktop_publishes_both_item_sets_to_separate_files(self):
+        self.set_cloud_mode(self.home, "desktop")
+        self.serve(PRIVATE_SECRETS, private_item("LINEAR_API_KEY", "lin-1"))
+        generated.generate_secrets(self.home)
+        self.assertEqual(
+            sorted(self.requested()),
+            sorted(["--item " + INFRA_SECRETS, "--item " + PRIVATE_SECRETS]),
         )
-        self.assertNotIn("secret-error", str(raised.exception) + output.getvalue())
+        personal = self.home / ".zsh/secrets-personal.zsh"
+        self.assertIn("GITHUB_TOKEN", self.zsh.read_text())
+        self.assertNotIn("LINEAR_API_KEY", self.zsh.read_text())
+        self.assertIn("LINEAR_API_KEY", personal.read_text())
+        self.assertNotIn("GITHUB_TOKEN", personal.read_text())
+        self.assertEqual(personal.stat().st_mode & 0o777, 0o600)
+        self.assertTrue((self.home / ".bash/secrets-personal.bash").exists())
+
+    def test_label_in_both_items_publishes_nothing_and_names_the_label(self):
+        self.set_cloud_mode(self.home, "desktop")
+        personal = self.home / ".zsh/secrets-personal.zsh"
+        personal.write_bytes(b"export OLD_PERSONAL=previous\n")
+        self.serve(PRIVATE_SECRETS, private_item("GITHUB_TOKEN", "private-sentinel"))
+        with self.assertRaises(generated.ConfigError) as raised:
+            generated.generate_secrets(self.home)
+        message = str(raised.exception)
+        self.assertIn("GITHUB_TOKEN", message)
+        self.assertIn("both Infra and Private", message)
+        self.assertNotIn("private-sentinel", message)
+        self.assertNotIn("synthetic-token", message)
+        self.assert_original()
+        self.assertEqual(personal.read_bytes(), b"export OLD_PERSONAL=previous\n")
+
+    def test_infra_item_without_useful_label_preserves_files(self):
+        for data in (
+            json.dumps({"fields": []}).encode(),
+            private_item("UNRELATED", "x"),
+        ):
+            self.raw = data
+            with self.subTest(item=data), self.assertRaises(generated.ConfigError):
+                generated.generate_secrets(self.home)
+            self.assert_original()
+
+    def test_non_desktop_modes_never_request_private(self):
+        for mode in (None, "none", "service-account"):
+            (self.fake_dir / "argv.log").write_text("")
+            if mode:
+                self.set_cloud_mode(self.home, mode)
+            generated.generate_secrets(self.home)
+            with self.subTest(mode=mode):
+                self.assertEqual(self.requested(), ["--item " + INFRA_SECRETS])
+        self.assertFalse((self.home / ".zsh/secrets-personal.zsh").exists())
+
+    def test_secrets_never_travel_in_argv_or_output(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            generated.generate_secrets(self.home)
+        self.assertNotIn("synthetic-token", output.getvalue())
+        self.assertNotIn("synthetic-token", "\n".join(self.requested()))
+        self.assertFalse(self.calls)
 
     def test_malformed_or_ambiguous_item_preserves_both_shells(self):
         cases = (
@@ -194,8 +377,8 @@ class GeneratedFiles(unittest.TestCase):
         self,
     ):
         generated.generate_secrets(self.home)
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.calls[0][1:3], ["item", "get"])
+        self.assertEqual(self.requested(), ["--item " + INFRA_SECRETS])
+        self.assertFalse(self.calls)  # no direct op call
         for path in (self.zsh, self.bash):
             text = path.read_text()
             self.assertIn("export GITHUB_TOKEN=synthetic-token", text)
@@ -280,7 +463,7 @@ class GeneratedFiles(unittest.TestCase):
             for value in ("first-generation", "second-generation")
         )
         with patch.object(
-            generated, "op_output", side_effect=lambda _: next(responses)
+            generated, "read_item", side_effect=lambda _: next(responses)
         ):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = [
@@ -322,33 +505,39 @@ def telegram_item(**overrides):
 
 
 @unittest.skipUnless(os.name == "posix", "Unix required")
-class AlertConfig(unittest.TestCase):
-    HEADER = "# Generated from 1Password; refresh with: dotfiles-generated-config alert\n"
+class AlertConfig(FakeSecretRead, unittest.TestCase):
+    HEADER = (
+        "# Generated from 1Password; refresh with: dotfiles-generated-config alert\n"
+    )
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
+        self.install_fake(self.temporary.name)
         self.home = Path(self.temporary.name) / "home"
         self.home.mkdir()
         self.conf = self.home / ".config/agent-alert.conf"
         self.raw = telegram_item()
-        self.fail = False
-        self.calls = []
-        real_run = subprocess.run
+        self._fail = False
 
-        def run(command, **kwargs):
-            if command[0] != "op":
-                return real_run(command, **kwargs)
-            self.calls.append(command)
-            if self.fail:
-                return subprocess.CompletedProcess(
-                    command, 1, stdout=b"leak-out", stderr=b"leak-err"
-                )
-            return subprocess.CompletedProcess(command, 0, stdout=self.raw, stderr=b"")
+    @property
+    def raw(self):
+        return self._raw
 
-        patcher = patch.object(generated.subprocess, "run", side_effect=run)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    @raw.setter
+    def raw(self, data):
+        self._raw = data
+        self.serve(INFRA_TELEGRAM, data)
+
+    @property
+    def fail(self):
+        return self._fail
+
+    @fail.setter
+    def fail(self, value):
+        self._fail = value
+        if value:
+            self.fail_with(INFRA_TELEGRAM, 3)
 
     def generate(self):
         out = io.StringIO()
@@ -363,13 +552,9 @@ class AlertConfig(unittest.TestCase):
         self.conf.write_text(text)
         self.conf.chmod(mode)
 
-    def test_writes_private_valid_file_with_one_op_read(self):
+    def test_writes_private_valid_file_with_one_infra_read(self):
         self.generate()
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(
-            self.calls[0][1:],
-            ["item", "get", "Telegram", "--vault", "Private", "--format=json"],
-        )
+        self.assertEqual(self.requested(), ["--item " + INFRA_TELEGRAM])
         self.assertEqual(self.conf.stat().st_mode & 0o777, 0o600)
         text = self.conf.read_text()
         self.assertTrue(text.startswith(self.HEADER))
@@ -384,7 +569,13 @@ class AlertConfig(unittest.TestCase):
         ):
             self.assertIn(line + "\n", text)
         shell = subprocess.run(
-            ["bash", "-c", '. "$1"; printf %s "$ALERT_TELEGRAM_THREAD_MEDIA"', "x", str(self.conf)],
+            [
+                "bash",
+                "-c",
+                '. "$1"; printf %s "$ALERT_TELEGRAM_THREAD_MEDIA"',
+                "x",
+                str(self.conf),
+            ],
             capture_output=True,
             text=True,
         )
@@ -404,6 +595,7 @@ class AlertConfig(unittest.TestCase):
             self.generate()
         self.assertEqual(self.conf.read_bytes(), before)
         self.assertNotIn("leak", str(raised.exception) + self.output)
+        self.assertNotIn("fake-leak", str(raised.exception) + self.output)
 
     def test_invalid_values_keep_previous_file(self):
         self.write_conf("# old\n")
@@ -438,7 +630,8 @@ class AlertConfig(unittest.TestCase):
         removed = "nt" + "fy"  # split: the end-of-backend grep stays empty
         key = removed.upper()
         self.write_conf(
-            self.HEADER + 'ALERT_BACKEND="%s,telegram"\n' % removed
+            self.HEADER
+            + 'ALERT_BACKEND="%s,telegram"\n' % removed
             + 'ALERT_%s_URL="https://push.example/topic"\n' % key
             + 'ALERT_%s_TOKEN="tk_abc-123"\n' % key
         )
@@ -548,6 +741,203 @@ class RenderedGenerators(unittest.TestCase):
             self.assertNotEqual(second, self.render(text, source))
             self.assertIn("--locked", first)
             self.assertIn("exit 1", first)
+
+
+STUB_GENERATOR = """#!{python}
+import os, sys
+with open(os.path.join(os.environ["STUB_LOG"], "generator.log"), "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\\n")
+sys.exit(int(os.environ.get("STUB_" + sys.argv[1].upper() + "_RC", "0")))
+"""
+
+
+class GenerateSecretsScript(unittest.TestCase):
+    """Render run_onchange_generate-secrets.sh.tmpl in a sandbox source and run it."""
+
+    TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl"
+    TOOLS = ("bash", "sed", "tail", "tr", "grep", "cat", "env")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.chezmoi = shutil.which("chezmoi")
+        if not cls.chezmoi:
+            if os.environ.get("CI"):
+                raise AssertionError("chezmoi is required when CI is set")
+            raise unittest.SkipTest("chezmoi not installed")
+        if os.name != "posix":
+            raise unittest.SkipTest("POSIX required")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.source = self.tmp / "src"
+        (self.source / "dot_local/bin").mkdir(parents=True)
+        (self.source / "dot_private").mkdir()
+        shutil.copytree(ROOT / ".chezmoitemplates", self.source / ".chezmoitemplates")
+        shutil.copy(
+            ROOT / "dot_private/package-layers.json", self.source / "dot_private"
+        )
+        shutil.copy(
+            ROOT / "dot_local/bin/executable_secret-read",
+            self.source / "dot_local/bin",
+        )
+        gen = self.source / "dot_local/bin/executable_dotfiles-generated-config"
+        gen.write_text(STUB_GENERATOR.format(python=sys.executable))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.log = self.tmp / "log"
+        self.log.mkdir()
+        self.opbin = self.tmp / "opbin"
+        self.opbin.mkdir()
+        (self.opbin / "op").write_text("#!/bin/sh\nexit 0\n")
+        (self.opbin / "op").chmod(0o755)
+        self.bare = self.tmp / "bare"  # no op: only what the script needs
+        self.bare.mkdir()
+        for tool in self.TOOLS:
+            found = shutil.which(tool)
+            if found:
+                (self.bare / tool).symlink_to(found)
+        (self.bare / "python3").symlink_to(sys.executable)
+
+    def render(self, data=None, with_op=True):
+        data = {"package_profile": "personal", "machine_profile": "fedora-server", **(data or {})}
+        config = self.tmp / "empty.toml"
+        config.write_text("")
+        env = dict(os.environ)
+        if with_op:
+            env["PATH"] = str(self.opbin) + os.pathsep + env["PATH"]
+        result = subprocess.run(
+            [
+                self.chezmoi, "--config", str(config), "--source", str(self.source),
+                "execute-template", "--override-data", json.dumps(data),
+            ],
+            input=self.TMPL.read_text(),
+            capture_output=True, text=True, encoding="utf-8", timeout=60, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.strip(), "template rendered empty")
+        script = self.tmp / "script.sh"
+        script.write_text(result.stdout)
+        return script, result.stdout
+
+    def run_script(self, script, with_op=True, stdin=subprocess.DEVNULL, **extra):
+        env = {
+            "HOME": str(self.home),
+            "PATH": (str(self.opbin) + os.pathsep if with_op else "") + str(self.bare),
+            "STUB_LOG": str(self.log),
+            **extra,
+        }
+        return subprocess.run(
+            ["bash", str(script)], env=env, stdin=stdin,
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def generator_calls(self):
+        path = self.log / "generator.log"
+        return path.read_text().split() if path.exists() else []
+
+    def test_no_connect_and_no_op_skips_with_message(self):
+        script, _ = self.render()
+        result = self.run_script(script, with_op=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no Connect host and no op", result.stdout)
+        self.assertEqual(self.generator_calls(), [])
+
+    def test_connect_host_set_runs_generator_without_op(self):
+        script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
+        result = self.run_script(script, with_op=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.generator_calls(), ["secrets", "alert"])
+
+    def test_connect_host_secrets_read_failure_is_nonzero(self):
+        script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
+        result = self.run_script(script, with_op=False, STUB_SECRETS_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_connect_host_alert_read_failure_is_nonzero(self):
+        script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
+        result = self.run_script(script, with_op=False, STUB_ALERT_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("agent-alert config NOT generated", result.stdout)
+
+    def test_no_connect_alert_failure_keeps_exit_zero(self):
+        script, _ = self.render()
+        result = self.run_script(script, STUB_ALERT_RC="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("agent-alert config NOT generated", result.stdout)
+
+    def test_no_connect_secrets_failure_stays_nonzero_like_before(self):
+        script, _ = self.render()
+        result = self.run_script(script, STUB_SECRETS_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_mac_pro_skips_alert(self):
+        script, _ = self.render({"machine_profile": "mac-pro"})
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.generator_calls(), ["secrets"])
+
+    def test_header_fingerprint_tracks_secret_read_and_backend_data(self):
+        _, first = self.render()
+        digest = hashlib.sha256(
+            (ROOT / "dot_local/bin/executable_secret-read").read_bytes()
+        ).hexdigest()
+        self.assertIn("# secret-read: " + digest, first)
+        for key in ("op-backend: ", "op_connect_host: ", "op_service_account: "):
+            self.assertIn("# " + key, first)
+        _, other = self.render({"op_connect_host": "https://c.example.ts.net"})
+        self.assertNotEqual(first, other)
+        _, account = self.render({"op_service_account": "svc"})
+        self.assertNotEqual(first, account)
+        _, backend = self.render({"op_backend": "cloud"})
+        self.assertNotEqual(first, backend)
+
+    def test_no_prompt_when_autoupdate_or_without_tty(self):
+        script, _ = self.render()
+        config = self.home / ".config/secret-read/config"
+        config.parent.mkdir(parents=True)
+        config.write_text('OP_CLOUD_MODE="desktop"\n')
+        (self.opbin / "op").write_text("#!/bin/sh\nexit 1\n")  # no account, not signed in
+        no_tty = self.run_script(script)
+        self.assertEqual(no_tty.returncode, 0, no_tty.stderr)
+        self.assertNotIn("Set up now", no_tty.stdout)
+        self.assertNotIn("Connect now", no_tty.stdout)
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        auto = self.run_script(script, stdin=slave, CHEZMOI_AUTOUPDATE="1")
+        self.assertEqual(auto.returncode, 0, auto.stderr)
+        self.assertNotIn("Set up now", auto.stdout)
+        self.assertNotIn("Connect now", auto.stdout)
+        self.assertIn("skipping secrets generation", auto.stdout)
+
+
+class ReadItemLimits(FakeSecretRead, unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.install_fake(tmp.name)
+
+    def test_timeout_raises_config_error_without_chained_context(self):
+        def boom(*args, **kwargs):
+            raise subprocess.TimeoutExpired(args[0], 60)
+
+        with patch.object(generated.subprocess, "run", boom):
+            with self.assertRaises(generated.ConfigError) as ctx:
+                generated.read_item(INFRA_SECRETS)
+        self.assertIn("timed out", str(ctx.exception))
+        self.assertIsNone(ctx.exception.__context__)
+
+    def test_oversize_output_is_refused(self):
+        self.serve(INFRA_SECRETS, b"A" * (generated.MAX_ITEM_BYTES + 1))
+        with self.assertRaises(generated.ConfigError) as ctx:
+            generated.read_item(INFRA_SECRETS)
+        self.assertIn("too large", str(ctx.exception))
+
+    def test_output_at_the_limit_is_accepted(self):
+        self.serve(INFRA_SECRETS, b"A" * generated.MAX_ITEM_BYTES)
+        self.assertEqual(len(generated.read_item(INFRA_SECRETS)), generated.MAX_ITEM_BYTES)
 
 
 if __name__ == "__main__":

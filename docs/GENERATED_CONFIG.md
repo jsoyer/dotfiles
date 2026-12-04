@@ -8,12 +8,25 @@ chezmoi run-on-change script can then retry after the underlying issue is fixed.
 
 ## Shell secrets
 
-Source: the `Shell Secrets` item in the 1Password `Private` vault.
+Sources, read through `secret-read --item` (Connect, service account or desktop
+app; `SECRET_READ_BIN`, else `~/.local/bin/secret-read`, else `PATH`):
+
+- `op://Infra/Shell Secrets` (machine fields, every configured host)
+- `op://Private/Shell Secrets` (personal fields, only on hosts whose
+  `~/.config/secret-read/config` has `OP_CLOUD_MODE=desktop`)
+
+Expected labels, formats and the migration order: [ONEPASSWORD_ITEMS.md](ONEPASSWORD_ITEMS.md).
 
 Targets:
 
-- `~/.zsh/secrets.zsh`
-- `~/.bash/secrets.bash` when `~/.bash` already exists
+- `~/.zsh/secrets.zsh` and `~/.bash/secrets.bash` (when `~/.bash` exists) from Infra
+- `~/.zsh/secrets-personal.zsh` and `~/.bash/secrets-personal.bash` from Private
+
+Each set is published independently: a failure keeps that set's files and the
+command exits 1 after trying the other one. A label present in both items is
+an error naming the label; nothing is published for `secrets`. An Infra item
+with no usable label is an error (file kept). Shell load order of the two files
+is not guaranteed, hence no overlap.
 
 Refresh after editing the vault item with `dotfiles-generated-config secrets`.
 Both target files are rendered from one item read, checked with `bash -n`, and
@@ -24,20 +37,20 @@ the previous files. Backups are not automatically deleted.
 
 ## agent-alert configuration
 
-Source: the `Telegram` item in the 1Password `Private` vault, read once with
-`op item get Telegram --vault Private --format=json`. Fields: `bot-token`,
+Source: the `Telegram` item in the 1Password `Infra` vault, read once with
+`secret-read --item op://Infra/Telegram`. Fields: `bot-token`,
 `chat-id` (both required) and `thread-fleet`, `thread-agents`,
 `thread-chezmoi`, `thread-media` (optional; a missing thread is omitted).
 
 Target: `~/.config/agent-alert.conf` (0600), refreshed with
 `dotfiles-generated-config alert` (also run by the secrets run-on-change
-script when 1Password is connected; a failure there only prints a message and does not stop the step; chezmoi then
-considers the run-on-change script done and will not retry it, so run
-`dotfiles-generated-config alert` (or `agent-alert --configure`) manually).
+script; a failure there prints a message and makes the script exit non-zero so
+chezmoi retries; `dotfiles-generated-config alert` or `agent-alert --configure`
+refresh it manually).
 
 - Values are validated before anything is written (token
   `^[0-9]{6,}:[A-Za-z0-9_-]{30,}$`, chat `^-100[0-9]{5,}$`, thread
-  `^[0-9]{1,10}$`). A failed `op` read or an invalid value leaves the previous
+  `^[0-9]{1,10}$`). A failed `secret-read` or an invalid value leaves the previous
   file untouched. Publication is atomic; no value is ever printed.
 - An existing file without the `# Generated from 1Password` header is copied
   to `agent-alert.conf.bak` (0600) first.

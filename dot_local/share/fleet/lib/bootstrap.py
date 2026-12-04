@@ -57,7 +57,7 @@ import orchestrate  # noqa: E402
 AGENT_DEST = "/usr/local/libexec/fleet-agent"
 SUDOERS_DEST = "/etc/sudoers.d/fleet-agent"
 FORCED = 'restrict,command="%s"' % AGENT_DEST
-OP_ITEM = "op://Private/Fleet"
+OP_ITEM = "op://Infra/Fleet"
 CLOUDFLARED = "/usr/local/bin/cloudflared"
 # Same search path as the agent itself, so both resolve to the same absolute path.
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

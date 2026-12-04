@@ -1365,8 +1365,8 @@ class NotifierMultiChannelTest(unittest.TestCase):
 
 
 class ResolveTelegramTest(unittest.TestCase):
-    CFG = {"token_ref": "op://Private/Telegram/bot-token", "chat_ref": "op://Private/Telegram/chat-id",
-           "thread_ref": "op://Private/Telegram/thread-fleet"}
+    CFG = {"token_ref": "op://Infra/Telegram/bot-token", "chat_ref": "op://Infra/Telegram/chat-id",
+           "thread_ref": "op://Infra/Telegram/thread-fleet"}
 
     def runner(self, values):
         self.asked = []
@@ -1513,7 +1513,7 @@ class ReviewFixRound1Test(unittest.TestCase):
         fake = Path(d) / "fakeop"
         fake.write_text("#!/bin/sh\nhead -c 200000 /dev/zero | tr '\\0' 'A'\n")
         fake.chmod(0o755)
-        out = notify.default_op_runner(["op", "read", "x"], {"FLEET_OP": str(fake)})
+        out = notify.default_op_runner(["op", "read", "op://Infra/X/y"], {"FLEET_OP": str(fake)})
         self.assertLessEqual(len(out), 4096)
         self.assertGreater(len(out), 0)
 
@@ -1524,7 +1524,7 @@ class ReviewFixRound1Test(unittest.TestCase):
         fake.write_text("#!/bin/sh\necho secret\nexit 1\n")
         fake.chmod(0o755)
         with self.assertRaises(OSError):
-            notify.default_op_runner(["op", "read", "x"], {"FLEET_OP": str(fake)})
+            notify.default_op_runner(["op", "read", "op://Infra/X/y"], {"FLEET_OP": str(fake)})
 
     def test_empty_notifier_getattr_raises_attribute_error(self):
         n = notify.Notifier([])
@@ -1565,6 +1565,409 @@ class ReviewFixRound1Test(unittest.TestCase):
             self.assertFalse(ch.send(notify.message("T", 3, [], "B")))
             self.assertEqual(len(ch.pending()), 1)
             self.assertEqual(list((Path(d) / "tq").glob("*.bad")), [])
+
+
+TG_REFS = [
+    "op://Infra/Telegram/bot-token",
+    "op://Infra/Telegram/chat-id",
+    "op://Infra/Telegram/thread-fleet",
+]
+
+
+class SecretReaderBase(unittest.TestCase):
+    """Fake ``secret-read`` executables: they log argv/stdin and never touch a network."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(
+            lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True)
+        )
+        self.addCleanup(notify.clear_secret_cache)
+        notify.clear_secret_cache()
+        self.argv_log = self.tmp / "argv.log"
+        self.stdin_log = self.tmp / "stdin.log"
+
+    def script(self, name, body):
+        path = self.tmp / name
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+        return str(path)
+
+    def fake_secret_read(self, results, rc=0):
+        """Single mode: echoes a value. Batch mode: logs stdin, prints the JSON, exits rc."""
+        payload = self.tmp / "batch.json"
+        payload.write_text(json.dumps(results))
+        return self.script(
+            "secret-read",
+            'echo "$#:$*" >> %s\nif [ "$1" = "--batch" ]; then cat >> %s; cat %s; exit %d; fi\n'
+            'echo "single-value"\n' % (self.argv_log, self.stdin_log, payload, rc),
+        )
+
+    def calls(self):
+        return self.argv_log.read_text().splitlines() if self.argv_log.exists() else []
+
+
+class SecretRunnerOrder(SecretReaderBase):
+    def test_secret_read_override_receives_exactly_the_reference(self):
+        fake = self.fake_secret_read({})
+        out = notify.default_op_runner(
+            ["op", "read", "op://Infra/X/y"],
+            {"FLEET_SECRET_READ": fake, "FLEET_OP": "/nonexistent"},
+        )
+        self.assertEqual(out.strip(), "single-value")
+        self.assertEqual(self.calls(), ["1:op://Infra/X/y"])
+
+    def test_fleet_op_receives_read_and_the_reference(self):
+        fake = self.script("fakeop", 'echo "$#:$*" >> %s\necho v\n' % self.argv_log)
+        notify.default_op_runner(
+            ["op", "read", "op://Infra/X/y"], {"FLEET_OP": fake, "HOME": str(self.tmp)}
+        )
+        self.assertEqual(self.calls(), ["2:read op://Infra/X/y"])
+
+    def test_default_binary_under_home_when_no_override(self):
+        (self.tmp / ".local/bin").mkdir(parents=True)
+        fake = self.fake_secret_read({})
+        os.replace(fake, str(self.tmp / ".local/bin/secret-read"))
+        out = notify.default_op_runner(
+            ["op", "read", "op://Infra/X/y"], {"HOME": str(self.tmp)}
+        )
+        self.assertEqual(out.strip(), "single-value")
+        self.assertEqual(self.calls(), ["1:op://Infra/X/y"])
+
+    def test_path_lookup_when_nothing_else(self):
+        from unittest import mock
+        fake = Path(self.fake_secret_read({}))
+        home = self.tmp / "emptyhome"
+        home.mkdir()
+        path = str(fake.parent) + os.pathsep + os.environ.get("PATH", "")
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            out = notify.default_op_runner(["op", "read", "op://Infra/X/y"], {"HOME": str(home)})
+        self.assertEqual(out.strip(), "single-value")
+
+    def test_failure_message_has_no_reference_or_value(self):
+        fake = self.script("secret-read", "echo leaked-value\nexit 3\n")
+        with self.assertRaises(OSError) as ctx:
+            notify.default_op_runner(
+                ["op", "read", "op://Infra/Secret/ref"], {"FLEET_SECRET_READ": fake}
+            )
+        self.assertNotIn("op://", str(ctx.exception))
+        self.assertNotIn("leaked-value", str(ctx.exception))
+
+    def test_output_cap_applies_to_secret_read(self):
+        fake = self.script("secret-read", "head -c 200000 /dev/zero | tr '\\0' 'A'\n")
+        out = notify.default_op_runner(
+            ["op", "read", "op://Infra/X/y"], {"FLEET_SECRET_READ": fake}
+        )
+        self.assertLessEqual(len(out), notify.OP_OUTPUT_CAP)
+
+    def test_timeout_constant_is_40_and_kills_a_sleeper(self):
+        self.assertEqual(notify.SECRET_TIMEOUT, 40)
+        fake = self.script("secret-read", "exec sleep 30\n")
+        orig = notify.SECRET_TIMEOUT
+        notify.SECRET_TIMEOUT = 0.3
+        self.addCleanup(setattr, notify, "SECRET_TIMEOUT", orig)
+        with self.assertRaises(OSError):
+            notify.default_op_runner(
+                ["op", "read", "op://Infra/X/y"], {"FLEET_SECRET_READ": fake}
+            )
+
+
+class SecretRefValidation(SecretReaderBase):
+    BAD = [
+        "op://Infra/X/y\n--evil",
+        "op://Infra/X y",
+        "--batch",
+        "-op://Infra/X/y",
+        "op://",
+        "op://Infra/X/y\n",
+        "",
+    ]
+
+    def test_runner_rejects_invalid_refs_without_calling_anything(self):
+        fake = self.fake_secret_read({})
+        for bad in self.BAD:
+            with self.assertRaises(OSError) as ctx:
+                notify.default_op_runner(["op", "read", bad], {"FLEET_SECRET_READ": fake})
+            self.assertNotIn("op://", str(ctx.exception))
+        self.assertEqual(self.calls(), [])
+
+    def test_prefetch_drops_invalid_refs_from_stdin_and_marks_them_failed(self):
+        good = TG_REFS[0]
+        fake = self.fake_secret_read({good: {"ok": True, "value": "v0"}})
+        env = {"FLEET_SECRET_READ": fake}
+        notify.prefetch_secrets([good, "op://Infra/X/y\n--evil", "-x"], env)
+        self.assertEqual(self.stdin_log.read_text().split(), [good])
+        self.assertEqual(notify.default_op_runner(["op", "read", good], env).strip(), "v0")
+        with self.assertRaises(OSError):
+            notify.default_op_runner(["op", "read", "-x"], env)
+        self.assertEqual(self.calls(), ["1:--batch"])
+
+    def test_prefetch_with_only_invalid_refs_makes_no_call(self):
+        fake = self.fake_secret_read({})
+        notify.prefetch_secrets(["op://a\nb"], {"FLEET_SECRET_READ": fake})
+        self.assertEqual(self.calls(), [])
+
+    def test_stdin_closed_when_write_raises(self):
+        closed = []
+
+        class Stdin:
+            def write(self, _):
+                raise BrokenPipeError()
+
+            def close(self):
+                closed.append(True)
+
+        class Proc:
+            stdin = Stdin()
+            stdout = None
+
+            def __init__(self, *a, **k):
+                pass
+
+            def poll(self):
+                return 0
+
+            def wait(self):
+                return 0
+
+            def kill(self):
+                pass
+
+        orig = notify.subprocess.Popen
+        notify.subprocess.Popen = Proc
+        self.addCleanup(setattr, notify.subprocess, "Popen", orig)
+        notify._run_capped(["x"], 10, b"data")
+        self.assertEqual(closed, [True])
+
+
+class SecretPrefetch(SecretReaderBase):
+    def env(self, fake):
+        return {"FLEET_SECRET_READ": fake}
+
+    def test_one_batch_call_no_ref_or_value_in_argv_then_served_from_cache(self):
+        results = {r: {"ok": True, "value": "v%d" % i} for i, r in enumerate(TG_REFS)}
+        fake = self.fake_secret_read(results)
+        env = self.env(fake)
+        notify.prefetch_secrets(TG_REFS + [TG_REFS[0]], env)
+        self.assertEqual(self.calls(), ["1:--batch"])
+        self.assertEqual(sorted(self.stdin_log.read_text().split()), sorted(TG_REFS))
+        for i, ref in enumerate(TG_REFS):
+            self.assertEqual(
+                notify.default_op_runner(["op", "read", ref], env).strip(), "v%d" % i
+            )
+        self.assertEqual(self.calls(), ["1:--batch"])  # still exactly one call
+
+    def test_cache_is_in_memory_only_and_cleared(self):
+        fake = self.fake_secret_read({TG_REFS[0]: {"ok": True, "value": "v0"}})
+        notify.prefetch_secrets(TG_REFS[:1], self.env(fake))
+        notify.clear_secret_cache()
+        notify.default_op_runner(["op", "read", TG_REFS[0]], self.env(fake))
+        self.assertEqual(
+            self.calls(), ["1:--batch", "1:" + TG_REFS[0]]
+        )  # unit read: cache gone
+
+    def test_missing_reference_fails_only_its_consumer(self):
+        ha = "op://Infra/Fleet/ha-site-token"
+        results = {r: {"ok": True, "value": "v"} for r in TG_REFS}
+        results[ha] = {"ok": False, "reason": "not-found"}
+        fake = self.fake_secret_read(results, rc=4)
+        env = self.env(fake)
+        notify.prefetch_secrets(TG_REFS + [ha], env)
+        with self.assertRaises(OSError) as ctx:
+            notify.default_op_runner(["op", "read", ha], env)
+        self.assertNotIn("op://", str(ctx.exception))
+        for ref in TG_REFS:
+            self.assertEqual(
+                notify.default_op_runner(["op", "read", ref], env).strip(), "v"
+            )
+        self.assertEqual(
+            self.calls(), ["1:--batch"]
+        )  # no unit read for a batch reference
+
+    def test_global_failure_marks_every_reference_without_retry(self):
+        fake = self.fake_secret_read({}, rc=3)
+        env = self.env(fake)
+        notify.prefetch_secrets(TG_REFS, env)
+        for ref in TG_REFS:
+            with self.assertRaises(OSError):
+                notify.default_op_runner(["op", "read", ref], env)
+        self.assertEqual(self.calls(), ["1:--batch"])
+
+    def test_invalid_json_is_a_global_failure(self):
+        fake = self.script("secret-read", "cat >/dev/null\necho 'not json'\n")
+        notify.prefetch_secrets(TG_REFS, self.env(fake))
+        with self.assertRaises(OSError):
+            notify.default_op_runner(["op", "read", TG_REFS[0]], self.env(fake))
+
+    def test_fleet_op_override_skips_the_batch(self):
+        fake = self.script("fakeop", 'echo "$*" >> %s\necho v\n' % self.argv_log)
+        env = {"FLEET_OP": fake}
+        notify.prefetch_secrets(TG_REFS, env)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(
+            notify.default_op_runner(["op", "read", TG_REFS[0]], env).strip(), "v"
+        )
+        self.assertEqual(self.calls(), ["read " + TG_REFS[0]])
+
+    def test_no_references_no_call(self):
+        fake = self.fake_secret_read({})
+        notify.prefetch_secrets([], self.env(fake))
+        self.assertEqual(self.calls(), [])
+
+    def test_timeout_kills_a_sleeping_batch(self):
+        fake = self.script("secret-read", "exec sleep 30\n")
+        orig = notify.SECRET_TIMEOUT
+        notify.SECRET_TIMEOUT = 0.3
+        self.addCleanup(setattr, notify, "SECRET_TIMEOUT", orig)
+        notify.prefetch_secrets(TG_REFS, self.env(fake))
+        with self.assertRaises(OSError):
+            notify.default_op_runner(["op", "read", TG_REFS[0]], self.env(fake))
+
+    def test_output_cap_64k_is_a_global_failure(self):
+        fake = self.script(
+            "secret-read", "cat >/dev/null\nhead -c 200000 /dev/zero | tr '\\0' 'A'\n"
+        )
+        notify.prefetch_secrets(TG_REFS, self.env(fake))
+        with self.assertRaises(OSError):
+            notify.default_op_runner(["op", "read", TG_REFS[0]], self.env(fake))
+
+
+class RunPrefetch(SecretReaderBase):
+    """One secret-read call per run, whatever the consumers (Telegram, OPNsense, Home Assistant)."""
+
+    DATA = {
+        "telegram": {
+            "token_ref": TG_REFS[0],
+            "chat_ref": TG_REFS[1],
+            "thread_ref": TG_REFS[2],
+        },
+        "hosts": {
+            "fw": {"kind": "opnsense"},
+            "ha1": {"kind": "homeassistant"},
+            "l1": {"kind": "chezmoi-linux"},
+        },
+        "api": {
+            "fw": {
+                "url": "https://fw",
+                "key_ref": "op://Infra/Fleet/opnsense-api-key",
+                "secret_ref": "op://Infra/Fleet/opnsense-api-secret",
+            },
+            "ha1": {"url": "https://ha", "token_ref": "op://Infra/Fleet/ha-site-token"},
+            "ha2": {
+                "url": "https://ha2",
+                "token_ref": "op://Infra/Fleet/ha-other-token",
+            },
+        },
+    }
+
+    def results(self):
+        res = {
+            TG_REFS[0]: {"ok": True, "value": TG_TOKEN},
+            TG_REFS[1]: {"ok": True, "value": TG_CHAT},
+            TG_REFS[2]: {"ok": True, "value": "7"},
+        }
+        res["op://Infra/Fleet/opnsense-api-key"] = {"ok": True, "value": "k"}
+        res["op://Infra/Fleet/opnsense-api-secret"] = {"ok": True, "value": "s"}
+        res["op://Infra/Fleet/ha-site-token"] = {"ok": True, "value": "t"}
+        return res
+
+    def test_refs_are_those_of_the_targets_plus_telegram(self):
+        import orchestrate
+
+        refs = orchestrate.run_secret_refs(self.DATA, {}, ["fw", "ha1", "l1"])
+        self.assertEqual(
+            sorted(refs),
+            sorted(
+                TG_REFS
+                + [
+                    "op://Infra/Fleet/opnsense-api-key",
+                    "op://Infra/Fleet/opnsense-api-secret",
+                    "op://Infra/Fleet/ha-site-token",
+                ]
+            ),
+        )
+
+    def test_env_overrides_drop_the_telegram_references(self):
+        import orchestrate
+
+        env = {
+            "FLEET_TELEGRAM_TOKEN": "x",
+            "FLEET_TELEGRAM_CHAT_ID": "y",
+            "FLEET_TELEGRAM_THREAD_ID": "1",
+        }
+        self.assertEqual(orchestrate.run_secret_refs(self.DATA, env, ["l1"]), [])
+
+    def test_one_call_serves_telegram_opnsense_and_ha(self):
+        import api_opnsense
+        import orchestrate
+
+        fake = self.fake_secret_read(self.results())
+        env = {"FLEET_SECRET_READ": fake}
+        orchestrate.prefetch_run_secrets(self.DATA, env, ["fw", "ha1", "l1"])
+        runner = lambda a: notify.default_op_runner(a, env)  # noqa: E731
+        settings, why = notify.resolve_telegram(self.DATA["telegram"], {}, runner)
+        self.assertIsNotNone(settings, why)
+        ctx = api_opnsense.ApiContext(env=env)
+        self.assertEqual(
+            api_opnsense.read_secret(ctx, "op://Infra/Fleet/opnsense-api-key"), "k"
+        )
+        self.assertEqual(
+            api_opnsense.read_secret(ctx, "op://Infra/Fleet/ha-site-token"), "t"
+        )
+        self.assertEqual(self.calls(), ["1:--batch"])
+
+    def test_failed_batch_is_still_one_call(self):
+        import api_opnsense
+        import orchestrate
+
+        fake = self.fake_secret_read({}, rc=3)
+        env = {"FLEET_SECRET_READ": fake}
+        orchestrate.prefetch_run_secrets(self.DATA, env, ["fw", "ha1"])
+        for ref in TG_REFS:
+            with self.assertRaises(OSError):
+                notify.default_op_runner(["op", "read", ref], env)
+        with self.assertRaises(api_opnsense.ApiError):
+            api_opnsense.read_secret(
+                api_opnsense.ApiContext(env=env), "op://Infra/Fleet/ha-site-token"
+            )
+        self.assertEqual(self.calls(), ["1:--batch"])
+
+    def test_missing_ha_token_skips_ha_but_telegram_alert_goes_out(self):
+        import api_opnsense
+        import orchestrate
+
+        res = self.results()
+        res["op://Infra/Fleet/ha-site-token"] = {"ok": False, "reason": "not-found"}
+        fake = self.fake_secret_read(res, rc=4)
+        env = {"FLEET_SECRET_READ": fake}
+        orchestrate.prefetch_run_secrets(self.DATA, env, ["fw", "ha1"])
+        with self.assertRaises(api_opnsense.ApiError) as ctx:
+            api_opnsense.read_secret(
+                api_opnsense.ApiContext(env=env), "op://Infra/Fleet/ha-site-token"
+            )
+        self.assertNotIn("op://", str(ctx.exception))
+        runner = lambda a: notify.default_op_runner(a, env)  # noqa: E731
+        settings, why = notify.resolve_telegram(self.DATA["telegram"], {}, runner)
+        self.assertIsNotNone(settings, why)
+        calls = []
+        ch = notify.TelegramChannel(
+            settings["token"],
+            settings["chat_id"],
+            settings["thread_id"],
+            self.tmp / "tq",
+            sender=lambda url, form: calls.append(form) or {"ok": True},
+        )
+        self.assertTrue(ch.send(notify.message("T", 4, [], "B")))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.calls(), ["1:--batch"])
+
+    def test_no_reference_in_play_makes_no_call(self):
+        import orchestrate
+
+        fake = self.fake_secret_read({})
+        data = {"hosts": {"l1": {"kind": "chezmoi-linux"}}}
+        orchestrate.prefetch_run_secrets(data, {"FLEET_SECRET_READ": fake}, ["l1"])
+        self.assertEqual(self.calls(), [])
 
 
 if __name__ == "__main__":
