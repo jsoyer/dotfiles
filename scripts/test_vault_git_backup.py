@@ -32,6 +32,9 @@ case " $* " in
   *" push "*)
     if [ -n "${VBT_RACE:-}" ] && [ -f "$VBT_RACE" ]; then bash "$VBT_RACE"; rm -f "$VBT_RACE"; fi ;;
 esac
+if [ -n "${VBT_FAIL:-}" ]; then
+  case " $* " in *"$VBT_FAIL"*) echo "fatal: forced failure" >&2; exit 128 ;; esac
+fi
 exec "$VBT_REALGIT" "$@"
 """
 
@@ -317,6 +320,8 @@ class T(unittest.TestCase):
         for c in calls:
             self.assertIn("ssh -i %s" % k, c)
             self.assertIn("IdentitiesOnly=yes", c)
+            self.assertIn("ControlMaster=no", c)
+            self.assertIn("ControlPath=none", c)
 
     # --- run: happy path, hidden entries, policy -------------------------------
     def test_run_nominal_and_idempotent(self):
@@ -728,6 +733,9 @@ class T(unittest.TestCase):
         self.assertIn(str(kb), (self.b.conf / "jsoyer/backup.env").read_text())
         self.assertNotIn(str(kb), (self.b.conf / "noxys/backup.env").read_text())
         base_b = self.b.head(ob)
+        # init now takes backup-<instance>.lock: the noxys run must leave jsoyer's untouched.
+        lock_b = self.b.state / "backup-jsoyer.lock"
+        stat_b = (lock_b.stat().st_mtime_ns, lock_b.stat().st_ino) if lock_b.exists() else None
         self.b.gitlog.write_text("")
         r = self.b.run("run", "--instance", "noxys")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -735,7 +743,8 @@ class T(unittest.TestCase):
         self.assertEqual(self.b.head(ob), base_b)
         self.assertNotIn(str(vb), self.b.gitlog.read_text())
         self.assertNotIn(str(kb), self.b.gitlog.read_text())
-        self.assertFalse((self.b.state / "backup-jsoyer.lock").exists())
+        self.assertEqual(
+            (lock_b.stat().st_mtime_ns, lock_b.stat().st_ino) if lock_b.exists() else None, stat_b)
         self.assertTrue((self.b.state / "backup-noxys.lock").exists())
         del va
 
@@ -781,6 +790,120 @@ class T(unittest.TestCase):
             self.assertNotIn(PASS, " ".join(a))
             self.assertNotIn(PHRASE, " ".join(a))
         self.assertTrue((self.b.state / "backup-noxys.log").exists())
+
+    # --- review fix round 1 -----------------------------------------------------
+    def test_unknown_argument_value_never_echoed(self):
+        o, v = self.setup_pair()
+        secret = "https://user:TEST-tok@h/r.git"
+        rs = [
+            self.b.run("init", "--instance", "noxys", "--remote=" + secret),
+            self.b.run("init", "--instance", "noxys", secret),
+            self.b.run("run", "--instance", "noxys", "--remote=" + secret),
+            self.b.run("run", "TEST-tok"),
+            self.b.run("--install-timer", "--instance", "noxys", "--x=TEST-tok"),
+            self.b.run("--uninstall-timer", "--instance", "noxys", "TEST-tok"),
+        ]
+        for r in rs:
+            self.assertEqual(r.returncode, 2, r.stderr)
+        out = self.b.all_output(*rs)
+        self.assertNotIn("TEST-tok", out)
+        self.assertNotIn("user:", out)
+        self.assertIn("--remote", rs[0].stderr)
+
+    def _fail_closed(self, fail, label):
+        o, v = self.setup_pair()
+        (v / "a.md").write_text("two\n")
+        base = self.b.head(o)
+        r = self.b.run("run", "--instance", "noxys", VBT_FAIL=fail)
+        self.assertEqual(r.returncode, 4, "%s: %s" % (label, r.stderr))
+        self.assertEqual(self.b.head(o), base, label)
+        self.assertTrue(self.b.alerts(), label)
+        self.assertEqual(self.b.git("diff", "--cached", "--name-only", cwd=v).stdout.strip(), "",
+                         "index must be reset to origin")
+        self.assertFalse(any(" push " in c for c in self.b.gitcalls()), label)
+
+    def test_canary_diff_failure_fails_closed(self):
+        self._fail_closed("--diff-filter=AM", "canary diff")
+
+    def test_mass_deletion_diff_failure_fails_closed(self):
+        self._fail_closed("--diff-filter=D", "mass deletion diff")
+
+    def test_mass_deletion_ls_tree_failure_fails_closed(self):
+        self._fail_closed("ls-tree -r --name-only -z HEAD", "mass deletion ls-tree")
+
+    def test_cached_quiet_error_is_not_a_change(self):
+        o, v = self.setup_pair()
+        (v / "a.md").write_text("two\n")
+        base = self.b.head(o)
+        r = self.b.run("run", "--instance", "noxys", VBT_FAIL="diff --cached --quiet")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertTrue(self.b.alerts())
+        self.assertFalse(any(" commit " in c for c in self.b.gitcalls()))
+
+    def _fake_failing(self, tool, marker):
+        link = self.b.bin / tool
+        real = sh_which(tool)
+        link.unlink()
+        link.write_text('#!/bin/bash\ncase "$*" in *%s*) exit 1 ;; esac\nexec %s "$@"\n' % (marker, real))
+        link.chmod(0o755)
+
+    def test_init_fails_when_backup_env_cannot_be_secured(self):
+        for tool in ("chmod", "mv"):
+            self.setUp()
+            self._fake_failing(tool, "backup.env")
+            o = self.b.origin("noxys", {"a.md": "one\n"})
+            v = self.b.instance("noxys", {"a.md": "one\n"})
+            self.b.key("noxys")
+            r = self.b.init("noxys", o)
+            self.assertEqual(r.returncode, 1, tool + r.stderr)
+            self.assertFalse((self.b.conf / "noxys/backup.env").exists(), tool)
+            self.assertFalse((v / ".git").exists(), tool)
+            self.b.cleanup()
+
+    def test_ssh_url_with_leading_dash_refused(self):
+        o = self.b.origin("noxys", {"a.md": "one\n"})
+        v = self.b.instance("noxys", {"a.md": "one\n"})
+        self.b.key("noxys")
+        for url in ("-oProxyCommand=x@h:p", "-oFoo@host:path", "git@-oFoo:path", "ssh://-oFoo@h/p",
+                    "ssh://git@-h/p", "ssh://-h/p"):
+            r = self.b.run("init", "--instance", "noxys", "--remote", url)
+            self.assertEqual(r.returncode, 4, url)
+            self.assertIn("refusing the remote", r.stderr)
+            self.assertFalse((v / ".git").exists())
+        self.assertFalse(any(" fetch " in c for c in self.b.gitcalls()))
+        del o
+
+    def test_empty_canary_fails_closed(self):
+        o = self.b.origin("noxys", {"a.md": "one\n"})
+        v = self.b.instance("noxys", {"a.md": "one\n"}, passphrase="", password="")
+        self.b.key("noxys")
+        r = self.b.init("noxys", o)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("canary", r.stderr)
+        self.assertFalse((v / ".git").exists())
+        # run with a good init, then the secrets vanish from settings.json
+        o2, v2 = self.setup_pair(name="other")
+        (self.b.conf / "other/settings.json").write_text(json.dumps({"couchDB_USER": "u"}))
+        (v2 / "a.md").write_text("two\n")
+        base = self.b.head(o2)
+        r = self.b.run("run", "--instance", "other")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o2), base)
+        self.assertTrue(self.b.alerts())
+
+    def test_init_busy_lock_exits_1(self):
+        o = self.b.origin("noxys", {"a.md": "one\n"})
+        v = self.b.instance("noxys", {"a.md": "one\n"})
+        self.b.key("noxys")
+        self.b.state.mkdir(parents=True, exist_ok=True)
+        with open(str(self.b.state / "backup-noxys.lock"), "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            r = self.b.init("noxys", o)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertRegex(r.stderr.lower(), r"busy")
+        self.assertFalse((v / ".git").exists())
+        self.assertEqual(self.b.init("noxys", o).returncode, 0)
 
 
 if __name__ == "__main__":

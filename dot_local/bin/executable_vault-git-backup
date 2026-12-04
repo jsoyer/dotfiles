@@ -94,6 +94,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+bad_arg() { # bad_arg CONTEXT ARG — never echoes the value (it may carry credentials)
+  local a="$2"
+  case "$a" in
+    -*) a="${a%%=*}"; err "$1: unknown option '$a'" ;;
+    *) err "$1: unexpected argument" ;;
+  esac
+  exit 2
+}
+
 valid_name() {
   case "$1" in
     ''|.*|-*|*[!A-Za-z0-9._-]*) return 1 ;;
@@ -195,6 +204,8 @@ with open(os.environ["OUT"], "w", encoding="utf-8") as out:
     for v in vals:
         out.write(v + "\n")
 ' || { err "settings.json of '$INSTANCE' is unreadable: the secret canary cannot run"; return 4; }
+  [ -s "$CANARY_FILE" ] \
+    || { err "settings.json of '$INSTANCE' holds no secret value: the secret canary would be empty"; return 4; }
   return 0
 }
 
@@ -218,9 +229,9 @@ init_fail() { # init_fail CODE MESSAGE
 }
 
 check_remote_url() { # 0 = acceptable; never echoes the URL
-  local url="$1" auth user
+  local url="$1" auth user host
   case "$url" in
-    ''|*[[:space:]]*) return 1 ;;
+    ''|-*|*[[:space:]]*) return 1 ;;
     https://*)
       auth="${url#https://}"; auth="${auth%%/*}"
       case "$auth" in *@*) return 1 ;; esac
@@ -228,7 +239,12 @@ check_remote_url() { # 0 = acceptable; never echoes the URL
     ssh://*)
       auth="${url#ssh://}"; auth="${auth%%/*}"
       case "$auth" in
-        *@*) user="${auth%%@*}"; case "$user" in *:*) return 1 ;; esac ;;
+        -*) return 1 ;;
+        *@*)
+          user="${auth%%@*}"
+          case "$user" in *:*|-*) return 1 ;; esac
+          host="${auth#*@}"
+          case "$host" in -*) return 1 ;; esac ;;
       esac
       [ -n "$auth" ] ;;
     file://*|/*)
@@ -236,7 +252,9 @@ check_remote_url() { # 0 = acceptable; never echoes the URL
     *://*) return 1 ;;
     *@*:*)
       user="${url%%@*}"
-      case "$user" in ''|*:*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+      case "$user" in ''|-*|*:*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+      host="${url#*@}"; host="${host%%:*}"
+      case "$host" in ''|-*) return 1 ;; esac
       return 0 ;;
     *) return 1 ;;
   esac
@@ -265,7 +283,7 @@ validate_key() { # validate_key PATH — 0600 regular file, outside the vault, p
 
 export_ssh_key() {
   [ -n "$KEY" ] || return 0
-  GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes"
+  GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ControlMaster=no -o ControlPath=none"
   export GIT_SSH_COMMAND
 }
 
@@ -329,7 +347,7 @@ cmd_init() {
       --remote) remote="${2:-}"; shift 2 || exit 2 ;;
       --branch) BRANCH="${2:-}"; shift 2 || exit 2 ;;
       --ssh-key) keyopt="${2:-}"; shift 2 || exit 2 ;;
-      *) err "init: unknown argument '$1'"; exit 2 ;;
+      *) bad_arg init "$1" ;;
     esac
   done
   valid_name "$INSTANCE" || { err "init: --instance NAME is required"; exit 2; }
@@ -337,6 +355,9 @@ cmd_init() {
   valid_branch "$BRANCH" || { err "init: invalid --branch"; exit 2; }
   init_tmp
   prepare_state
+  command -v flock >/dev/null 2>&1 || { err "flock is required"; exit 1; }
+  exec 9> "$STATE_ROOT/backup-$INSTANCE.lock"
+  flock -n 9 || { err "init: a backup pass or another init is busy for '$INSTANCE', retry later"; exit 1; }
   load_instance
   [ -n "$(find "$VAULT" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -n 1)" ] \
     || { err "the vault of '$INSTANCE' is empty: bootstrap it first (livesync-setup)"; exit 4; }
@@ -379,8 +400,9 @@ cmd_init() {
     printf 'BACKUP_BRANCH=%s\n' "$BRANCH"
     [ -z "$KEY" ] || printf 'VAULT_BACKUP_SSH_KEY=%s\n' "$KEY"
   } > "$CONF_ROOT/$INSTANCE/backup.env.tmp" || init_fail 1 "cannot write backup.env"
-  chmod 600 "$CONF_ROOT/$INSTANCE/backup.env.tmp"
-  mv -f "$CONF_ROOT/$INSTANCE/backup.env.tmp" "$CONF_ROOT/$INSTANCE/backup.env"
+  chmod 600 "$CONF_ROOT/$INSTANCE/backup.env.tmp" || init_fail 1 "cannot secure backup.env"
+  mv -f "$CONF_ROOT/$INSTANCE/backup.env.tmp" "$CONF_ROOT/$INSTANCE/backup.env" \
+    || init_fail 1 "cannot install backup.env"
   say "init: '$INSTANCE' is ready (index = origin/$BRANCH, vault untouched)"
 }
 
@@ -443,7 +465,8 @@ canary_index() { # canary on the files added or modified in the index; prints hi
   local rc
   : > "$TMPD/hits"
   [ -s "$CANARY_FILE" ] || return 0
-  git_v diff --cached --no-renames --name-only --diff-filter=AM -z | tr '\0' '\n' | LC_ALL=C sort > "$TMPD/changed"
+  git_v diff --cached --no-renames --name-only --diff-filter=AM -z > "$TMPD/changed0" 2>/dev/null || return 2
+  tr '\0' '\n' < "$TMPD/changed0" | LC_ALL=C sort > "$TMPD/changed" || return 2
   [ -s "$TMPD/changed" ] || return 0
   git_v grep --cached -l -z -F -f "$CANARY_FILE" -- > "$TMPD/hits0" 2>/dev/null
   rc=$?
@@ -456,9 +479,14 @@ canary_index() { # canary on the files added or modified in the index; prints hi
 # Mass deletion guard. Prints a reason (counts only) and returns 1 when it trips.
 mass_deletion() {
   local d t
-  git_v diff --cached --no-renames --name-only --diff-filter=D -z | tr '\0' '\n' \
+  if ! git_v diff --cached --no-renames --name-only --diff-filter=D -z > "$TMPD/del0" 2>/dev/null \
+    || ! git_v ls-tree -r --name-only -z HEAD > "$TMPD/tracked0" 2>/dev/null; then
+    printf 'mass deletion guard: git could not list the deleted and tracked files'
+    return 1
+  fi
+  tr '\0' '\n' < "$TMPD/del0" \
     | { grep -vE '(^|/)\.' || true; } | { grep -vxF -f "$POLRM" || true; } > "$TMPD/del"
-  git_v ls-tree -r --name-only -z HEAD | tr '\0' '\n' \
+  tr '\0' '\n' < "$TMPD/tracked0" \
     | { grep -vE '(^|/)\.' || true; } | { grep -vxF -f "$POLRM" || true; } > "$TMPD/tracked"
   d="$(wc -l < "$TMPD/del" | tr -d ' ')"
   t="$(wc -l < "$TMPD/tracked" | tr -d ' ')"
@@ -503,7 +531,7 @@ cmd_run() {
     case "$1" in
       --instance) INSTANCE="${2:-}"; shift 2 || exit 2 ;;
       --dry-run) dry=1; shift ;;
-      *) err "run: unknown argument '$1'"; exit 2 ;;
+      *) bad_arg run "$1" ;;
     esac
   done
   [ -n "$INSTANCE" ] || INSTANCE="$(single_instance)"
@@ -566,10 +594,12 @@ cmd_run() {
     guard_fail "$msg. Nothing was committed (index reset to origin)."
   fi
   # 7. nothing to commit
-  if git_v diff --cached --quiet; then
-    say "'$INSTANCE': nothing to back up"
-    exit 0
-  fi
+  git_v diff --cached --quiet
+  case $? in
+    0) say "'$INSTANCE': nothing to back up"; exit 0 ;;
+    1) ;;
+    *) reset_to_origin; alert "git could not compare the index with origin for '$INSTANCE'"; exit 1 ;;
+  esac
   n="$(git_v diff --cached --name-only | wc -l | tr -d ' ')"
   if [ "$dry" = 1 ]; then
     say "dry run: $n path(s) would be committed to origin/$BRANCH"
@@ -601,7 +631,7 @@ timer_instance_arg() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --instance) INSTANCE="${2:-}"; shift 2 || exit 2 ;;
-      *) err "unknown argument '$1'"; exit 2 ;;
+      *) bad_arg timer "$1" ;;
     esac
   done
   valid_name "$INSTANCE" || { err "--instance NAME is required"; exit 2; }
