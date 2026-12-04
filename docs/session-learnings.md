@@ -255,3 +255,10 @@
 - PRs from base `2ad80273` (rollback point): #110 `feat/op-connect-b3` (merge gated on G8), #111 `feat/livesync-b3`, #112 `docs/session-learnings-batch3`. No shared files between #110 and #111.
 - Local gate before push: `git diff --check` clean on both, Python compile OK (9 + 3 files), shellcheck -S warning OK (5 livesync scripts). Full suites were run by the orchestrators (see entries above).
 - Phase: waiting for CI, then for the user to merge on GitHub (merge = fleet rollout).
+
+## 2026-12-04 — Batch 3 re-run (second session)
+- A later `/plan-build-test` session did not see this log's batch 3 entries (still on its unmerged PR #112) and relaunched both orchestrators. They found the finished branches and only re-ran the checks: same tips (e444cf46, 788be5e2), no new commits; tests again green (fleet 669, generated_config 47, daemon 96, vault_git_backup 40, cli 77, update 100, settings 33).
+- [WORKFLOW] Until the session-notes PR is merged, its entries are not on main: Phase 0 must also check `gh pr list` and `git log origin/main..origin/feat/*` before running a batch.
+- [ENV] Root INVARIANTS.md L30/L46 run `python3 -m pytest`; under `bash -c`, `python3` is linuxbrew 3.15 without pytest (`uvx pytest` passes, 81). Switch them to `uvx pytest` in Sprint 5?
+- [ENV] The Bash tool runs zsh: unquoted `$var` lists don't word-split, and `"$py"` holding "uvx --python 3.9 python" is one command name. Use `bash -c` or arrays.
+- Open (user), extra: `scripts/test_happy_setup.py` named in livesync S3 spec no longer exists (Happy retired); empty `secrets-personal.*` when the Private item has no useful labels (low).
