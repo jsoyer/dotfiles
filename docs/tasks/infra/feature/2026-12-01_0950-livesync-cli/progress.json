@@ -50,7 +50,7 @@
       "id": 3,
       "file": "sprints/03-demon-linux-agentsvc.md",
       "title": "Mode démon Linux et agentsvc",
-      "status": "in_progress",
+      "status": "complete",
       "depends_on": [
         1,
         2
@@ -60,13 +60,19 @@
       "branch": "feat/livesync-b3",
       "merged": false,
       "pr90_reuse": [],
-      "sprint_branch": "sprint/livesync-s3"
+      "sprint_branch": "sprint/livesync-s3 (+ -fix1, deleted after merge)",
+      "review": "NEEDS CHANGES -> 1 fix round (no BLOCKING; HIGH fixed); LOW items open in Agent Notes",
+      "completed_tasks": "16/16",
+      "acceptance_criteria": "9/9 (local scope; test_happy_setup.py retired)",
+      "merge_commit": "d6e0f483",
+      "fix_merge_commit": "331eed70",
+      "verification": "local only: daemon 96, cli 77, update 100, settings 33 OK on py3 and py3.9; t3_paseo 32; shellcheck, bash -n, diff --check, systemd-analyze verify clean; in-scope INVARIANTS green. Not verified: real systemd/linger/CouchDB/Node fetch"
     },
     {
       "id": 4,
       "file": "sprints/04-sauvegarde-github.md",
       "title": "Sauvegarde GitHub unique (vault-git-backup)",
-      "status": "in_progress",
+      "status": "complete",
       "depends_on": [
         1,
         2
@@ -76,7 +82,13 @@
       "branch": "feat/livesync-b3",
       "merged": false,
       "pr90_reuse": [],
-      "sprint_branch": "sprint/livesync-s4"
+      "sprint_branch": "sprint/livesync-s4 (+ -fix1, deleted after merge)",
+      "review": "NEEDS CHANGES -> 1 fix round (no BLOCKING; HIGH fixed); LOW items open in Agent Notes",
+      "completed_tasks": "20/20",
+      "acceptance_criteria": "7/7 (local scope)",
+      "merge_commit": "91e95f17",
+      "fix_merge_commit": "58b9834d",
+      "verification": "local only: 40 tests OK on py3 and py3.9 (real git, local bare repos); shellcheck, greps, bash 3.2 grep clean. Not verified: real GitHub push, deploy keys, anti force-push rule, timer"
     },
     {
       "id": 5,
