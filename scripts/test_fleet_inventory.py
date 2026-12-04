@@ -568,9 +568,9 @@ class FleetWrapper(unittest.TestCase):
 
 
 TG_BLOCK = {
-    "token_ref": "op://Private/Telegram/bot-token",
-    "chat_ref": "op://Private/Telegram/chat-id",
-    "thread_ref": "op://Private/Telegram/thread-fleet",
+    "token_ref": "op://Infra/Telegram/bot-token",
+    "chat_ref": "op://Infra/Telegram/chat-id",
+    "thread_ref": "op://Infra/Telegram/thread-fleet",
 }
 
 
@@ -588,7 +588,7 @@ class TelegramBlock(unittest.TestCase):
         # The key is built at runtime so the repo-wide end-of-backend grep stays empty.
         removed = inv.REMOVED_NOTIFY_KEY
         self.assertEqual(removed, "nt" + "fy")
-        block = {"url": "https://push.example", "topic": "fleet", "token_ref": "op://Private/Fleet/t"}
+        block = {"url": "https://push.example", "topic": "fleet", "token_ref": "op://Infra/Fleet/t"}
         out = problems({"a": host()}, telegram=dict(TG_BLOCK), **{removed: block})
         self.assertEqual(out, ["%s: removed, use telegram (see docs/FLEET.md)" % removed])
 

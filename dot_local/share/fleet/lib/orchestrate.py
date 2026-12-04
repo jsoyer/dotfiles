@@ -776,6 +776,47 @@ def _tokens(args: argparse.Namespace) -> Optional[List[str]]:
     return given if (given or getattr(args, "label", None) is not None) else None
 
 
+_TELEGRAM_OVERRIDES = (
+    ("token_ref", "FLEET_TELEGRAM_TOKEN"),
+    ("chat_ref", "FLEET_TELEGRAM_CHAT_ID"),
+    ("thread_ref", "FLEET_TELEGRAM_THREAD_ID"),
+)
+
+
+def run_secret_refs(
+    data: Dict[str, Any], env: Dict[str, str], aliases: Sequence[str]
+) -> List[str]:
+    """The ``op://`` references a run may read: Telegram's (unless overridden by env) and the
+    ``*_ref`` of the API-only hosts among the targets. Deduplicated, in a stable order."""
+    refs: List[str] = []
+    tcfg = data.get("telegram") or {}
+    for key, override in _TELEGRAM_OVERRIDES:
+        if not env.get(override) and isinstance(tcfg.get(key), str):
+            refs.append(tcfg[key])
+    hosts = data.get("hosts") or {}
+    for alias in aliases:
+        host = hosts.get(alias) or {}
+        if host.get("kind") not in API_KINDS or host.get("ssh_user"):
+            continue
+        params = (data.get("api") or {}).get(alias)
+        if isinstance(params, dict):
+            refs.extend(
+                v
+                for k, v in sorted(params.items())
+                if k.endswith("_ref") and isinstance(v, str)
+            )
+    return list(dict.fromkeys(r for r in refs if r.startswith("op://")))
+
+
+def prefetch_run_secrets(
+    data: Dict[str, Any], env: Dict[str, str], aliases: Sequence[str]
+) -> None:
+    """One ``secret-read --batch`` for the whole run (never called for --dry-run)."""
+    refs = run_secret_refs(data, env, aliases)
+    if refs:
+        notify.prefetch_secrets(refs, env)
+
+
 def _make_notifier(data: Dict[str, Any], st: "fstate.State", env: Dict[str, str],
                    err: Any) -> Optional["notify.Notifier"]:
     """Built only when a notification may actually be sent (never for --dry-run: no `op read`).
@@ -922,8 +963,11 @@ def main(
         return 1
 
     st = fstate.State(fstate.default_root(env), master)
-    return _run_command(args, data, st, master, aliases, selector_text, transport, notifier, env,
-                        out, err, sleep, confirm)
+    try:
+        return _run_command(args, data, st, master, aliases, selector_text, transport, notifier, env,
+                            out, err, sleep, confirm)
+    finally:
+        notify.clear_secret_cache()
 
 
 def _sync_holds(transport: Any, data: Dict[str, Any], master: str, err: Any) -> int:
@@ -1001,8 +1045,10 @@ def _run_command(args, data, st, master, aliases, selector_text, transport, noti
         return 0
 
     if args.cmd == "notify-test":
+        prefetch_run_secrets(data, env, [])
         return _notify_test(args.event, master, notifier or _make_notifier(data, st, env, err), out, err)
     if args.cmd == "reminder":
+        prefetch_run_secrets(data, env, [])
         notifier = notifier or _make_notifier(data, st, env, err)
         if notifier is None:
             return 1
@@ -1021,6 +1067,7 @@ def _run_command(args, data, st, master, aliases, selector_text, transport, noti
         err.write("fleet: another run in progress\n")
         return 3
     try:
+        prefetch_run_secrets(data, env, aliases)
         notifier = notifier or _make_notifier(data, st, env, err)
         orch = Orchestrator(data, st, master, transport, notifier, opts)
         if args.cmd == "up":

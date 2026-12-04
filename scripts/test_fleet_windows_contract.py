@@ -542,7 +542,27 @@ class StaticBootstrap(unittest.TestCase):
 
     def test_no_secret_handling(self):
         for word in ("op read", "op://", "Invoke-RestMethod", "password"):
-            self.assertNotIn(word, BOOT.replace("op://Private/Fleet/public-key-<master>", ""), word)
+            self.assertNotIn(word, BOOT.replace("op://Infra/Fleet/public-key-<master>", ""), word)
+
+    def test_only_the_public_key_comment_mentions_a_reference(self):
+        self.assertIn("op://Infra/Fleet/public-key-<master>", BOOT)
+        self.assertEqual(BOOT.count("op://"), 1)
+
+
+FORBIDDEN_1PASSWORD = ("op read", "op.exe", "op item", "OP_CONNECT", "OP_SERVICE_ACCOUNT",
+                       "secret-read", "/v1/vaults")
+
+
+class NoOnePasswordInWindowsAgents(unittest.TestCase):
+    """Windows agents never read 1Password: only the TELEGRAM_TOKEN_FILE carries the token."""
+
+    def test_forbidden_patterns_absent_from_both_scripts(self):
+        for name, src in (("fleet-agent.ps1", AGENT), ("fleet-bootstrap.ps1", BOOT)):
+            for word in FORBIDDEN_1PASSWORD:
+                self.assertNotIn(word, src, "%s mentions %r" % (name, word))
+
+    def test_agent_has_no_reference_at_all(self):
+        self.assertNotIn("op://", AGENT)
 
 
 def function_body_of(src, name):

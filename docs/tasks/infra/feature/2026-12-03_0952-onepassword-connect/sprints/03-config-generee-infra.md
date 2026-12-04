@@ -87,31 +87,42 @@ Le générateur l'appelle par le chemin `SECRET_READ_BIN` (env) sinon
 
 ## Tasks
 
-- [ ] Tests d'abord (`scripts/test_generated_config.py`) : faux `secret-read` dans un `PATH` de bac à sable, qui sert des JSON d'éléments ou sort en 3/4.
-- [ ] Remplacer `op_output(["item","get",…,"--vault","Private",…])` par un appel `secret-read --item` (sortie plafonnée, stderr jeté, `timeout`).
-- [ ] Scinder `generate_secrets` : Infra ⇒ `secrets.*` ; Private (postes) ⇒ `secrets-personal.*` ; détection des doublons.
-- [ ] Passer `generate_alert` sur `op://Infra/Telegram`.
-- [ ] Mettre à jour le script `run_onchange_generate-secrets.sh.tmpl` (condition, empreinte, flux).
-- [ ] Ignorer les fichiers `secrets-personal` dans `.chezmoiignore.tmpl`.
-- [ ] Mettre à jour `docs/GENERATED_CONFIG.md`.
+- [x] Tests d'abord (`scripts/test_generated_config.py`) : faux `secret-read` dans un `PATH` de bac à sable, qui sert des JSON d'éléments ou sort en 3/4.
+- [x] Remplacer `op_output(["item","get",…,"--vault","Private",…])` par un appel `secret-read --item` (sortie plafonnée, stderr jeté, `timeout`).
+- [x] Scinder `generate_secrets` : Infra ⇒ `secrets.*` ; Private (postes) ⇒ `secrets-personal.*` ; détection des doublons.
+- [x] Passer `generate_alert` sur `op://Infra/Telegram`.
+- [x] Mettre à jour le script `run_onchange_generate-secrets.sh.tmpl` (condition, empreinte, flux).
+- [x] Ignorer les fichiers `secrets-personal` dans `.chezmoiignore.tmpl`.
+- [x] Mettre à jour `docs/GENERATED_CONFIG.md`.
 
 ## Acceptance Criteria
 
-- [ ] Faux `secret-read` en échec (code 3) ⇒ `secrets.zsh`, `secrets-personal.zsh` et `agent-alert.conf` existants **identiques** (hash avant/après), code de sortie 1, aucun fichier temporaire restant.
-- [ ] Succès Infra + échec Private ⇒ `secrets.zsh` mis à jour, `secrets-personal.zsh` conservé, code 1.
-- [ ] Étiquette dans les deux éléments ⇒ aucun des deux fichiers modifié, message nommant l'étiquette, sans valeur.
-- [ ] Élément Infra sans étiquette utile ⇒ fichier conservé, code 1.
-- [ ] Hôte `OP_CLOUD_MODE=none` ou `service-account` ⇒ `Private` jamais demandé (le faux `secret-read` enregistre ses arguments).
-- [ ] `alert` lit `op://Infra/Telegram` ; aucun appel à `op` direct ni `--vault Private` dans le générateur pour `secrets`/`alert` (`ssh` macOS inchangé).
-- [ ] Aucun secret dans argv des faux binaires ni dans stdout/stderr du générateur (chaînes sentinelles).
-- [ ] Le modèle `run_onchange_generate-secrets.sh.tmpl` passe `bash -n` une fois rendu pour un profil `rpi` (Connect configuré, sans `op`) et `mac-personal`.
+- [x] Faux `secret-read` en échec (code 3) ⇒ `secrets.zsh`, `secrets-personal.zsh` et `agent-alert.conf` existants **identiques** (hash avant/après), code de sortie 1, aucun fichier temporaire restant.
+- [x] Succès Infra + échec Private ⇒ `secrets.zsh` mis à jour, `secrets-personal.zsh` conservé, code 1.
+- [x] Étiquette dans les deux éléments ⇒ aucun des deux fichiers modifié, message nommant l'étiquette, sans valeur.
+- [x] Élément Infra sans étiquette utile ⇒ fichier conservé, code 1.
+- [x] Hôte `OP_CLOUD_MODE=none` ou `service-account` ⇒ `Private` jamais demandé (le faux `secret-read` enregistre ses arguments).
+- [x] `alert` lit `op://Infra/Telegram` ; aucun appel à `op` direct ni `--vault Private` dans le générateur pour `secrets`/`alert` (`ssh` macOS inchangé).
+- [x] Aucun secret dans argv des faux binaires ni dans stdout/stderr du générateur (chaînes sentinelles).
+- [x] Le modèle `run_onchange_generate-secrets.sh.tmpl` passe `bash -n` une fois rendu pour un profil `rpi` (Connect configuré, sans `op`) et `mac-personal`.
 
 ## Verification
 
-- [ ] `python3 scripts/test_generated_config.py`
-- [ ] `python3 scripts/test_chezmoi_consistency.py`
-- [ ] `! grep -nE -- '--vault", "Private", "--format' dot_local/bin/executable_dotfiles-generated-config`
+- [x] `python3 scripts/test_generated_config.py`
+- [x] `python3 scripts/test_chezmoi_consistency.py`
+- [x] `! grep -nE -- '--vault", "Private", "--format' dot_local/bin/executable_dotfiles-generated-config`
 
 ## Agent Notes
 
-(Rempli par l'exécutant.)
+- Decisions: `read_item` runs secret-read (SECRET_READ_BIN > ~/.local/bin > PATH; via sys.executable if not executable), stderr discarded, 60 s timeout, 1 MiB cap, errors raised outside except. Infra with no useful label leaves infra unset (fixes a draft bug that published an empty file). Alert failure in the chezmoi script now sets exit 1 so chezmoi retries (was: message only). Without Connect, op account/whoami checks stay, prompts only for OP_CLOUD_MODE=desktop in a TTY outside autoupdate.
+- Assumptions: OP_CLOUD_MODE read from ~/.config/secret-read/config (🟢). Private item with 0 labels still publishes an empty personal file (🟡, spec only protects Infra).
+- Not verifiable here: live 1Password/Connect reads; real chezmoi apply on hosts.
+- No files outside boundaries needed.
+
+### Fix round 1 (code review, orchestrator)
+
+- Added `GenerateSecretsScript` tests: the template is rendered with `chezmoi execute-template --override-data` and run with stubs (skip without Connect/op, non-zero on Connect read failure, fingerprint lines, mac-pro skips `alert`, no prompt under `CHEZMOI_AUTOUPDATE=1` or without TTY). A real interactive TTY prompt is not tested.
+- `alert` failure exits non-zero only when `op_connect_host` is set (spec); without Connect it prints and exits 0 as on origin/main. A `secrets` failure still propagates on every host (unchanged from origin/main).
+- `ReadItemLimits` tests: timeout (patched `subprocess.run`, the 60 s value is hard-coded), oversize > 1 MiB, exactly at limit.
+- Documented in `docs/GENERATED_CONFIG.md`: when Infra is unreadable the duplicate-label check cannot run, so the personal file may shadow a stale Infra value (publications stay independent per spec).
+- Open: a Private item with zero useful labels still publishes an empty `secrets-personal.*` (spec protects only Infra).

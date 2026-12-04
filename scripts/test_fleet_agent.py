@@ -862,12 +862,25 @@ class InstallScript(unittest.TestCase):
         )
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
         self.script = self.root / "install.sh"
-        self.script.write_text(rendered.stdout)
+        self.rendered = rendered.stdout
+        # The installer reads keys through secret-read: point it at a stub (a python3 script,
+        # like the real file, which is run as `python3 "$SECRET_READ" <ref>`).
+        self.secret_read = self.root / "secret-read"
+        self.secret_read.write_text(
+            "import os, sys\n"
+            "log = os.path.join(os.environ['STUB_DIR'], 'secret-read.log')\n"
+            "open(log, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "path = os.path.join(os.environ['STUB_DIR'], 'op-' + os.path.basename(sys.argv[1]))\n"
+            "if not os.path.isfile(path):\n"
+            "    sys.exit(4)\n"
+            "sys.stdout.write(open(path).read())\n")
+        lines = [ln for ln in self.rendered.splitlines() if ln.startswith("SECRET_READ=")]
+        self.assertEqual(len(lines), 1)
+        self.script.write_text(self.rendered.replace(lines[0], 'SECRET_READ="%s"' % self.secret_read))
         self._stub("sudo", 'echo "sudo $*" >> "$STUB_DIR/sudo.log"\n'
                            'case "$1" in cmp) exit 1 ;; stat) echo "root:root 755" ;; esac\nexit 0\n')
         self._stub("loginctl", 'echo "loginctl $*" >> "$STUB_DIR/sudo.log"\necho no\n')
-        self._stub("op", 'echo "op $*" >> "$STUB_DIR/op.log"\n'
-                         'f="$STUB_DIR/op-$(basename "$2")"\n[ -f "$f" ] && { cat "$f"; exit 0; }\nexit 1\n')
+        self._stub("op", 'echo "op $*" >> "$STUB_DIR/op.log"\nexit 1\n')   # must never be called
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", HOME=str(self.home),
                         STUB_DIR=str(self.root))
 
@@ -964,6 +977,34 @@ class InstallScript(unittest.TestCase):
         self.assertNotIn("retentee au prochain changement de l'agent", header)
         self.assertIn("run_onchange", header)
         self.assertIn("scriptState", header)
+
+    def test_keys_are_read_through_secret_read_from_the_infra_vault_never_op(self):
+        (self.root / "op-public-key-diabolo").write_text(self.KEY_A + "\n")
+        (self.root / "op-public-key-penelope").write_text(self.KEY_B + "\n")
+        self.run_script()
+        reads = (self.root / "secret-read.log").read_text().split("\n")
+        self.assertIn("op://Infra/Fleet/public-key-diabolo", reads)
+        self.assertIn("op://Infra/Fleet/public-key-penelope", reads)
+        self.assertFalse((self.root / "op.log").exists(), "the op CLI must not be called")
+        self.assertNotIn("op read", self.rendered)
+        self.assertNotIn("op://" + "Private", self.rendered)
+
+    def test_header_carries_the_secret_read_fingerprint_and_backend(self):
+        header = self.rendered.split("set -uo pipefail")[0]
+        self.assertRegex(header, r"secret sha256: [0-9a-f]{64}")
+        self.assertRegex(header, r"secret-read configure : backend=(auto|connect|cloud)")
+        self.assertNotIn("1Password CLI present", header)
+
+    def test_missing_secret_read_skips_the_keys_and_keeps_authorized_keys(self):
+        ssh = self.home / ".ssh"
+        ssh.mkdir()
+        (ssh / "authorized_keys").write_text("ssh-ed25519 AAAAUSER user@laptop\n")
+        lines = [ln for ln in self.rendered.splitlines() if ln.startswith("SECRET_READ=")]
+        self.script.write_text(self.rendered.replace(lines[0], 'SECRET_READ="%s/absent"' % self.root))
+        proc = self.run_script()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("secret-read", proc.stderr)
+        self.assertEqual(self.ak(), "ssh-ed25519 AAAAUSER user@laptop\n")
 
     def test_unreadable_key_keeps_the_existing_line(self):
         ssh = self.home / ".ssh"

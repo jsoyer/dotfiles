@@ -9,9 +9,10 @@
 #      session SSH : la MAJ detachee ne s'arrete pas si la connexion saute)
 #   3. ~/.ssh/authorized_keys          une ligne par master :
 #        restrict,command="/usr/local/libexec/fleet-agent" <cle publique> fleet-master-<master>
-#      Les cles PUBLIQUES viennent de 1Password, item "Fleet", champs
-#      public-key-<master>. Sans `op` (ou sans acces), cette etape est sautee
-#      avec un message : l'agent reste installe, aucune cle n'est ajoutee ni
+#      Les cles PUBLIQUES viennent du coffre 1Password "Infra", item "Fleet",
+#      champs public-key-<master>, lues par `secret-read` (Connect puis cloud ou
+#      service account, voir docs/FLEET.md). Sans `secret-read` (ou sans acces),
+#      cette etape est sautee avec un message : l'agent reste installe, aucune cle n'est ajoutee ni
 #      retiree pour un master dont la cle n'a pas pu etre lue.
 #
 # Ne fait JAMAIS echouer `chezmoi apply` (exit 0 partout) : un probleme est
@@ -29,14 +30,16 @@
 # pas dependre de l'ordre d'application des fichiers : empreinte -> rejoue
 # automatiquement quand l'agent change.
 #   agent sha256: {{ include "dot_local/share/fleet/agent/fleet-agent.sh" | sha256sum }}
-#   1Password CLI present au rendu : {{ if lookPath "op" }}oui{{ else }}non{{ end }}
+#   secret sha256: {{ include "dot_local/bin/executable_secret-read" | sha256sum }}
+#   secret-read configure : backend={{ includeTemplate "op-backend" . }}
 
 set -uo pipefail
 
 AGENT_DEST="/usr/local/libexec/fleet-agent"
 FORCED='restrict,command="/usr/local/libexec/fleet-agent"'
 MASTERS="diabolo penelope"
-OP_ITEM="op://Private/Fleet"
+OP_ITEM="op://Infra/Fleet"
+SECRET_READ="{{ .chezmoi.sourceDir }}/dot_local/bin/executable_secret-read"
 
 say() { printf 'fleet-agent: %s\n' "$*"; }
 warn() { printf 'fleet-agent: %s\n' "$*" >&2; }
@@ -86,8 +89,8 @@ else
 fi
 
 # ---- 3. cles des masters -----------------------------------------------------
-if ! command -v op >/dev/null 2>&1; then
-    warn "1Password CLI (op) absent : cles des masters non installees (authorized_keys inchange)."
+if [ ! -f "$SECRET_READ" ] || ! command -v python3 >/dev/null 2>&1; then
+    warn "secret-read ou python3 absent : cles des masters non installees (authorized_keys inchange)."
     exit 0
 fi
 
@@ -114,7 +117,7 @@ done
 
 fetched=0
 for master in $MASTERS; do
-    key="$(op read "${OP_ITEM}/public-key-${master}" 2>/dev/null || true)"
+    key="$(python3 "$SECRET_READ" "${OP_ITEM}/public-key-${master}" 2>/dev/null </dev/null || true)"
     # Seule une cle publique ed25519 bien formee est acceptee : type + blob.
     # Le commentaire eventuel est ecarte (il est remplace par fleet-master-<master>).
     type="$(printf '%s' "$key" | awk 'NR == 1 { print $1 }')"
