@@ -18,13 +18,17 @@
 # Ne fait JAMAIS echouer `chezmoi apply` (exit 0 partout) : un probleme est
 # signale sur stderr.
 #
-# LIMITE (run_onchange) : chezmoi ne rejoue ce script que si son contenu change
-# (donc quand l'agent change). Un exit 0 apres une etape reportee (sudo sans mot
-# de passe, op absent, cle illisible) est enregistre comme "execute" : il n'y a
-# PAS de nouvelle tentative automatique. Pour rejouer a la main :
+# LIMITE (run_onchange) : chezmoi ne rejoue ce script que si son contenu change.
+# Un exit 0 apres une etape reportee (sudo sans mot de passe, op absent) est
+# enregistre comme "execute" sans nouvelle tentative. Exception : la ligne
+# "secret backend state" ci-dessous change quand un jeton Connect / service
+# account apparait (presence seule, jamais le contenu) ou quand op_connect_host /
+# op_backend change : les cles des masters sont alors relues au prochain apply.
+# Pour rejouer a la main :
 #   chezmoi state delete-bucket --bucket=scriptState && chezmoi apply
-# (rejoue AUSSI les autres scripts run_once/run_onchange). Contrairement a run_always_install-sudoers-sysup, ce script n'est pas renomme
-# (INVARIANTS.md reference son chemin).
+# (rejoue AUSSI les autres scripts run_once/run_onchange).
+# Le nom "run_onchange_after_" garantit que ~/.config/secret-read/config est deja
+# ecrit par ce meme apply quand secret-read est lance.
 #
 # Contenu de l'agent, integre ici (et non lu depuis ~/.local/share/fleet/) pour ne
 # pas dependre de l'ordre d'application des fichiers : empreinte -> rejoue
@@ -32,6 +36,7 @@
 #   agent sha256: {{ include "dot_local/share/fleet/agent/fleet-agent.sh" | sha256sum }}
 #   secret sha256: {{ include "dot_local/bin/executable_secret-read" | sha256sum }}
 #   secret-read configure : backend={{ includeTemplate "op-backend" . }}
+#   secret backend state: {{ includeTemplate "secret-backend-state" . }}
 
 set -uo pipefail
 

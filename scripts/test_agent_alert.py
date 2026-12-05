@@ -341,7 +341,7 @@ class Routing(unittest.TestCase):
 
     def test_work_mac_never_generates_telegram_config(self):
         gen = (
-            ROOT / ".chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl"
+            ROOT / ".chezmoiscripts/03-configure/run_onchange_after_generate-secrets.sh.tmpl"
         ).read_text()
         guard = '{{ if ne (includeTemplate "machine-profile" .) "mac-pro" -}}'
         self.assertIn(guard, gen)
