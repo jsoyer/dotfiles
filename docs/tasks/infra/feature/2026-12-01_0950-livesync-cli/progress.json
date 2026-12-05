@@ -58,7 +58,7 @@
       "batch": 3,
       "model": "sonnet",
       "branch": "feat/livesync-b3",
-      "merged": false,
+      "merged": true,
       "pr90_reuse": [],
       "sprint_branch": "sprint/livesync-s3 (+ -fix1, deleted after merge)",
       "review": "NEEDS CHANGES -> 1 fix round (no BLOCKING; HIGH fixed); LOW items open in Agent Notes",
@@ -66,7 +66,8 @@
       "acceptance_criteria": "9/9 (local scope; test_happy_setup.py retired)",
       "merge_commit": "d6e0f483",
       "fix_merge_commit": "331eed70",
-      "verification": "local only: daemon 96, cli 77, update 100, settings 33 OK on py3 and py3.9; t3_paseo 32; shellcheck, bash -n, diff --check, systemd-analyze verify clean; in-scope INVARIANTS green. Not verified: real systemd/linger/CouchDB/Node fetch"
+      "verification": "local only: daemon 96, cli 77, update 100, settings 33 OK on py3 and py3.9; t3_paseo 32; shellcheck, bash -n, diff --check, systemd-analyze verify clean; in-scope INVARIANTS green. Not verified: real systemd/linger/CouchDB/Node fetch",
+      "merged_via": "PR #111 (bbbf1ca6 on main)"
     },
     {
       "id": 4,
@@ -80,7 +81,7 @@
       "batch": 3,
       "model": "sonnet",
       "branch": "feat/livesync-b3",
-      "merged": false,
+      "merged": true,
       "pr90_reuse": [],
       "sprint_branch": "sprint/livesync-s4 (+ -fix1, deleted after merge)",
       "review": "NEEDS CHANGES -> 1 fix round (no BLOCKING; HIGH fixed); LOW items open in Agent Notes",
@@ -88,13 +89,14 @@
       "acceptance_criteria": "7/7 (local scope)",
       "merge_commit": "91e95f17",
       "fix_merge_commit": "58b9834d",
-      "verification": "local only: 40 tests OK on py3 and py3.9 (real git, local bare repos); shellcheck, greps, bash 3.2 grep clean. Not verified: real GitHub push, deploy keys, anti force-push rule, timer"
+      "verification": "local only: 40 tests OK on py3 and py3.9 (real git, local bare repos); shellcheck, greps, bash 3.2 grep clean. Not verified: real GitHub push, deploy keys, anti force-push rule, timer",
+      "merged_via": "PR #111 (bbbf1ca6 on main)"
     },
     {
       "id": 5,
       "file": "sprints/05-integration-chezmoi-ct-docs.md",
       "title": "Intégration chezmoi, CT d'agents, CI, bump automatisé et documentation",
-      "status": "not_started",
+      "status": "complete-local",
       "depends_on": [
         1,
         2,
@@ -103,13 +105,22 @@
       ],
       "batch": 4,
       "model": "sonnet",
-      "branch": null,
+      "branch": "feat/livesync-b4",
       "merged": false,
       "gate": "grille de déploiement manuelle (spec.md §20, sprint 5 Deployment grid)",
       "pr90_reuse": [
         "hunk: dot_local/bin/executable_agent-host-setup (étape 9, rendue opt-in)",
         "README (réécrit)"
-      ]
+      ],
+      "blocked_on": "deployment grid (manual, user, after merge) + CI validate.yml on the PR",
+      "worktree": "/home/jeromesoyer/Documents/Github/jsoyer/dotfiles-ls-b4",
+      "sprint_branch": "worktree-agent-* (executor + 2 fix executors), merged --no-ff",
+      "completed_tasks": "16/16",
+      "acceptance_criteria": "9/10 local (open: test_livesync_chezmoi green in CI, not run yet)",
+      "deployment_grid": "0/20 (user)",
+      "review": "NEEDS CHANGES (no BLOCKING) -> 1 fix round, 11 items fixed + deny-literal invariant fix; LOW left open in Agent Notes",
+      "verification": "local only: livesync_chezmoi 67 (py3.9: 3 tomllib skips), agent_host_setup 19, chezmoi_consistency 9, update 100, settings 33, cli 77, daemon 96, vault_git_backup 40 OK on py3 and py3.9; CI execute-template loop replica 106/0 errors; shellcheck renders clean; bash -n, diff --check, host grep clean; 14/14 PRD invariants green. Not verified: GitHub CI, real bump workflow run, any real host",
+      "notes": "push_to regex stricter than spec; --from-op still op item get --vault Private (follow-up secret-read/op://Infra); README deny-marker command to confirm (spec §20 step 8); promptBool keyed by prompt text"
     }
   ],
   "revised": "2026-12-02 (U20, U21 rrsync)",

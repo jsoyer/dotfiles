@@ -44,6 +44,12 @@
       "type": "STRING",
       "label": "thread-media",
       "value": ""
+    },
+    {
+      "id": "thread-livesync",
+      "type": "STRING",
+      "label": "thread-livesync",
+      "value": ""
     }
   ]
 }

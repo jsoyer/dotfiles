@@ -395,6 +395,7 @@ class T(unittest.TestCase):
         self.assertTrue(any("notes/x.md" in " ".join(a) for a in self.b.alerts()))
         for a in self.b.alerts():
             self.assertNotIn(PHRASE, " ".join(a))
+            self.assertEqual(a[:2], ["--category", "livesync"])
         self.assertFalse((v / ".git").exists())
 
     def test_init_canary_only_inside_policy_warns(self):
@@ -658,6 +659,199 @@ class T(unittest.TestCase):
         vault = dict((k, v) for k, v in origin.items() if not k.startswith("Archives/"))
         self._mass(origin, vault, "block")
 
+    # --- mass deletion: pause, then auto-accept after 24 h ------------------------
+    T0 = 1_800_000_000
+
+    def _paused_pair(self):
+        origin = dict(("d%d/f%d.md" % (d, i), "%d-%d\n" % (d, i)) for d in range(10) for i in range(30))
+        vault = dict(origin)
+        self.gone = ["d%d/f%d.md" % (d, i) for d in range(8) for i in range(3)] + ["d8/f0.md"]
+        for g in self.gone:
+            del vault[g]
+        o, v = self.setup_pair(origin_files=origin, vault_files=vault)
+        self.origin_files = origin
+        return o, v
+
+    def _run_at(self, offset):
+        return self.b.run("run", "--instance", "noxys", VAULT_BACKUP_TESTING="1",
+                          VAULT_BACKUP_NOW=str(self.T0 + offset))
+
+    def _alert_texts(self):
+        return [" ".join(a) for a in self.b.alerts()]
+
+    def test_mass_deletion_first_detection_pauses_with_marker_and_one_alert(self):
+        o, v = self._paused_pair()
+        base = self.b.head(o)
+        r = self._run_at(0)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertEqual(len(self.b.alerts()), 1)
+        text = self._alert_texts()[0]
+        self.assertIn("Backup paused", text)
+        self.assertIn("24 h", text)
+        self.assertIn(str(self.b.conf / "noxys" / "allow-deletions"), text)
+        self.assertEqual(len(list(self.b.state.glob("*noxys*pending*"))), 1)
+        self.assertNotRegex(text, r"f\d+\.md")
+
+    def test_mass_deletion_same_set_within_24h_stays_paused_without_new_alert(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        base = self.b.head(o)
+        for off in range(3600, 24 * 3600, 3600):
+            r = self._run_at(off)
+            self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertEqual(len(self.b.alerts()), 1)
+
+    def test_mass_deletion_same_set_after_24h_is_accepted_and_pushed(self):
+        o, v = self._paused_pair()
+        for h in range(0, 24):
+            self._run_at(h * 3600)
+        base = self.b.head(o)
+        r = self._run_at(24 * 3600)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(self.b.head(o), base)
+        files = self.b.tracked(o)
+        for g in self.gone:
+            self.assertNotIn(g, files)
+        texts = self._alert_texts()
+        self.assertEqual(len(texts), 2)
+        self.assertIn("accepted", texts[1])
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+
+    def test_mass_deletion_files_restored_clears_marker_and_runs_normally(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        self.b.write_tree(v, dict((g, self.origin_files[g]) for g in self.gone))
+        r = self._run_at(3600)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+        self.assertEqual(len(self.b.alerts()), 1)
+
+    def test_mass_deletion_different_set_resets_timer_and_alerts_again(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        (v / "d9" / "f0.md").unlink()  # one more deletion: a different set
+        base = self.b.head(o)
+        r = self._run_at(3600)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertEqual(len(self.b.alerts()), 2)
+        self.assertIn("Backup paused", self._alert_texts()[1])
+        for h in range(2, 25):  # only 23 h since the reset
+            r = self._run_at(h * 3600)
+            self.assertEqual(r.returncode, 4, (h, r.stderr))
+        self.assertEqual(len(self.b.alerts()), 2)
+        r = self._run_at(25 * 3600)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("d9/f0.md", self.b.tracked(o))
+
+    def _allow(self):
+        allow = self.b.conf / "noxys" / "allow-deletions"
+        allow.write_text("")
+        return allow
+
+    def test_mass_deletion_allow_file_accepts_now_alerts_and_is_consumed(self):
+        o, v = self._paused_pair()
+        self._run_at(0)  # pause: marker bound to this deleted set
+        allow = self._allow()
+        base = self.b.head(o)
+        r = self._run_at(60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(self.b.head(o), base)
+        self.assertFalse(allow.exists())
+        self.assertEqual(len(self.b.alerts()), 2)
+        self.assertIn("accepted", self._alert_texts()[1])
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+
+    def test_mass_deletion_allow_file_without_pending_is_not_accepted_and_removed(self):
+        o, v = self._paused_pair()
+        allow = self._allow()
+        base = self.b.head(o)
+        r = self._run_at(0)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertFalse(allow.exists())
+        self.assertIn("Backup paused", self._alert_texts()[0])
+
+    def test_mass_deletion_allow_file_with_mismatched_hash_is_not_accepted(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        (v / "d9" / "f0.md").unlink()  # the set changed after the pause
+        allow = self._allow()
+        base = self.b.head(o)
+        r = self._run_at(60)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertFalse(allow.exists())
+
+    def test_mass_deletion_stale_allow_file_removed_when_no_mass_deletion(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        self.b.write_tree(v, dict((g, self.origin_files[g]) for g in self.gone))
+        allow = self._allow()
+        r = self._run_at(60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(allow.exists())
+
+    def test_mass_deletion_allow_file_consumed_even_if_push_fails(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        allow = self._allow()
+        hook = Path(o) / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        r = self._run_at(60)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(allow.exists())
+        hook.unlink()
+        r = self._run_at(120)  # the authorization is gone: paused again, not accepted
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_mass_deletion_stale_marker_does_not_auto_accept(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        base = self.b.head(o)
+        # the guard was not observed for a long time: last_seen is stale, the timer restarts
+        r = self._run_at(30 * 3600)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertEqual(len(self.b.alerts()), 2)
+        r = self._run_at(30 * 3600 + 3600)
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_mass_deletion_continuous_observation_accepts_after_24h(self):
+        o, v = self._paused_pair()
+        for h in range(0, 25):
+            r = self._run_at(h * 3600)
+            self.assertEqual(r.returncode, 4 if h < 24 else 0, (h, r.stderr))
+        self.assertEqual(len(self.b.alerts()), 2)
+
+    def test_mass_deletion_early_guard_exit_clears_the_marker(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        self.assertEqual(len(list(self.b.state.glob("*noxys*pending*"))), 1)
+        (v / "Varonis").mkdir()
+        (v / "Varonis" / "x.md").write_text("w\n")
+        r = self._run_at(3600)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+
+    def test_mass_deletion_clock_override_ignored_without_testing_flag(self):
+        o, v = self._paused_pair()
+        r = self.b.run("run", "--instance", "noxys", VAULT_BACKUP_NOW="1000")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        marker = list(self.b.state.glob("*noxys*pending*"))[0]
+        self.assertNotIn("1000\n", marker.read_text().split("\n")[0] + "\n")
+
+    def test_mass_deletion_dry_run_never_writes_marker_or_alert(self):
+        o, v = self._paused_pair()
+        r = self.b.run("run", "--instance", "noxys", "--dry-run", VAULT_BACKUP_TESTING="1",
+                       VAULT_BACKUP_NOW=str(self.T0))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.alerts(), [])
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+
     def test_small_deletions_commit_normally(self):
         origin = dict(("d%d/f%d.md" % (d, i), "%d-%d\n" % (d, i)) for d in range(10) for i in range(10))
         vault = dict(origin)
@@ -786,7 +980,7 @@ class T(unittest.TestCase):
         self.assertNotIn(PASS, self.b.all_output(r1, r2))
         self.assertNotIn(PHRASE, self.b.all_output(r1, r2))
         for a in self.b.alerts():
-            self.assertEqual(a[:4], ["--title", "vault-git-backup " + os.uname()[1], "--priority", "high"])
+            self.assertEqual(a[:6], ["--category", "livesync", "--title", "vault-git-backup " + os.uname()[1], "--priority", "high"])
             self.assertNotIn(PASS, " ".join(a))
             self.assertNotIn(PHRASE, " ".join(a))
         self.assertTrue((self.b.state / "backup-noxys.log").exists())

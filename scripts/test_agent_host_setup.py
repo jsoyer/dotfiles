@@ -3,7 +3,6 @@
 
 import os
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -130,6 +129,102 @@ class AgentHostSetup(unittest.TestCase):
         self.assertIn("https://x.ai/cli/install.sh", r.stderr)
         r = sb.run("--no-rtk", "--vendor", "--dry-run")
         self.assertIn("curl -fsSL https://x.ai/cli/install.sh | bash", r.stdout)
+
+    # --- LiveSync (step 9, opt-in) -------------------------------------------
+    def _fake_livesync(self, sb, check_out=""):
+        d = sb.home / ".local/bin"
+        d.mkdir(parents=True, exist_ok=True)
+        for name in ("livesync-setup", "livesync-update"):
+            f = d / name
+            body = '#!/bin/sh\necho "%s $*" >> "%s"\n' % (name, sb.log)
+            if name == "livesync-setup" and check_out:
+                body += 'case "$1" in --check) cat <<\'EOT\'\n%s\nEOT\n;; esac\n' % check_out
+            f.write_text(body)
+            f.chmod(0o755)
+
+    def test_livesync_is_opt_in(self):
+        sb = Sandbox(self)
+        self._fake_livesync(sb)
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = sb.log.read_text()
+        self.assertNotIn("livesync-setup", log)
+        self.assertNotIn("livesync-update", log)
+
+    def test_livesync_dry_run_shows_one_daemon_call_per_vault(self):
+        sb = Sandbox(self)
+        r = sb.run("--no-rtk", "--dry-run", "--livesync", "noxys,jsoyer")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("livesync-setup --mode daemon --instance noxys", r.stdout)
+        self.assertIn("livesync-setup --mode daemon --instance jsoyer", r.stdout)
+        self.assertNotIn("livesync-update", r.stdout)
+
+    def test_livesync_bad_names_refused_before_any_action(self):
+        for arg, code in (("noxys,Bad_Name", 2), ("noxys,varonis", 4), ("noxys,,x", 2)):
+            sb = Sandbox(self)
+            self._fake_livesync(sb)
+            r = sb.run("--no-rtk", "--livesync", arg)
+            self.assertEqual(r.returncode, code, (arg, r.stderr))
+            self.assertEqual(sb.log.read_text(), "", arg)
+            self.assertFalse(sb.config.exists(), arg)
+
+    def test_livesync_real_run_prints_stdin_command_then_rerun(self):
+        sb = Sandbox(self)
+        self._fake_livesync(sb)
+        r = sb.run("--no-rtk", "--livesync", "noxys")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("livesync-setup --mode daemon --instance noxys", sb.log.read_text())
+        out = r.stdout
+        stdin_cmd = out.index("--from-stdin")
+        rerun = out.index("livesync-setup --mode daemon --instance noxys", stdin_cmd)
+        self.assertLess(stdin_cmd, rerun)
+        self.assertIn("secret-read --item op://Infra/LiveSync-Noxys", out)
+        self.assertNotIn("op item get", out)
+        self.assertNotIn("Private", out)
+        # Settings present: no hint for that vault.
+        (sb.home / ".config/livesync-cli/noxys").mkdir(parents=True)
+        (sb.home / ".config/livesync-cli/noxys/settings.json").write_text("{}")
+        r = sb.run("--no-rtk", "--livesync", "noxys")
+        self.assertNotIn("--from-stdin", r.stdout)
+
+    def test_livesync_check_line(self):
+        sb = Sandbox(self)
+        r = sb.run("--check")
+        self.assertIn("livesync=absent", r.stdout)
+        self._fake_livesync(sb, "version=x\ninstance=noxys\nunit=active\nsettings=0600\n"
+                                "instance=jsoyer\nunit=inactive\nsettings=missing")
+        r = sb.run("--check")
+        self.assertIn("livesync=noxys:active,jsoyer:inactive+settings-missing", r.stdout)
+
+
+    def test_livesync_check_distinguishes_error_from_none(self):
+        sb = Sandbox(self)
+        self._fake_livesync(sb, "version=x")
+        self.assertIn("livesync=none", sb.run("--check").stdout)
+        # A livesync-setup whose --check fails must not read as "no instance".
+        failing = sb.home / ".local/bin/livesync-setup"
+        failing.write_text('#!/bin/sh\necho "livesync-setup $*" >> "%s"\n'
+                           'case "$1" in --check) echo "boom" >&2; exit 3;; esac\n' % sb.log)
+        failing.chmod(0o755)
+        out = sb.run("--check").stdout
+        self.assertIn("livesync=error", out)
+        self.assertNotIn("livesync=none", out)
+        # A failing --check that still lists instances (linger missing) keeps the summary.
+        failing.write_text('#!/bin/sh\ncase "$1" in --check) printf "instance=noxys\\nunit=inactive\\n'
+                           'settings=0600\\n"; exit 1;; esac\n')
+        out = sb.run("--check").stdout
+        self.assertIn("livesync=noxys:inactive (check=1)", out)
+        self.assertNotIn("livesync=error", out)
+
+    def test_livesync_hyphenated_name_prints_the_settings_item_name(self):
+        sb = Sandbox(self)
+        self._fake_livesync(sb)
+        r = sb.run("--no-rtk", "--livesync", "my-vault")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        name = "my-vault"
+        expected = "LiveSync-" + name.capitalize()  # same rule as livesync-settings
+        self.assertEqual(expected, "LiveSync-My-vault")
+        self.assertIn("secret-read --item op://Infra/%s " % expected, r.stdout)
 
     def test_rejects_unknown_option(self):
         r = Sandbox(self).run("--bogus")

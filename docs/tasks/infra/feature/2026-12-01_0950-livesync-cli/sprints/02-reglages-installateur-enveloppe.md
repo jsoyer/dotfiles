@@ -223,7 +223,7 @@ Le plan `onepassword-connect` (Sprint 1 fusionné, `dot_local/bin/executable_sec
 les éléments LiveSync-Noxys / LiveSync-Jsoyer vers `op://Infra`, lus par `secret-read --item` ;
 LiveSync-Varonis reste dans Private. Ce sprint implémente le contrat tel qu'écrit
 (`op item get ... --vault Private`) : `livesync-settings render --from-op` devra être
-rebranché sur `secret-read` (et le coffre par instance) quand ce plan sera livré.
+rebranché sur `secret-read` (et le coffre par instance) quand ce plan sera livré. [Décidé le 2026-12-05, D23 : fait, `--from-op` lit `op://Infra/LiveSync-<Nom>/<champ>` via `secret-read --batch`.]
 
 ### Décisions
 - `--instance` est obligatoire pour installer (code 2 sinon) ; `--check` sans instance liste toutes les instances (`instance=<n>` en tête de bloc) puis `host_opt_out=`.

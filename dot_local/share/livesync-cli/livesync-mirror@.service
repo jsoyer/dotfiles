@@ -2,6 +2,8 @@
 Description=Self-hosted LiveSync CLI daemon (%i)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 [Service]
 Type=exec
 EnvironmentFile=%h/.config/livesync-cli/%i/instance.env

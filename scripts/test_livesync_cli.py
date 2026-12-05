@@ -1305,6 +1305,7 @@ class UninstallTest(Base):
 
     def test_purge_busy_instance_is_code_3_and_nothing_changes(self):
         self.box.ready("noxys", "jsoyer")
+        self.box.calls.write_text("")  # the setup calls (systemctl answers 0 to everything) are not under test
         p, lock = self.hold("noxys")
         rc, _, err = self.box.uninstall(
             "--instance", "noxys", "--purge", "--yes", LIVESYNC_LOCK_WAIT="1"
