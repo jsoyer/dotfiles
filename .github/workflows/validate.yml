@@ -61,6 +61,7 @@ jobs:
           python3 scripts/test_nuke.py
           python3 scripts/test_cursor_uninstall.py
           python3 scripts/test_t3_paseo.py
+          python3 scripts/test_sshkeys.py
           python3 scripts/test_agent_alert.py
           python3 scripts/test_secret_read.py
           python3 scripts/test_secret_refs.py
