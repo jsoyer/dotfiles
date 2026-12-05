@@ -160,7 +160,7 @@ class AgentHostSetup(unittest.TestCase):
         self.assertNotIn("livesync-update", r.stdout)
 
     def test_livesync_bad_names_refused_before_any_action(self):
-        for arg, code in (("noxys,Bad_Name", 2), ("noxys,varonis", 4), ("noxys,,x", 2)):
+        for arg, code in (("noxys,Bad_Name", 2), ("noxys,work", 4), ("noxys,,x", 2)):
             sb = Sandbox(self)
             self._fake_livesync(sb)
             r = sb.run("--no-rtk", "--livesync", arg)

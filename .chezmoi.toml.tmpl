@@ -154,7 +154,7 @@ encryption = "age"
 {{- else if or (eq $pp "base") (has $mp (list "windows" "alpine" "freebsd" "mac-pro")) (env "CI") }}
 {{- else if promptBoolOnce . "livesync_enable" "Install the LiveSync CLI?" false }}
 {{-   if has $mp $lsPoste }}
-{{-     range $n := list "noxys" "jsoyer" "varonis" }}
+{{-     range $n := list "noxys" "jsoyer" "work" }}
 {{-       $lsVaults = append $lsVaults (dict "name" $n "path" "" "mirror" false "backup" false) }}
 {{-     end }}
 {{-   else }}

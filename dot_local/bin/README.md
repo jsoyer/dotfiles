@@ -907,7 +907,7 @@ tag + 40-hex commit, never "the latest"). One tool per role:
 | `vault-git-backup` | commit-only GitHub backup of a vault (Linux, one pusher per vault) |
 
 **Vaults and modes.** Default set: `noxys`, `jsoyer` (both hosts and workstations)
-and `varonis`, the work vault, **on workstations only** (never a daemon host:
+and `work`, the work vault, **on workstations only** (never a daemon host:
 `livesync-setup` refuses it with code 4, so does `agent-host-setup --livesync`).
 A workstation (a workstation profile, a graphical session or an Obsidian config)
 never runs a daemon: the Obsidian plug-in is its only syncer, the CLI is
@@ -1025,8 +1025,9 @@ commands are refused while the unit is active, code 3, except with
 reading and after writing. In `ls`, `*` marks a conflict: report it. `put`, `rm`
 and `resolve` only under `LIVESYNC_WRITE_PREFIXES` (default `Robot Workspace/`,
 `21 - AI-Memory/`); never `rm` a human note. `rebuild`, `fetch`, `setup` and
-`remote-*` are blocked by the wrapper. `varonis` is the work vault: never copy its
-content to the other vaults. `livesync-cli` coexists with the Obsidian CLI
+`remote-*` are blocked by the wrapper. `work` is the work vault: never copy its
+content to the other vaults. Renamed from `varonis`: an instance installed under the old name must be
+re-created as `work` (item `LiveSync-Work`); none was deployed before the rename. `livesync-cli` coexists with the Obsidian CLI
 (`ob`): different tools, never both on the same vault folder.
 
 ### update-herdr

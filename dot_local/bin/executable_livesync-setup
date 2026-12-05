@@ -67,7 +67,7 @@ WORK_ONLY_DIRS="Varonis"
 # Workstation profiles never run a daemon (the Obsidian plugin is the only syncer).
 POSTE_PROFILES="mac-personal mac-pro fedora-desktop fedora-atomic toolbox ubuntu-desktop arch-desktop omarchy"
 # Vaults reserved for workstations (U14).
-POSTE_ONLY_VAULTS="varonis"
+POSTE_ONLY_VAULTS="work"
 # Profiles on which this tool installs nothing at all.
 EXCLUDED_PROFILES="mac-pro"
 
