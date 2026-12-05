@@ -83,7 +83,7 @@ hosts:
     site: dijon
     kind: chezmoi-linux
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: pi
   # UNCERTAIN: site inferred; currently offline
   synapse:
     tailnet_name: synapse
@@ -154,7 +154,7 @@ hosts:
     site: dijon
     kind: guardian
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: dietpi
     tags: [infra]
     canary: true
   bbh-nce-guardian:
@@ -162,7 +162,7 @@ hosts:
     site: nice
     kind: guardian
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: dietpi
     tags: [infra]
   # ssh_user set by fleet bootstrap (sprint 3); Raspberry Pi: user pi
   omv-dijon:
@@ -208,7 +208,7 @@ hosts:
     kind: homeassistant
     critical: false
     tags: [infra]
-  # UNCERTAIN: site inferred; ssh_user set by fleet bootstrap (sprint 3)
+  # UNCERTAIN: site inferred; ssh_user set by fleet bootstrap (sprint 3): user root
   pikvm:
     tailnet_name: pikvm
     site: dijon
