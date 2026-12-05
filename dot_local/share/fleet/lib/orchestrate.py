@@ -22,6 +22,7 @@ import re
 import shlex
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -739,12 +740,36 @@ def _safe_packages_alias(alias: str) -> bool:
     return bool(SAFE_PACKAGES_ALIAS.fullmatch(alias)) and ".." not in alias and "/" not in alias
 
 
+def _refuse_symlink(path: Path) -> None:
+    if stat.S_ISLNK(os.lstat(str(path)).st_mode):
+        raise OSError("refusing a symlinked directory")
+
+
+def _new_package_run_dir(base: Path, stamp: str) -> Path:
+    """``<base>/<stamp>`` (then ``-2``, ``-3``...) created exclusively, 0700; no symlink accepted."""
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _refuse_symlink(base)
+    os.chmod(str(base), 0o700)
+    n = 1
+    while True:
+        run_dir = base / (stamp if n == 1 else "%s-%d" % (stamp, n))
+        try:
+            os.mkdir(str(run_dir), 0o700)
+        except FileExistsError:
+            n += 1
+            continue
+        os.chmod(str(run_dir), 0o700)
+        return run_dir
+
+
 def _write_package_report(run_dir: Path, alias: str, report_obj: Dict[str, Any]) -> None:
     """``<run_dir>/<alias>.json``, 0600, created exclusively (the alias is already validated)."""
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     for d in (run_dir.parent, run_dir):
+        _refuse_symlink(d)
         os.chmod(str(d), 0o700)
-    fd = os.open(str(run_dir / (alias + ".json")), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(run_dir / (alias + ".json")), flags, 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write(json.dumps(report_obj, indent=2, sort_keys=True) + "\n")
 
@@ -794,8 +819,11 @@ def run_packages(
         with ThreadPoolExecutor(max_workers=PACKAGES_WORKERS) as pool:
             futures = {a: pool.submit(_packages_one, a, hosts[a], master, transport) for a in callable_aliases}
             for alias, fut in futures.items():
-                results[alias] = fut.result()
-    run_dir = st.root / "packages" / now().strftime("%Y%m%dT%H%M%SZ")
+                try:
+                    results[alias] = fut.result()
+                except Exception as exc:  # one broken host never aborts the run
+                    results[alias] = ("error", {"status": "failed", "reason": exc.__class__.__name__})
+    run_dir: Optional[Path] = None
     rc = 0
     for alias in todo:
         outcome, entry = results[alias]
@@ -815,13 +843,15 @@ def run_packages(
         else:
             rep = entry["package_report"]
             try:
+                if run_dir is None:
+                    run_dir = _new_package_run_dir(st.root / "packages", now().strftime("%Y%m%dT%H%M%SZ"))
                 _write_package_report(run_dir, alias, rep)
             except OSError as exc:
                 err.write("fleet: cannot write the report of %s (%s)\n" % (label, exc.__class__.__name__))
                 rc = 1
                 continue
             out.write("%s reported %s %s managers=%d\n" % (
-                label, rep["package_profile"] or "-", "true" if rep["legacy"] else "false",
+                label, re.sub(r"\s+", "_", rep["package_profile"] or "") or "-", "true" if rep["legacy"] else "false",
                 len(rep["managers"])))
     return rc
 

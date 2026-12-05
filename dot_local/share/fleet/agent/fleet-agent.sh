@@ -1066,10 +1066,17 @@ emit_packages() {
     "$(json_str "$PK_started")" "$(json_str "$(now)")"
 }
 
-# packages_fail <reason>: clean the temp files, print the failed line, exit 2.
+# packages_cleanup: remove the temp report (EXIT trap of this verb only: no other
+# trap is set on the packages path, so nothing is clobbered).
+PK_tmp=""; PK_out=""
+packages_cleanup() {
+  if [ -n "$PK_out" ]; then rm -f "$PK_out"; fi
+  if [ -n "$PK_tmp" ]; then rmdir "$PK_tmp" 2>/dev/null; fi
+  return 0
+}
+
+# packages_fail <reason>: print the failed line, exit 2 (the EXIT trap cleans up).
 packages_fail() {
-  rm -f "$PK_out"
-  rmdir "$PK_tmp" 2>/dev/null
   emit_packages failed "$1" ""
   exit 2
 }
@@ -1085,15 +1092,18 @@ verb_packages() {
     exit 0
   fi
   PK_tmp="$(mktemp -d "${TMPDIR:-/tmp}/fleet-agent-packages.XXXXXX" 2>/dev/null)" || {
-    PK_tmp=""; PK_out=/dev/null
+    PK_tmp=""
     emit_packages failed report-error ""
     exit 2
   }
   PK_out="$PK_tmp/report.json"
+  trap packages_cleanup EXIT
+  trap 'exit 143' INT TERM HUP
   # head caps what lands on disk; PIPESTATUS keeps the exit code of package-plan.
   if command -v timeout >/dev/null 2>&1; then
     timeout 60 "$bin" report --json </dev/null 2>/dev/null | head -c 65537 >"$PK_out"
   else
+    # No `timeout` (stock macOS): the master's CALL_TIMEOUT bounds this call.
     "$bin" report --json </dev/null 2>/dev/null | head -c 65537 >"$PK_out"
   fi
   rc="${PIPESTATUS[0]}"
@@ -1110,8 +1120,6 @@ if not isinstance(obj, dict) or obj.get("schema") != "package-report/1":
 sys.stdout.write(json.dumps(obj, separators=(",", ":"), sort_keys=True))
 ' <"$PK_out" 2>/dev/null)" || compact=""
   [ -n "$compact" ] || packages_fail report-invalid
-  rm -f "$PK_out"
-  rmdir "$PK_tmp" 2>/dev/null
   emit_packages reported "" "$compact"
   exit 0
 }

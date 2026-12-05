@@ -287,6 +287,7 @@ def context_from_environment(args=None) -> Context:
             text=True,
             check=True,
             encoding="utf-8",
+            timeout=60,
         )
         chezmoi_data = json.loads(result.stdout)
         mp = chezmoi_data.get("machine_profile")
@@ -1051,6 +1052,7 @@ def publish_tui_changes(
         text=True,
         check=True,
         encoding="utf-8",
+        timeout=60,
     ).stdout.strip()
     if not branch:
         raise LayerError("Cannot publish TUI changes from a detached HEAD")
@@ -1072,6 +1074,7 @@ def publish_tui_changes(
         text=True,
         check=True,
         encoding="utf-8",
+        timeout=60,
     ).stdout.splitlines()
     staged_before = {
         line[3:] for line in status if len(line) > 3 and line[0] not in (" ", "?")
@@ -1084,6 +1087,7 @@ def publish_tui_changes(
         text=True,
         check=True,
         encoding="utf-8",
+        timeout=60,
     ).stdout
     if _VISUAL_TUI and sys.stdin.isatty() and sys.stdout.isatty():
         try:
@@ -1112,6 +1116,7 @@ def publish_tui_changes(
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=300,
     )
     if commit.stdout:
         print(commit.stdout, end="")
@@ -1129,6 +1134,7 @@ def publish_tui_changes(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=300,
         )
         if push.stdout:
             print(push.stdout, end="")
@@ -1626,6 +1632,7 @@ def sync_manifests(context: Context, paths: list[Path], message: str) -> None:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=60,
     )
     if not status.stdout.strip():
         return
@@ -1641,7 +1648,12 @@ def sync_manifests(context: Context, paths: list[Path], message: str) -> None:
 def installed_entries(context: Context, manager: str) -> dict:
     def query(*args):
         return subprocess.run(
-            args, check=True, capture_output=True, text=True, encoding="utf-8"
+            args,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
         ).stdout
 
     if manager == "apt":
@@ -1936,6 +1948,7 @@ def migrate(
             text=True,
             check=True,
             encoding="utf-8",
+            timeout=60,
         )
         config = Path(result.stdout.strip())
     config = Path(config)

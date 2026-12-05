@@ -439,6 +439,50 @@ class PackagesVerb(AgentCase):
         self.assertFalse(marker.exists())
         self.assertEqual(self.sb.json_of(proc)["reason"], "package-plan-missing")
 
+    def test_mktemp_failure_is_report_error_one_line(self):
+        self.good_plan()
+        proc = self.sb.run("packages", {"TMPDIR": str(self.sb.root / "no-such-dir")})
+        self.assertEqual(proc.returncode, 2)
+        data = self.sb.json_of(proc)
+        self.assertEqual((data["status"], data["reason"]), ("failed", "report-error"))
+
+    def test_temp_dir_removed_on_success_and_failure(self):
+        tmp = self.sb.root / "tmpdir"
+        tmp.mkdir()
+        self.good_plan()
+        self.sb.run("packages", {"TMPDIR": str(tmp)})
+        self.assertEqual(list(tmp.iterdir()), [])
+        self.fake_plan("exit 3\n")
+        self.sb.run("packages", {"TMPDIR": str(tmp)})
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_temp_dir_removed_when_agent_is_terminated(self):
+        tmp = self.sb.root / "tmpdir"
+        tmp.mkdir()
+        started = self.sb.stub_dir / "plan.started"
+        self.fake_plan('touch "$STUB_DIR/plan.started"\nsleep 3\n')
+        env = dict(self.sb.env, SSH_ORIGINAL_COMMAND="packages", TMPDIR=str(tmp))
+        proc = subprocess.Popen(["bash", str(AGENT)], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        try:
+            deadline = time.time() + 10
+            while not started.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(started.exists())
+            self.assertEqual(len(list(tmp.iterdir())), 1)
+            proc.terminate()
+            proc.communicate(timeout=20)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        deadline = time.time() + 5
+        while list(tmp.iterdir()) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(list(tmp.iterdir()), [])
+
     def test_agent_source_has_no_eval_and_only_report_json_calls(self):
         code = "\n".join(
             ln for ln in AGENT.read_text().splitlines() if not ln.lstrip().startswith("#")

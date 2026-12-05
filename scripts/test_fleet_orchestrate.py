@@ -1528,6 +1528,104 @@ class PackagesCliTest(Env):
         self.assertEqual(rc, 2)
         self.assertEqual(self.tr.connects, 0)
 
+    def test_selectors_resolving_to_nothing_exit_2_and_connect_nowhere(self):
+        for argv in (["packages", "-l", "site=nowhere"], ["packages", "-l", "kind=nope"],
+                     ["packages", ""], ["packages", ","], ["packages", "-l", ""], ["packages", "site=nowhere"]):
+            with self.subTest(argv=argv):
+                self.tr.calls.clear()
+                before = self.tr.connects
+                rc, out, _ = self.main(argv)
+                self.assertEqual(rc, 2)
+                self.assertEqual(out, "")
+                self.assertEqual(self.tr.calls, [])
+                self.assertEqual(self.tr.connects, before)
+
+    def test_windows_only_selector_opens_no_connection(self):
+        rc, out, _ = self.main(["packages", "-l", "kind=windows"])
+        self.assertEqual(self.tr.calls, [])
+        self.assertEqual(self.tr.connects, 0)
+        self.assertIn("w1 unsupported", out)
+        self.assertEqual(rc, 0)
+
+    def test_exception_in_one_host_does_not_stop_the_others(self):
+        def boom(verb, n):
+            raise RuntimeError("secret raw text /home/x")
+        self.tr.script["l2"] = boom
+        rc, out, err = self.main(["packages", "l2", "l3"])
+        self.assertEqual(rc, 1)
+        self.assertIn("l2 failed RuntimeError", out)
+        self.assertNotIn("secret", out + err)
+        self.assertIn("l3 reported", out)
+        self.assertEqual([p.name for p in self.written().iterdir()], ["l3.json"])
+
+    def test_symlinked_packages_dir_is_refused(self):
+        target = self.root / "elsewhere"
+        target.mkdir()
+        self.packages_dir().symlink_to(target)
+        rc, out, err = self.main(["packages", "l2"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertNotIn("l2 reported", out)
+
+    def test_symlinked_run_dir_is_refused(self):
+        run = self.root / "packages" / "20261205T100000Z"
+        target = self.root / "elsewhere"
+        target.mkdir()
+        run.parent.mkdir(mode=0o700)
+        run.symlink_to(target)
+        with self.assertRaises(OSError):
+            orchestrate._write_package_report(run, "l2", package_report(hostname="l2"))
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_symlinked_report_file_is_not_followed(self):
+        run = self.root / "packages" / "20261205T100000Z"
+        run.mkdir(parents=True, mode=0o700)
+        victim = self.root / "victim"
+        victim.write_text("keep")
+        (run / "l2.json").symlink_to(victim)
+        with self.assertRaises(OSError):
+            orchestrate._write_package_report(run, "l2", package_report(hostname="l2"))
+        self.assertEqual(victim.read_text(), "keep")
+
+    def test_two_runs_in_the_same_second_get_distinct_dirs(self):
+        self.main(["packages", "l2"])
+        self.main(["packages", "l2"])
+        self.main(["packages", "l2"])
+        runs = sorted(p.name for p in self.packages_dir().iterdir())
+        self.assertEqual(len(runs), 3, runs)
+        stamp = min(runs, key=len)
+        self.assertEqual(sorted(runs), sorted([stamp, stamp + "-2", stamp + "-3"]))
+        for r in runs:
+            self.assertEqual([p.name for p in (self.packages_dir() / r).iterdir()], ["l2.json"])
+
+    def test_profile_whitespace_is_replaced_in_the_printed_line(self):
+        self.tr.script["l2"] = lambda verb, n: (
+            0, packages_line("l2", report=package_report(hostname="l2", package_profile="a b\tc")), "")
+        rc, out, _ = self.main(["packages", "l2"])
+        line = [ln for ln in out.splitlines() if ln.startswith("l2 ")][0]
+        self.assertEqual(len(line.split()), 5, line)
+
+    def test_reported_cannot_leak_into_update_vocabulary(self):
+        # inventory (check/summary) keeps the update vocabulary: `reported` is invalid there
+        summary = inv.summarize_agent_output(packages_line("l2"))
+        self.assertEqual((summary["status"], summary["reason"]), ("failed", "invalid agent output"))
+        self.assertNotIn("reported", fleet_schema.AGENT_STATUSES)
+        self.assertNotIn("reported", fleet_schema.ALL_STATUSES)
+        # no library module besides schema consumes FINAL_STATUSES/ALL_STATUSES/AGENT_STATUSES by name
+        lib = ROOT / "dot_local/share/fleet/lib"
+        for path in lib.glob("*.py"):
+            if path.name in ("schema.py", "inventory.py"):
+                continue
+            text = path.read_text()
+            for name in ("FINAL_STATUSES", "ALL_STATUSES", "AGENT_STATUSES"):
+                self.assertNotIn(name, text, "%s uses %s" % (path.name, name))
+
+    def test_packages_run_records_nothing_in_history_or_state(self):
+        before = sorted(p.relative_to(self.root) for p in self.root.rglob("*") if "packages" not in p.parts)
+        self.main(["packages", "l2", "l3"])
+        after = sorted(p.relative_to(self.root) for p in self.root.rglob("*") if "packages" not in p.parts)
+        self.assertEqual(before, after)
+
 
 class FleetDocLeakTest(unittest.TestCase):
     def test_fleet_doc_no_leak(self):

@@ -358,6 +358,47 @@ class Register(Fixture):
         self.assertEqual(machines["JeromeSacMiniM6"]["package_profile"], "personal")
         self.assertEqual(len(machines), 1)
 
+    def test_register_without_registry_file_creates_it_and_records_deletion(self):
+        (self.private / "package-machines.json").unlink()
+        code, out, err = self.migrate("--write", "--register")
+        self.assertEqual(code, 0, err)
+        path = self.private / "package-machines.json"
+        self.assertEqual(list(self.registry()["machines"]), ["newhost"])
+        backup = Path(json.loads(out)["backup"])
+        self.assertFalse((backup / "package-machines.json").exists())
+        migration = json.loads((backup / "migration.json").read_text("utf-8"))
+        # restore convention: null means "delete the file this migration created"
+        self.assertIsNone(migration["restore"][str(path.resolve())])
+        self.assertTrue(
+            any(v == "chezmoi.toml" for v in migration["restore"].values())
+        )
+
+    def test_register_lookup_is_case_insensitive_like_the_report(self):
+        code, _, err = self.migrate("--write", "--register", host="jeromesacminim6")
+        self.assertEqual(code, 0, err)
+        machines = self.registry()["machines"]
+        self.assertEqual(list(machines), ["JeromeSacMiniM6"])
+        self.assertEqual(machines["JeromeSacMiniM6"]["package_profile"], "server")
+        for variant in ("jeromesacminim6", "JEROMESACMINIM6", "JeromeSacMiniM6"):
+            self.assertTrue(layers._is_registered(self.source, variant), variant)
+
+    def test_subprocess_calls_that_capture_output_have_a_timeout(self):
+        import ast
+
+        tree = ast.parse(Path(layers.__file__).read_text(encoding="utf-8"))
+        missing = []
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "run"
+                and getattr(node.func.value, "id", "") == "subprocess"
+            ):
+                keywords = {k.arg for k in node.keywords}
+                if "capture_output" in keywords and "timeout" not in keywords:
+                    missing.append(node.lineno)
+        self.assertEqual(missing, [])
+
 
 class DocsNoLeak(unittest.TestCase):
     def test_docs_no_leak(self):
