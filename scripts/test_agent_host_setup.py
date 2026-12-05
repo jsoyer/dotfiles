@@ -100,6 +100,50 @@ class AgentHostSetup(unittest.TestCase):
         self.assertLess(c.index('"npm:@anthropic-ai/claude-code"'), c.index("[settings]"))
         self.assertTrue(Path(str(sb.config) + ".bak-agent-host").exists())
 
+    def _chezmoi_managed(self, sb):
+        chez = sb.bin / "chezmoi"
+        chez.write_text('#!/bin/sh\n[ "$1" = source-path ] && echo /src/config.toml.tmpl\n')
+        chez.chmod(0o755)
+        sb.confd = sb.home / ".config/mise/conf.d/agent-host.toml"
+
+    def test_chezmoi_managed_config_gets_additions_in_confd(self):
+        sb = Sandbox(self)
+        self._chezmoi_managed(sb)
+        sb.config.parent.mkdir(parents=True)
+        base = '[tools]\nnode = "22"\n"npm:@openai/codex" = "0.1.0"\n'
+        sb.config.write_text(base)
+        r = sb.run("--no-rtk", "--paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.config.read_text(), base)          # chezmoi's file untouched
+        c = sb.confd.read_text()
+        self.assertTrue(c.startswith("[tools]"))
+        self.assertIn('"npm:@getpaseo/cli"', c)
+        self.assertIn('"npm:@anthropic-ai/claude-code"', c)    # missing template tool
+        self.assertNotIn('"npm:@openai/codex"', c)             # already in config.toml
+        self.assertIn("mise trust -q %s" % sb.confd, sb.log.read_text())
+        # Idempotent, and the Paseo version migration targets the file in use.
+        r = sb.run("--no-rtk", "--paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.confd.read_text(), c)
+        self.assertEqual(c.count('"npm:@getpaseo/cli"'), 1)
+        sb.confd.write_text(c.replace('version = "latest"', 'version = "0.1.0"'))
+        r = sb.run("--no-rtk", "--paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('version = "latest"', sb.confd.read_text())
+        self.assertEqual(sb.config.read_text(), base)
+        r = sb.run("--check", "--paseo")
+        self.assertIn("missing tools  none", r.stdout)
+
+    def test_unmanaged_config_still_edited_in_place(self):
+        sb = Sandbox(self)
+        chez = sb.bin / "chezmoi"
+        chez.write_text("#!/bin/sh\nexit 1\n")
+        chez.chmod(0o755)
+        r = sb.run("--no-rtk", "--paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('"npm:@getpaseo/cli"', sb.config.read_text())
+        self.assertFalse((sb.home / ".config/mise/conf.d").exists())
+
     def test_check_reports_without_changing(self):
         sb = Sandbox(self)
         r = sb.run("--check")
