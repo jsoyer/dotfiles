@@ -34,7 +34,7 @@ PRIVATE_ALLOW = frozenset(
     (
         ".chezmoi.toml.tmpl",
         ".chezmoiscripts/03-configure/run_once_configure-gpg.sh.tmpl",
-        ".chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl",
+        ".chezmoiscripts/03-configure/run_onchange_after_generate-secrets.sh.tmpl",
         "CLAUDE.md",
         "README.md",
         "docs/GENERATED_CONFIG.md",

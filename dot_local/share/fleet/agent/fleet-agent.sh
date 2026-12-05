@@ -2,7 +2,7 @@
 # fleet-agent — Unix agent of the fleet-updates system (Linux, macOS).
 #
 # Installed root:root 0755 as /usr/local/libexec/fleet-agent by
-# .chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl and
+# .chezmoiscripts/03-configure/run_onchange_after_install-fleet-agent.sh.tmpl and
 # referenced ONLY by the forced command of the masters' authorized_keys line:
 #
 #   restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 AAAA... fleet-master-<master>

@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "dot_local/share/fleet/agent/fleet-agent.sh"
 SYSUP = ROOT / "dot_local/bin/executable_sysup"
 SUDOERS_TMPL = ROOT / ".chezmoiscripts/03-configure/run_always_install-sudoers-sysup.sh.tmpl"
-INSTALL_TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl"
+INSTALL_TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_after_install-fleet-agent.sh.tmpl"
 
 V1_KEYS = {
     "schema", "host", "verb", "status", "reason", "packages", "changes",
