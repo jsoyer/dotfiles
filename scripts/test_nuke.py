@@ -47,7 +47,7 @@ def render(profile):
 
 
 class Nuke(unittest.TestCase):
-    def run_nuke(self, profile, answer="NUKE\n"):
+    def run_nuke(self, profile, answer="NUKE\n", admin=True):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         home, stubs = tmp / "home", tmp / "stubs"
@@ -56,6 +56,18 @@ class Nuke(unittest.TestCase):
             s = stubs / name
             s.write_text(f'#!/bin/sh\necho "{name} $*" >> "{tmp}/calls"\nexit 0\n')
             s.chmod(0o755)
+        if not admin:
+            # Non-admin Mac: `sudo -n` fails at once; an interactive sudo would
+            # wait for a password that can never work (simulated as a hang).
+            (stubs / "sudo").write_text(
+                f'#!/bin/sh\necho "sudo $*" >> "{tmp}/calls"\n'
+                'case "$1" in -n) exit 1 ;; esac\nexec /bin/sleep 300\n'
+            )
+            (stubs / "brew").write_text(
+                f'#!/bin/sh\necho "brew $*" >> "{tmp}/calls"\n'
+                'case "$1" in --prefix) echo /nonexistent/homebrew ;; esac\nexit 0\n'
+            )
+        self.calls = tmp / "calls"
         for d in PRESERVED:
             (home / d).mkdir(parents=True)
             (home / d / "keep.txt").write_text("x")
@@ -78,7 +90,7 @@ class Nuke(unittest.TestCase):
             input=answer,
             text=True,
             capture_output=True,
-            timeout=60,
+            timeout=30,
             env={"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"},
         )
         return r, home
@@ -105,6 +117,17 @@ class Nuke(unittest.TestCase):
         r, home = self.run_nuke("mac-personal")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((home / "Applications/keep.txt").exists())
+
+    def test_non_admin_mac_never_waits_for_a_sudo_password(self):
+        r, home = self.run_nuke("mac-pro", admin=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.calls.read_text() if self.calls.exists() else ""
+        for line in calls.splitlines():
+            if line.startswith("sudo "):
+                self.assertTrue(line.startswith("sudo -n "), line)
+        self.assertNotIn("curl ", calls)  # no uninstall.sh that would need admin
+        self.assertIn("needs admin rights", r.stdout + r.stderr)
+        self.assertEqual(sorted(os.listdir(home)), sorted(PRESERVED))
 
     def test_wrong_confirmation_touches_nothing(self):
         r, home = self.run_nuke("mac-pro", answer="nuke\n")
