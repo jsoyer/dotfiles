@@ -1423,10 +1423,11 @@ class PackagesCliTest(Env):
         self.assertEqual(st["jsoyer-macOS"], "skipped")
 
     def test_windows_host_never_receives_the_verb(self):
-        rc, out, _ = self.main(["packages", "w1"])
+        rc, out, err = self.main(["packages", "w1"])
         self.assertEqual(self.tr.calls, [])
         self.assertIn("unsupported", out)
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 2)
+        self.assertIn("no host", err)
 
     def test_ssh_transport_refuses_unix_only_verb_for_windows(self):
         t = orchestrate.SshTransport(self.data, {"FLEET_SSH": "/nonexistent-ssh"})
@@ -1541,9 +1542,15 @@ class PackagesCliTest(Env):
                 self.assertEqual(self.tr.connects, before)
 
     def test_windows_only_selector_opens_no_connection(self):
-        rc, out, _ = self.main(["packages", "-l", "kind=windows"])
+        rc, out, err = self.main(["packages", "-l", "kind=windows"])
         self.assertEqual(self.tr.calls, [])
         self.assertEqual(self.tr.connects, 0)
+        self.assertIn("w1 unsupported", out)
+        self.assertEqual(rc, 2)
+        self.assertIn("no host", err)
+
+    def test_mixed_selection_with_unsupported_host_still_exits_zero(self):
+        rc, out, _ = self.main(["packages", "w1", "l3"])
         self.assertIn("w1 unsupported", out)
         self.assertEqual(rc, 0)
 

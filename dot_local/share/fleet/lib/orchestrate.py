@@ -801,7 +801,8 @@ def run_packages(
     """`fleet packages`: collect the read-only package reports into ``<state>/packages/<UTC>/``.
 
     No notification, no hold, no lock: this never changes anything on a host. Exit 1 when a host
-    that answered reports ``failed``; an unreachable host is not a failure here.
+    that answered reports ``failed``; an unreachable host is not a failure here. Exit 2 when no
+    host of the selection can receive the verb (all unsupported, excluded or invalid).
     """
     hosts = data["hosts"]
     todo = [a for a in aliases if a in hosts]
@@ -853,6 +854,9 @@ def run_packages(
             out.write("%s reported %s %s managers=%d\n" % (
                 label, re.sub(r"\s+", "_", rep["package_profile"] or "") or "-", "true" if rep["legacy"] else "false",
                 len(rep["managers"])))
+    if todo and not callable_aliases:
+        err.write("fleet: no host in the selection supports the packages verb\n")
+        return 2
     return rc
 
 
