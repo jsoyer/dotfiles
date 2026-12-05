@@ -300,6 +300,24 @@ claude-init
 - `go.mod` → Go (go build/test/golangci-lint)
 - `pyproject.toml` → Python (uv sync/test/lint)
 
+### sshkeys
+
+Manage `~/.ssh/authorized_keys` locally or on a remote host (needs `ssh-keygen`; `fzf` optional).
+
+```bash
+sshkeys                          # fzf menu: list / add / remove
+sshkeys ls  [--host H]           # type, SHA256 fingerprint, comment, [restricted] / [managed]
+sshkeys rm  [--host H] [--yes]   # fzf multi-select (Tab/Space), Enter removes after confirmation
+sshkeys add [--host H] [--yes] [SOURCE...]
+```
+
+- **Sources**: a `.pub` file, `gh:<user>` (GitHub public keys via `curl`, else `gh api`), `op://vault/item/field` (`op read`, else `secret-read`), or `-`/nothing for pasted stdin.
+- **Validation**: every key is checked with `ssh-keygen -l`; invalid lines are rejected, duplicates skipped by fingerprint, anything containing a private key refused.
+- **Protected keys** are never offered for removal: `fleet-master-*` comments and the key of the current SSH session (`SSH_USER_AUTH`). With `--host`, keys matching a local public key (`~/.ssh/*.pub`, `ssh-add -L`) are also protected against self-lockout; `--force` lifts only that one. Removing every key is refused.
+- **Writes** ask `[y/N]` (non-tty stdin requires `--yes`), make an `authorized_keys.bak-YYYYmmdd-HHMMSS` backup, then replace the file atomically (mode 600, `~/.ssh` 700).
+- **Remote mode** reads with `ssh -o BatchMode=yes` and pipes the new content on stdin to a POSIX `sh` snippet; no key material appears in the ssh command line.
+- Exit codes: 0 ok, 1 nothing done or declined, 2 usage or validation error. Tests: `python3 scripts/test_sshkeys.py`.
+
 ## Toolbox Helpers
 
 ### tbx-app
