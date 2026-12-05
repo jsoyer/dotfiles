@@ -103,6 +103,19 @@ is still missing (when `op` is signed in), and you can re-run it by hand.
 - **Target:** `~/.config/livesync-cli/<vault>/settings.json`, mode 0600, in a 0700
   directory. The previous file is kept as `settings.json.bak` (0600); a failed write
   leaves the existing file untouched. No secret value is printed, logged or put on argv.
+- **Vault tweak values:** after composing the settings, `render` (`--from-op` and
+  `--from-stdin`) reads the vault's preferred values from CouchDB
+  (`GET <uri>/<dbname>/_local/obsydian_livesync_milestone`, basic auth, TLS verified, 10 s,
+  no redirect followed) and adopts only these keys when present: `chunkSplitterVersion`,
+  `encryptInternalMetadata`, `minimumChunkSize`, `doNotUseFixedRevisionForChunks`,
+  `handleFilenameCaseSensitive`, `pathNormalizationVersion`, `hashAlg`, `customChunkSize`,
+  `E2EEAlgorithm`, `usePathObfuscation`, `useDynamicIterationCount`, `idDerivationVersion`,
+  `encrypt`. A 404 or a missing `PREFERRED` section only warns (model values kept); a network
+  or authentication error exits 1 and leaves the existing file untouched. If a `settings.json`
+  already exists and `usePathObfuscation`, `handleFilenameCaseSensitive`,
+  `pathNormalizationVersion`, `idDerivationVersion`, `useDynamicIterationCount` or `encrypt`
+  would change, nothing is written and the exit code is 4: the local database must be
+  reinitialised (uninstall and reinstall the instance). `--no-remote-tweaks` skips the fetch.
 - **Fields forced per device:** `deviceAndVaultName=<host>-<vault>-cli`, `isConfigured`
   and `usePluginSync=false`. There is no user override mechanism: the file is generated,
   so a hand edit is overwritten by the next `render` (the previous file stays in

@@ -944,7 +944,9 @@ root command (exit 1) when it cannot do it itself.
 **Settings** come from the 1Password item `LiveSync-<Name>` plus the non-secret
 `settings.base.json`. Where `secret-read` is configured:
 `livesync-settings render --instance <n> --from-op` (reads `op://Infra/LiveSync-<Name>/{uri,user,password,dbname,passphrase}`
-through `secret-read --batch`, values never on argv). Without a backend (a CT), pipe the
+through `secret-read --batch`, values never on argv). The render then adopts the vault's
+preferred tweak values from CouchDB (whitelisted keys; `--no-remote-tweaks` skips it; a
+structural change on an existing `settings.json` exits 4, see GENERATED_CONFIG.md). Without a backend (a CT), pipe the
 item from a machine that has one:
 
 ```bash

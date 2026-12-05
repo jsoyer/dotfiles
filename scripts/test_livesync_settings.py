@@ -7,8 +7,10 @@ configuration is ever touched. Every fake secret value starts with `TEST-`.
 Python 3.9 compatible.
 """
 
+import http.server
 import json
 import os
+import threading
 import re
 import shutil
 import stat
@@ -116,9 +118,12 @@ class Box:
         env.update(extra)
         return env
 
-    def popen(self, *args, stdin=None, **extra):
+    def popen(self, *args, stdin=None, remote=False, **extra):
+        args = list(args)
+        if args and args[0] == "render" and not remote and "--no-remote-tweaks" not in args:
+            args.append("--no-remote-tweaks")  # tests of the other behaviours stay offline
         return subprocess.Popen(
-            [sys.executable, str(SCRIPT)] + list(args),
+            [sys.executable, str(SCRIPT)] + args,
             env=self.env(**extra),
             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -126,14 +131,14 @@ class Box:
             universal_newlines=True,
         )
 
-    def run(self, *args, stdin=None, **extra):
-        p = self.popen(*args, stdin=stdin, **extra)
+    def run(self, *args, stdin=None, remote=False, **extra):
+        p = self.popen(*args, stdin=stdin, remote=remote, **extra)
         out, err = p.communicate(stdin)
         return p.returncode, out, err
 
-    def render_stdin(self, payload, instance="noxys"):
+    def render_stdin(self, payload, instance="noxys", remote=False):
         text = payload if isinstance(payload, str) else json.dumps(payload)
-        return self.run("render", "--instance", instance, "--from-stdin", stdin=text)
+        return self.run("render", "--instance", instance, "--from-stdin", stdin=text, remote=remote)
 
 
 class SettingsTest(unittest.TestCase):
@@ -549,6 +554,150 @@ class SettingsTest(unittest.TestCase):
         self.assertNotIn("--reveal", text)
         self.assertNotIn("op item get", text)
         self.assertNotIn("Private", text)
+
+
+class _Couch(http.server.BaseHTTPRequestHandler):
+    status = 200
+    body = b"{}"
+    requests = []
+
+    def do_GET(self):
+        type(self).requests.append((self.path, self.headers.get("Authorization")))
+        self.send_response(type(self).status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(type(self).body)
+
+    def log_message(self, *a):
+        pass
+
+
+class RemoteTweaksTest(unittest.TestCase):
+    PATH = "/vault-noxys/_local/obsydian_livesync_milestone"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.box = Box(self._tmp.name)
+        self.handler = type("H", (_Couch,), {"requests": [], "status": 200, "body": b"{}"})
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), self.handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.uri = "http://127.0.0.1:%d" % self.server.server_address[1]
+        self.fields = [dict(f, value=self.uri) if f["label"] == "uri" else f for f in FIELDS]
+
+    def serve(self, preferred=None, status=200, doc=None):
+        if doc is None:
+            doc = {"tweak_values": {"PREFERRED": preferred}} if preferred is not None else {}
+        self.handler.status = status
+        self.handler.body = json.dumps(doc).encode()
+
+    def render(self, *more):
+        return self.box.run("render", "--instance", "noxys", "--from-stdin", *more,
+                            stdin=json.dumps(self.fields), remote=True)
+
+    def settings(self):
+        return json.loads(self.box.settings().read_text())
+
+    def test_preferred_values_are_adopted_whitelist_only(self):
+        self.serve({"chunkSplitterVersion": "v3-rabin-karp", "hashAlg": "sha1", "customChunkSize": 50,
+                    "minimumChunkSize": 20, "encrypt": True, "tweakModified": 123, "evil": "x",
+                    "couchDB_PASSWORD": "TEST-injected"})
+        rc, out, err = self.render()
+        self.assertEqual(rc, 0, err)
+        s = self.settings()
+        self.assertEqual((s["chunkSplitterVersion"], s["hashAlg"], s["customChunkSize"], s["minimumChunkSize"]),
+                         ("v3-rabin-karp", "sha1", 50, 20))
+        self.assertNotIn("tweakModified", s)
+        self.assertNotIn("evil", s)
+        self.assertEqual(s["couchDB_PASSWORD"], PASSWORD)
+        path, auth = self.handler.requests[0]
+        self.assertEqual(path, self.PATH)
+        import base64
+        self.assertEqual(auth, "Basic " + base64.b64encode(("%s:%s" % (USER, PASSWORD)).encode()).decode())
+        self.assertNotIn(PASSWORD, out + err)
+
+    def test_partial_preferred_leaves_other_keys_as_the_model(self):
+        self.serve({"hashAlg": "sha1"})
+        rc, _, err = self.render()
+        self.assertEqual(rc, 0, err)
+        s = self.settings()
+        self.assertEqual(s["hashAlg"], "sha1")
+        self.assertEqual(s["customChunkSize"], 0)
+        self.assertEqual(s["E2EEAlgorithm"], "v2")
+
+    def test_404_warns_and_keeps_values(self):
+        self.serve(status=404)
+        rc, _, err = self.render()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("warning", err.lower())
+        self.assertEqual(self.settings()["hashAlg"], "xxhash64")
+
+    def test_missing_tweak_values_or_preferred_warns_and_keeps_values(self):
+        for doc in ({}, {"tweak_values": {}}, {"tweak_values": {"OTHER": {"hashAlg": "sha1"}}}):
+            self.serve(doc=doc)
+            rc, _, err = self.render()
+            self.assertEqual(rc, 0, err)
+            self.assertIn("warning", err.lower())
+            self.assertEqual(self.settings()["hashAlg"], "xxhash64")
+
+    def test_auth_failure_fails_closed_and_keeps_existing_file(self):
+        self.box.run("render", "--instance", "noxys", "--from-stdin", stdin=json.dumps(self.fields))
+        before = self.box.settings().read_text()
+        self.serve(status=401)
+        rc, out, err = self.render()
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(self.box.settings().read_text(), before)
+        self.assertNotIn(PASSWORD, out + err)
+        self.assertNotIn(USER, out + err)
+
+    def test_unreachable_server_fails_closed_without_credentials_in_stderr(self):
+        self.server.shutdown()
+        rc, out, err = self.render()
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(self.box.settings().exists())
+        self.assertNotIn(PASSWORD, out + err)
+        self.assertNotIn(USER, out + err)
+
+    def test_required_key_change_on_existing_file_is_code_4_without_write(self):
+        self.box.run("render", "--instance", "noxys", "--from-stdin", stdin=json.dumps(self.fields))
+        before = self.box.settings().read_text()
+        self.serve({"usePathObfuscation": True, "hashAlg": "sha1", "encrypt": False})
+        rc, out, err = self.render()
+        self.assertEqual(rc, 4)
+        self.assertIn("usePathObfuscation", err)
+        self.assertIn("encrypt", err)
+        self.assertIn("reinitialised", err)
+        self.assertEqual(self.box.settings().read_text(), before)
+
+    def test_required_key_equal_to_existing_is_fine_and_first_render_may_set_them(self):
+        self.serve({"usePathObfuscation": True})
+        rc, _, err = self.render()  # no existing file: nothing to protect
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.render()  # same value again
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.settings()["usePathObfuscation"])
+
+    def test_flag_skips_the_network_call(self):
+        self.serve({"hashAlg": "sha1"})
+        rc, _, err = self.render("--no-remote-tweaks")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.handler.requests, [])
+        self.assertEqual(self.settings()["hashAlg"], "xxhash64")
+
+    def test_from_op_also_adopts(self):
+        self.serve({"hashAlg": "sha1"})
+        self.box.opfile.write_text(json.dumps(self.fields))
+        rc, _, err = self.box.run("render", "--instance", "noxys", "--from-op", remote=True)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.settings()["hashAlg"], "sha1")
+
+    def test_redirect_is_not_followed(self):
+        self.serve({"hashAlg": "sha1"}, status=302)
+        rc, out, err = self.render()
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn(PASSWORD, out + err)
 
 
 if __name__ == "__main__":

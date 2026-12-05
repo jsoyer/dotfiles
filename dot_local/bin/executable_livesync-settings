@@ -3,6 +3,7 @@
 
 Usage:
   livesync-settings render --instance <vault> (--from-op [ITEM] | --from-stdin)
+                           [--no-remote-tweaks]
   livesync-settings check  --instance <vault>
 
   render   build ~/.config/livesync-cli/<vault>/settings.json (0600) from the
@@ -12,6 +13,14 @@ Usage:
            stdin (the same JSON list of {"label","value"}, the {"fields": [...]} of
            `secret-read --item`, or an object
            {"uri","user","password","dbname","passphrase"}).
+           Then the vault's PREFERRED tweak values are read from CouchDB
+           (<uri>/<dbname>/_local/obsydian_livesync_milestone, basic auth, TLS verified,
+           10 s) and a fixed list of keys is adopted over the model; --no-remote-tweaks
+           skips that. 404 or no PREFERRED section: warning, model kept. Network or
+           authentication failure: exit 1, nothing written. A change of usePathObfuscation,
+           handleFilenameCaseSensitive, pathNormalizationVersion, idDerivationVersion,
+           useDynamicIterationCount or encrypt on an existing settings.json: exit 4, nothing
+           written (the local database must be reinitialised).
   check    print settings=0600|bad|missing, uri=<scheme>://<host>[:port] (no
            credentials, no path), dbname=, encrypt=, passphrase=set|missing.
 
@@ -23,13 +32,15 @@ untouched. No value is ever printed: errors cite field names only.
 Environment: LIVESYNC_SHARE (default ~/.local/share/livesync-cli, holds
 settings.base.json).
 
-Exit codes: 0 ok, 1 failure (missing or invalid field, secret-read failure, write failure),
-2 usage (bad instance name, bad item reference, bad option).
+Exit codes: 0 ok, 1 failure (missing or invalid field, secret-read failure, tweak fetch
+failure, write failure), 2 usage (bad instance name, bad item reference, bad option),
+4 structural tweak change refused.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import json
 import os
@@ -40,7 +51,9 @@ import stat
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
+import urllib.error
+import urllib.request
+from urllib.parse import quote, urlsplit
 
 INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
@@ -48,6 +61,18 @@ ITEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 FIELDS = ("uri", "user", "password", "dbname", "passphrase")
 INFRA_VAULT = "Infra"
 OP_TIMEOUT = 60
+FETCH_TIMEOUT = 10
+MILESTONE_DOC = "_local/obsydian_livesync_milestone"  # upstream spelling
+# The only keys adopted from the vault's PREFERRED tweak values (never tweakModified or others).
+TWEAK_KEYS = (
+    "chunkSplitterVersion", "encryptInternalMetadata", "minimumChunkSize",
+    "doNotUseFixedRevisionForChunks", "handleFilenameCaseSensitive", "pathNormalizationVersion",
+    "hashAlg", "customChunkSize", "E2EEAlgorithm", "usePathObfuscation",
+    "useDynamicIterationCount", "idDerivationVersion", "encrypt",
+)
+# Changing one of these on an existing settings.json invalidates the local database.
+REINIT_KEYS = ("usePathObfuscation", "handleFilenameCaseSensitive", "pathNormalizationVersion",
+               "idDerivationVersion", "useDynamicIterationCount", "encrypt")
 
 
 class Fail(Exception):
@@ -203,6 +228,58 @@ def compose(base: dict, f: dict, instance: str) -> dict:
     return out
 
 
+# ----------------------------------------------------------- remote tweaks
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # never forward the credentials elsewhere
+        return None
+
+
+def fetch_preferred(fields: dict) -> dict:
+    """PREFERRED tweak values of the vault from CouchDB, whitelisted; {} when unavailable.
+
+    A missing document or section is a warning (values kept); a network or authentication
+    failure raises Fail (nothing is written). Credentials go in a header, never in the URL.
+    """
+    url = "%s/%s/%s" % (fields["uri"].rstrip("/"), quote(fields["dbname"], safe=""), MILESTONE_DOC)
+    token = base64.b64encode(("%s:%s" % (fields["user"], fields["password"])).encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(url, headers={"Authorization": "Basic " + token, "Accept": "application/json"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=FETCH_TIMEOUT) as resp:
+            doc = json.loads(resp.read(1 << 20).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            print("livesync-settings: warning: no tweak document on the server; model values kept",
+                  file=sys.stderr)
+            return {}
+        raise Fail("cannot read the vault tweak values (HTTP %d); nothing written" % exc.code)
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        raise Fail("cannot read the vault tweak values (%s); nothing written" % type(exc).__name__)
+    tweaks = doc.get("tweak_values") if isinstance(doc, dict) else None
+    preferred = tweaks.get("PREFERRED") if isinstance(tweaks, dict) else None
+    if not isinstance(preferred, dict):
+        print("livesync-settings: warning: no PREFERRED tweak values on the server; model values kept",
+              file=sys.stderr)
+        return {}
+    return {k: preferred[k] for k in TWEAK_KEYS if k in preferred}
+
+
+def guard_reinit(final: str, settings: dict) -> None:
+    """Refuse (exit 4) a change of a structural key on an existing settings.json."""
+    try:
+        with open(final) as fh:
+            old = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(old, dict):
+        return
+    changed = [k for k in REINIT_KEYS if k in old and old[k] != settings.get(k)]
+    if changed:
+        raise Fail("the vault tweak values would change %s on the existing settings.json: nothing "
+                   "written; the local database must be reinitialised (uninstall and reinstall the "
+                   "instance), then render again" % ", ".join(changed), 4)
+
+
 # ------------------------------------------------------------- publication
 def ensure_dir(path: str) -> None:
     os.makedirs(path, mode=0o700, exist_ok=True)
@@ -277,7 +354,11 @@ def cmd_render(args: argparse.Namespace) -> int:
         text = sys.stdin.read()
     base = load_base(p["share"])
     fields = validate(parse_fields(text), base.get("encrypt") is True)
-    publish(p, compose(base, fields, args.instance))
+    settings = compose(base, fields, args.instance)
+    if not args.no_remote_tweaks:
+        settings.update(fetch_preferred(fields))
+        guard_reinit(os.path.join(p["conf"], "settings.json"), settings)
+    publish(p, settings)
     print("settings.json written for %s" % args.instance)
     return 0
 
@@ -343,6 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--instance", required=True)
     r.add_argument("--from-op", nargs="?", const="", default=None)
     r.add_argument("--from-stdin", action="store_true")
+    r.add_argument("--no-remote-tweaks", action="store_true")
     c = sub.add_parser("check", add_help=False)
     c.add_argument("--instance", required=True)
     return ap
