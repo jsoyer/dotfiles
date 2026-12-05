@@ -1779,6 +1779,15 @@ class TailnetSuffix(unittest.TestCase):
         self.assertEqual(opn.resolve_api_url(self.URL, self.ctx(reader=lambda: "tailabc12.ts.net.")),
                          "https://fw.tailabc12.ts.net")
 
+    def test_uppercase_suffix_is_normalized(self):
+        ctx = self.ctx({"FLEET_TAILNET_SUFFIX": "TAILABC12.TS.NET"})
+        self.assertEqual(opn.resolve_api_url(self.URL, ctx), "https://fw.tailabc12.ts.net")
+
+    def test_every_placeholder_is_filled(self):
+        ctx = self.ctx({"FLEET_TAILNET_SUFFIX": "tailabc12.ts.net"})
+        self.assertEqual(opn.resolve_api_url("https://{tailnet}.{tailnet}", ctx),
+                         "https://tailabc12.ts.net.tailabc12.ts.net")
+
     def test_unknown_suffix_is_an_api_error(self):
         with self.assertRaises(opn.ApiError) as cm:
             opn.resolve_api_url(self.URL, self.ctx())

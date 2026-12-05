@@ -233,7 +233,7 @@ def resolve_api_url(url: str, ctx: "ApiContext") -> str:
     if not suffix:
         raise ApiError("api url uses {tailnet} but the tailnet suffix is unknown "
                        "(set FLEET_TAILNET_SUFFIX or start Tailscale)")
-    if not _TAILNET_SUFFIX_RE.match(suffix):
+    if not _TAILNET_SUFFIX_RE.fullmatch(suffix):
         raise ApiError("tailnet suffix must look like <name>.ts.net")
     return url.replace(TAILNET_PLACEHOLDER, suffix)
 
