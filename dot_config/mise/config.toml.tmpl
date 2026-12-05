@@ -156,6 +156,10 @@ java = ["lts", "temurin-26"]
 {{- end }}
 {{ end }}
 [settings]
+# npm: tools go through npm itself. mise's "auto" picked aube, which skipped the
+# postinstall + platform optional dependency of claude-code ("native binary not
+# installed"), even with npm_args = "--ignore-scripts=false".
+npm.package_manager = "npm"
 # Never force source builds: python/node/go/java come precompiled (python via
 # python-build-standalone; ruby on Intel macOS via conda-forge).
 all_compile = false
