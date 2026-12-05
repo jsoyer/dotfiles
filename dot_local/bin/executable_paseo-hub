@@ -7,7 +7,8 @@
 #   paseo-hub disconnect [--force]
 #
 # Hub URL: argument, then $PASEO_HUB_URL, then the chezmoi data key
-# `paseo_hub_url` (set it in ~/.config/chezmoi/chezmoi.toml under [data]).
+# `paseo_hub_url`, then the URL saved by the last successful connect
+# (~/.config/paseo-hub/url, 0600): pass it once, it is remembered.
 # The repo is public: no hub URL is written in it.
 # connect is idempotent: a daemon already connected to that hub is left alone.
 # Credentials: an existing `paseo hub login` for that hub, or $PASEO_HUB_API_KEY,
@@ -15,6 +16,7 @@
 set -uo pipefail
 
 DEFAULT_PERMISSION="hub.execute"
+SAVED_URL="${XDG_CONFIG_HOME:-$HOME/.config}/paseo-hub/url"
 
 die() { printf 'paseo-hub: %s\n' "$*" >&2; exit 2; }
 usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; }
@@ -24,7 +26,7 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
 # Prints one line "<state>\x1f<hub>\x1f<error>" (not tab: IFS would merge empty fields) from `paseo hub status --json`.
 hub_state() {
-  paseo hub status --json 2>/dev/null | python3 -c '
+  paseo hub status --json 2>&1 | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -41,6 +43,14 @@ for row in rows:
 row = rows[0] if rows and isinstance(rows[0], dict) else {}
 print("%s\x1f%s\x1f%s" % (row.get("state") or "not connected", row.get("hub") or "", row.get("error") or ""))
 '
+}
+
+# Remember the hub for the next connect without an argument (local only, never the repo).
+save_url() {
+  local dir
+  dir="$(dirname "$SAVED_URL")"
+  mkdir -p "$dir" && chmod 700 "$dir" || return 0
+  ( umask 077; printf '%s\n' "$1" > "$SAVED_URL.new" ) && mv "$SAVED_URL.new" "$SAVED_URL"
 }
 
 cmd_status() {
@@ -69,7 +79,10 @@ cmd_connect() {
   if [[ -z "$hub" ]] && command -v chezmoi >/dev/null 2>&1; then
     hub="$(chezmoi data --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("paseo_hub_url",""))' 2>/dev/null)" || hub=""
   fi
-  [[ -n "$hub" ]] || die "no hub URL: pass it, set PASEO_HUB_URL, or set paseo_hub_url in chezmoi data"
+  if [[ -z "$hub" && -r "$SAVED_URL" ]]; then
+    hub="$(head -n 1 "$SAVED_URL")"
+  fi
+  [[ -n "$hub" ]] || die "no hub URL: pass it once (it is remembered), set PASEO_HUB_URL, or set paseo_hub_url in chezmoi data"
   hub="${hub%/}"
   [[ "$hub" == https://* ]] || die "hub URL must use https: $hub"
   [[ ${#perms[@]} -gt 0 ]] || perms=("$DEFAULT_PERMISSION")
@@ -94,6 +107,7 @@ cmd_connect() {
   local args=() p
   for p in "${perms[@]}"; do args+=(--permission "$p"); done
   paseo hub connect "$hub" "${args[@]}" || die "paseo hub connect failed (log in first with: paseo hub login $hub, or set PASEO_HUB_API_KEY)"
+  save_url "$hub"
   cmd_status
 }
 

@@ -466,7 +466,8 @@ class PaseoHelpers(SandboxCase):
 
 HUB_PASEO = LOGGER + r"""
 case "$1 $2" in
-  "hub status") cat "$STUB_DIR/hub.json"; exit 0 ;;
+  "hub status") if [ -n "${STATUS_TO_STDERR:-}" ]; then cat "$STUB_DIR/hub.json" >&2; exit 1; fi
+    cat "$STUB_DIR/hub.json"; exit 0 ;;
   "hub connect") echo "key=${PASEO_HUB_API_KEY:-none}" >> "$STUB_LOG"
     printf '[{"state":"connected","hub":"%s","error":null}]' "$3" > "$STUB_DIR/hub.json"; exit "${CONNECT_RC:-0}" ;;
 esac
@@ -505,6 +506,15 @@ class PaseoHub(SandboxCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("error: Daemon is not running", r.stdout)
 
+    def test_daemon_error_on_stderr_is_reported(self):
+        # real paseo prints the DAEMON_NOT_RUNNING JSON on stderr with a non-zero exit
+        sb = self.hub_sandbox('{"error":{"code":"DAEMON_NOT_RUNNING","message":"Daemon is not running"}}',
+                              STATUS_TO_STDERR="1")
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Daemon is not running", r.stderr)
+        self.assertNotIn("hub connect", sb.calls())
+
     def test_connect_skips_when_already_connected(self):
         sb = self.hub_sandbox(CONNECTED, PASEO_HUB_URL="https://hub.example.test/")
         r = sb.run("paseo-hub", "connect")
@@ -524,6 +534,24 @@ class PaseoHub(SandboxCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("paseo hub connect https://hub.example.test --permission hub.execute", sb.calls())
         self.assertIn("connected https://hub.example.test", r.stdout)
+
+    def test_connect_remembers_an_explicit_url_for_next_time(self):
+        sb = self.hub_sandbox(NOT_CONNECTED)
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test/")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        saved = sb.home / ".config/paseo-hub/url"
+        self.assertEqual(saved.read_text().strip(), "https://hub.example.test")
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        (sb.stubs / "hub.json").write_text(NOT_CONNECTED)
+        r = sb.run("paseo-hub", "connect")  # no argument: the saved URL is used
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.calls().count("paseo hub connect https://hub.example.test "), 2)
+
+    def test_failed_connect_does_not_save_the_url(self):
+        sb = self.hub_sandbox(NOT_CONNECTED, CONNECT_RC="1")
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((sb.home / ".config/paseo-hub/url").exists())
 
     def test_connect_without_url_fails_and_has_no_builtin_default(self):
         sb = self.hub_sandbox(NOT_CONNECTED)
