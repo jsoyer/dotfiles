@@ -70,7 +70,12 @@ unknown-option allowances. A replaced root config or fragment has a private
 Every platform (servers included, through Connect) also writes the `config`
 text field of the 1Password item `Infra/SSH Hosts` to `~/.ssh/config.d/infra.conf`
 and includes it first: put the host blocks every machine needs there (a
-non-default port, for example). If the item is unreadable or invalid, the previous
+non-default port, for example). The field is checked against a strict allowlist:
+named `Host` blocks only (no `*`, `?` or `!` patterns, nothing before the first
+`Host`), with `HostName`, `Port`, `User`, `IdentityFile` (under `~/.ssh/`),
+`IdentitiesOnly`, `ProxyJump`, `ServerAliveInterval`, `ServerAliveCountMax` and
+`ConnectTimeout`; `Match`, `Include` and every command-running keyword are refused,
+because every machine trusts this file. If the item is unreadable or invalid, the previous
 `infra.conf` is kept and a warning goes to stderr; the rest is still generated.
 
 On macOS, the SSH document from `Private/SSH Config` remains the authoritative

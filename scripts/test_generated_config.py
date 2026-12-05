@@ -256,6 +256,43 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
         self.assertFalse((self.home / ".ssh/config.d/infra.conf").exists())
         self.assertIn("SSH Hosts", stderr.getvalue())
 
+    def test_infra_hosts_allow_only_plain_host_settings(self):
+        refused = (
+            "Host x\n  ProxyCommand nc %h %p\n",
+            "Host x\n  ProxyCommand=nc %h %p\n",
+            "Host x\n  LocalCommand id\n  PermitLocalCommand yes\n",
+            "Host x\n  KnownHostsCommand /bin/true\n",
+            "Match exec \"id\"\n  User y\n",
+            "Match=exec id\n",
+            "Include /tmp/other\n",
+            "Host *\n  Port 2222\n",
+            "Host x*\n  Port 2222\n",
+            "Host !x\n  Port 2222\n",
+            "Port 2222\nHost x\n",
+            "Host x\n  IdentityFile /etc/key\n",
+            "Host x\n  IdentityFile ~/.ssh/../../key\n",
+            "Host x\n  IdentityAgent /tmp/agent\n",
+        )
+        for text in refused:
+            with self.subTest(text=text):
+                infra = self.home / ".ssh/config.d/infra.conf"
+                if infra.exists():
+                    infra.unlink()
+                self.ssh_hosts(text)
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    generated.generate_ssh(self.home, "linux")
+                self.assertFalse(infra.exists())
+                self.assertIn("SSH Hosts", stderr.getvalue())
+
+    def test_infra_hosts_accept_the_allowed_settings(self):
+        self.ssh_hosts(
+            "# shared\nHost vps vps-alias\n  HostName 192.0.2.7\n  Port=42719\n"
+            "  User someone\n  IdentityFile ~/.ssh/id_ed25519\n  ProxyJump bastion\n"
+        )
+        generated.generate_ssh(self.home, "linux")
+        self.assertTrue((self.home / ".ssh/config.d/infra.conf").exists())
+
     def test_invalid_or_empty_ssh_document_preserves_previous_configuration(self):
         for data in (
             b"",
