@@ -443,6 +443,45 @@ def include_line(path: Path) -> bytes:
     return f'Include "{quoted}"\n'.encode("utf-8")
 
 
+# Infra/SSH Hosts is data shared by every machine: only plain host settings.
+# No command-running keyword, no Match/Include, no wildcard Host, no global line.
+INFRA_SSH_KEYWORDS = frozenset(
+    ("hostname", "port", "user", "identityfile", "identitiesonly", "proxyjump",
+     "serveraliveinterval", "serveralivecountmax", "connecttimeout")
+)
+_SAFE_VALUE = re.compile(r"[A-Za-z0-9._@:\[\]~/,+-]+")
+
+
+def validate_infra_hosts(content: bytes) -> None:
+    """Strict allowlist, tokenized like OpenSSH (whitespace or '=' separators)."""
+    in_host = False
+    for number, raw in enumerate(content.decode("utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"([A-Za-z]+)\s*(?:=|\s)\s*(.*)$", line)
+        if not match:
+            raise ConfigError(f"line {number}: expected 'Keyword value'")
+        keyword, value = match.group(1).lower(), match.group(2).strip()
+        words = value.split()
+        if not words or any(not _SAFE_VALUE.fullmatch(w) for w in words):
+            raise ConfigError(f"line {number}: unsupported characters")
+        if keyword == "host":
+            if any(w in ("*",) or "*" in w or "?" in w or w.startswith("!") for w in words):
+                raise ConfigError(f"line {number}: Host must name hosts, not patterns")
+            in_host = True
+        elif keyword not in INFRA_SSH_KEYWORDS:
+            raise ConfigError(f"line {number}: keyword {match.group(1)} not allowed")
+        elif not in_host:
+            raise ConfigError(f"line {number}: settings must follow a Host line")
+        elif len(words) != 1:
+            raise ConfigError(f"line {number}: one value expected")
+        elif keyword == "identityfile" and (
+            not words[0].startswith("~/.ssh/") or ".." in words[0].split("/")
+        ):
+            raise ConfigError(f"line {number}: IdentityFile must be under ~/.ssh/")
+
+
 def publish_infra_hosts(path: Path) -> None:
     """Infra/SSH Hosts `config` field -> config.d/infra.conf.
 
@@ -461,9 +500,10 @@ def publish_infra_hosts(path: Path) -> None:
         content = values[0].encode("utf-8")
         if not content.endswith(b"\n"):
             content += b"\n"
+        validate_infra_hosts(content)
         validate_ssh(content)
         publish({path: content})
-    except ConfigError as error:
+    except (ConfigError, UnicodeError) as error:
         print(
             f"Infra SSH Hosts not applied ({error}); {path.name} left unchanged",
             file=sys.stderr,
