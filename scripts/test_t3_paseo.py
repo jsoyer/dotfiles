@@ -464,6 +464,105 @@ class PaseoHelpers(SandboxCase):
         self.assertNotIn("npm uninstall", calls)
 
 
+HUB_PASEO = LOGGER + r"""
+case "$1 $2" in
+  "hub status") cat "$STUB_DIR/hub.json"; exit 0 ;;
+  "hub connect") echo "key=${PASEO_HUB_API_KEY:-none}" >> "$STUB_LOG"
+    printf '[{"state":"connected","hub":"%s","error":null}]' "$3" > "$STUB_DIR/hub.json"; exit "${CONNECT_RC:-0}" ;;
+esac
+exit 0
+"""
+CONNECTED = '[{"state":"connected","hub":"https://hub.example.test","error":null}]'
+NOT_CONNECTED = '[{"state":"disconnected","hub":null,"error":null}]'
+
+
+class PaseoHub(SandboxCase):
+    """paseo-hub: idempotent Hub link; no hub URL or key ever in argv or repo."""
+
+    def hub_sandbox(self, status, **env):
+        sb = self.sandbox(extra_env=env)
+        (sb.stubs / "paseo").write_text(HUB_PASEO)
+        (sb.stubs / "paseo").chmod(0o755)
+        (sb.stubs / "hub.json").write_text(status)
+        os.symlink(shutil.which("python3"), str(sb.tools / "python3"))
+        return sb
+
+    def test_status_connected(self):
+        sb = self.hub_sandbox(CONNECTED)
+        r = sb.run("paseo-hub", "status")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "connected https://hub.example.test")
+
+    def test_status_not_connected_exits_1(self):
+        sb = self.hub_sandbox(NOT_CONNECTED)
+        r = sb.run("paseo-hub", "status")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not connected", r.stdout)
+
+    def test_status_daemon_error(self):
+        sb = self.hub_sandbox('{"error":{"code":"DAEMON_NOT_RUNNING","message":"Daemon is not running"}}')
+        r = sb.run("paseo-hub", "status")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("error: Daemon is not running", r.stdout)
+
+    def test_connect_skips_when_already_connected(self):
+        sb = self.hub_sandbox(CONNECTED, PASEO_HUB_URL="https://hub.example.test/")
+        r = sb.run("paseo-hub", "connect")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already connected", r.stdout)
+        self.assertNotIn("hub connect", sb.calls())
+
+    def test_connect_refuses_other_hub(self):
+        sb = self.hub_sandbox(CONNECTED)
+        r = sb.run("paseo-hub", "connect", "https://other.example.test")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("hub connect", sb.calls())
+
+    def test_connect_enrolls_with_default_permission(self):
+        sb = self.hub_sandbox(NOT_CONNECTED, PASEO_HUB_URL="https://hub.example.test")
+        r = sb.run("paseo-hub", "connect")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("paseo hub connect https://hub.example.test --permission hub.execute", sb.calls())
+        self.assertIn("connected https://hub.example.test", r.stdout)
+
+    def test_connect_without_url_fails_and_has_no_builtin_default(self):
+        sb = self.hub_sandbox(NOT_CONNECTED)
+        r = sb.run("paseo-hub", "connect")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no hub URL", r.stderr)
+        self.assertNotIn("hub connect", sb.calls())
+
+    def test_connect_rejects_http_and_api_key_argument(self):
+        sb = self.hub_sandbox(NOT_CONNECTED)
+        self.assertEqual(sb.run("paseo-hub", "connect", "http://hub.example.test").returncode, 2)
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test", "--api-key", "s3cret")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("s3cret", sb.calls())
+
+    def test_connect_reads_key_ref_into_env_not_argv(self):
+        sb = self.hub_sandbox(NOT_CONNECTED)
+        (sb.stubs / "secret-read").write_text(LOGGER + 'echo hubkey123\n')
+        (sb.stubs / "secret-read").chmod(0o755)
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test", "--api-key-ref", "op://Infra/Paseo/key")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = sb.calls()
+        self.assertIn("key=hubkey123", calls)
+        self.assertNotIn("connect https://hub.example.test --api-key", calls)
+        self.assertNotIn("hubkey123", r.stdout + r.stderr)
+
+    def test_agentctl_routes_hub_to_paseo_hub_only(self):
+        sb = self.hub_sandbox(CONNECTED)
+        (sb.stubs / "paseo-hub").write_text(LOGGER)
+        (sb.stubs / "paseo-hub").chmod(0o755)
+        self.assertEqual(sb.run("agentctl", "hub", "paseo", "status").returncode, 0)
+        self.assertIn("paseo-hub status", sb.calls())
+        self.assertEqual(sb.run("agentctl", "hub", "t3").returncode, 2)
+
+    def test_repo_holds_no_hub_url(self):
+        text = (BIN / "executable_paseo-hub").read_text()
+        self.assertNotRegex(text, r"https://[a-z0-9.-]+\.[a-z]{2,}")
+
+
 class Integration(unittest.TestCase):
     def test_agentsvc_knows_both_targets(self):
         text = (BIN / "executable_agentsvc").read_text()

@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# paseo-hub — link this machine's Paseo daemon to a Paseo Hub.
+#
+# Usage:
+#   paseo-hub status                         connected <hub> | not connected | error
+#   paseo-hub connect [hub-url] [--api-key-ref op://...] [--permission p ...]
+#   paseo-hub disconnect [--force]
+#
+# Hub URL: argument, then $PASEO_HUB_URL, then the chezmoi data key
+# `paseo_hub_url` (set it in ~/.config/chezmoi/chezmoi.toml under [data]).
+# The repo is public: no hub URL is written in it.
+# connect is idempotent: a daemon already connected to that hub is left alone.
+# Credentials: an existing `paseo hub login` for that hub, or $PASEO_HUB_API_KEY,
+# or --api-key-ref (read with secret-read). The key is never passed as an argument.
+set -uo pipefail
+
+DEFAULT_PERMISSION="hub.execute"
+
+die() { printf 'paseo-hub: %s\n' "$*" >&2; exit 2; }
+usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; }
+
+command -v paseo >/dev/null 2>&1 || die "Paseo CLI missing; run: agentctl install paseo"
+command -v python3 >/dev/null 2>&1 || die "python3 is required"
+
+# Prints one line "<state>\x1f<hub>\x1f<error>" (not tab: IFS would merge empty fields) from `paseo hub status --json`.
+hub_state() {
+  paseo hub status --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    print("error\x1f\x1funreadable paseo hub status output"); sys.exit(0)
+if isinstance(data, dict) and "error" in data:
+    err = data["error"] or {}
+    msg = err.get("message", "unknown error") if isinstance(err, dict) else str(err)
+    print("error\x1f\x1f%s" % msg.splitlines()[0] if msg else "error\x1f\x1funknown error"); sys.exit(0)
+rows = data if isinstance(data, list) else [data]
+for row in rows:
+    if isinstance(row, dict) and row.get("state") == "connected":
+        print("connected\x1f%s\x1f" % row.get("hub", "")); sys.exit(0)
+row = rows[0] if rows and isinstance(rows[0], dict) else {}
+print("%s\x1f%s\x1f%s" % (row.get("state") or "not connected", row.get("hub") or "", row.get("error") or ""))
+'
+}
+
+cmd_status() {
+  local state hub err
+  IFS=$'\x1f' read -r state hub err < <(hub_state)
+  case "$state" in
+    connected) printf 'connected %s\n' "$hub"; return 0 ;;
+    error) printf 'error: %s\n' "${err:-unknown}"; return 1 ;;
+    *) printf 'not connected%s\n' "${err:+ ($err)}"; return 1 ;;
+  esac
+}
+
+cmd_connect() {
+  local hub="" ref="" perms=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --api-key-ref) [[ $# -ge 2 ]] || die "--api-key-ref needs a value"; ref="$2"; shift 2 ;;
+      --permission) [[ $# -ge 2 ]] || die "--permission needs a value"; perms+=("$2"); shift 2 ;;
+      --api-key|--api-key=*) die "pass the key via PASEO_HUB_API_KEY or --api-key-ref, never as an argument" ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown option: $1" ;;
+      *) [[ -z "$hub" ]] || die "only one hub URL"; hub="$1"; shift ;;
+    esac
+  done
+  hub="${hub:-${PASEO_HUB_URL:-}}"
+  if [[ -z "$hub" ]] && command -v chezmoi >/dev/null 2>&1; then
+    hub="$(chezmoi data --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("paseo_hub_url",""))' 2>/dev/null)" || hub=""
+  fi
+  [[ -n "$hub" ]] || die "no hub URL: pass it, set PASEO_HUB_URL, or set paseo_hub_url in chezmoi data"
+  hub="${hub%/}"
+  [[ "$hub" == https://* ]] || die "hub URL must use https: $hub"
+  [[ ${#perms[@]} -gt 0 ]] || perms=("$DEFAULT_PERMISSION")
+
+  local state cur err
+  IFS=$'\x1f' read -r state cur err < <(hub_state)
+  if [[ "$state" == connected ]]; then
+    if [[ "${cur%/}" == "$hub" ]]; then
+      printf 'already connected to %s\n' "$hub"; return 0
+    fi
+    die "already connected to ${cur}; run 'paseo-hub disconnect' first"
+  fi
+  [[ "$state" == error ]] && die "daemon not reachable: ${err:-unknown}"
+
+  if [[ -n "$ref" ]]; then
+    command -v secret-read >/dev/null 2>&1 || die "secret-read missing (needed for --api-key-ref)"
+    PASEO_HUB_API_KEY="$(secret-read "$ref" </dev/null)" || die "could not read the API key reference"
+    [[ -n "$PASEO_HUB_API_KEY" ]] || die "the API key reference is empty"
+    export PASEO_HUB_API_KEY
+  fi
+
+  local args=() p
+  for p in "${perms[@]}"; do args+=(--permission "$p"); done
+  paseo hub connect "$hub" "${args[@]}" || die "paseo hub connect failed (log in first with: paseo hub login $hub, or set PASEO_HUB_API_KEY)"
+  cmd_status
+}
+
+ACTION="${1:-status}"
+[[ $# -gt 0 ]] && shift
+case "$ACTION" in
+  status) cmd_status ;;
+  connect) cmd_connect "$@" ;;
+  disconnect) exec paseo hub disconnect "$@" ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; die "unknown action: $ACTION" ;;
+esac

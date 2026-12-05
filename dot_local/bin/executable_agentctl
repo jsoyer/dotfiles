@@ -10,6 +10,7 @@ Actions:
   install     Install the tool without enabling its server/worker service.
   configure   Configure and enable its service on this machine (install first).
   connect     Link a T3 Code host to T3 Connect (T3 only).
+  hub         Paseo Hub link: hub paseo [status|connect|disconnect] (Paseo only).
   pair        Create a client pairing offer where supported.
   status      Show service and binary status.
   update      Update the tool.
@@ -80,6 +81,9 @@ case "$ACTION" in
   connect)
     [[ "$TOOL" == t3 ]] || die "connect is currently supported for T3 Code only; use 'agentctl pair $TOOL' where pairing is available."
     have t3-connect; exec t3-connect "$@" ;;
+  hub)
+    [[ "$TOOL" == paseo ]] || die "hub is supported for Paseo only."
+    have paseo-hub; exec paseo-hub "$@" ;;
   pair)
     case "$TOOL" in
       t3) have t3-pair; exec t3-pair "$@" ;;
