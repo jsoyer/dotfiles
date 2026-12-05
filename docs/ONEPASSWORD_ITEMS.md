@@ -61,6 +61,7 @@ Read by `dotfiles-generated-config alert` (→ `~/.config/agent-alert.conf`), by
 | `thread-agents` | STRING | no | idem |
 | `thread-chezmoi` | STRING | no | idem |
 | `thread-media` | STRING | no | idem |
+| `thread-livesync` | STRING | no | idem; LiveSync alerts, falls back to the `thread-agents` topic when unset |
 
 `bot-token` must really be a concealed field: a custom field added by hand in
 the app defaults to text.

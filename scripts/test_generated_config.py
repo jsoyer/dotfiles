@@ -494,6 +494,7 @@ def telegram_item(**overrides):
         "thread-agents": "22",
         "thread-chezmoi": "33",
         "thread-media": "44",
+        "thread-livesync": "55",
     }
     values.update(overrides)
     fields = [
@@ -606,6 +607,7 @@ class AlertConfig(FakeSecretRead, unittest.TestCase):
             {"chat-id": "12345"},
             {"chat-id": None},
             {"thread-media": "abc"},
+            {"thread-livesync": "abc"},
             {"thread-fleet": "12345678901"},
             {"thread-agents": '1"; touch x; "'},
         ):
@@ -623,6 +625,13 @@ class AlertConfig(FakeSecretRead, unittest.TestCase):
         self.assertNotIn("THREAD_MEDIA", text)
         self.assertNotIn("THREAD_AGENTS", text)
         self.assertIn("THREAD_FLEET", text)
+
+    def test_livesync_thread_is_rendered_and_optional(self):
+        self.generate()
+        self.assertIn('ALERT_TELEGRAM_THREAD_LIVESYNC="55"', self.conf.read_text())
+        self.raw = telegram_item(**{"thread-livesync": None})
+        self.generate()
+        self.assertNotIn("THREAD_LIVESYNC", self.conf.read_text())
 
     def test_legacy_push_settings_are_not_carried_over(self):
         # Sprint 4: the old push backend is gone; its keys (in the current file or

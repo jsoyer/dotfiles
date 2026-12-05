@@ -84,7 +84,7 @@ alert() {
   bin="$(command -v agent-alert 2>/dev/null || true)"
   [ -n "$bin" ] || bin="$(dirname "$(real_path "$0")")/agent-alert"
   if [ -x "$bin" ]; then
-    "$bin" --title "vault-git-backup $HOST" --priority high "$*" >/dev/null 2>&1 || true
+    "$bin" --category livesync --title "vault-git-backup $HOST" --priority high "$*" >/dev/null 2>&1 || true
   fi
 }
 

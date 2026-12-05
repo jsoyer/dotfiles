@@ -40,7 +40,7 @@ the previous files. Backups are not automatically deleted.
 Source: the `Telegram` item in the 1Password `Infra` vault, read once with
 `secret-read --item op://Infra/Telegram`. Fields: `bot-token`,
 `chat-id` (both required) and `thread-fleet`, `thread-agents`,
-`thread-chezmoi`, `thread-media` (optional; a missing thread is omitted).
+`thread-chezmoi`, `thread-media`, `thread-livesync` (optional; a missing thread is omitted).
 
 Target: `~/.config/agent-alert.conf` (0600), refreshed with
 `dotfiles-generated-config alert` (also run by the secrets run-on-change

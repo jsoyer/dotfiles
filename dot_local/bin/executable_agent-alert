@@ -11,7 +11,7 @@
 #   agent-alert --test [--category C]           send a test alert, one status line per backend (exit 1 on failure)
 #   agent-alert --configure --system            same, for /etc/agent-alert.conf (root:root 0600)
 #
-# Categories: fleet, agents, chezmoi, media (default: agents). Unknown -> exit 2.
+# Categories: fleet, agents, chezmoi, media, livesync (default: agents). Unknown -> exit 2.
 #   On Telegram a category maps to a forum topic of the supergroup.
 #
 # Config, first readable wins:
@@ -25,8 +25,9 @@
 #                                      is ignored. A removed or unknown entry warns.
 #   ALERT_TELEGRAM_BOT_TOKEN           send-only bot token
 #   ALERT_TELEGRAM_CHAT_ID             supergroup id, -100 followed by digits (fallback: TG_CHAT_ID)
-#   ALERT_TELEGRAM_THREAD_FLEET|AGENTS|CHEZMOI|MEDIA   topic id per category
-#                                      (fallback: TG_THREAD_<CAT>), then
+#   ALERT_TELEGRAM_THREAD_FLEET|AGENTS|CHEZMOI|MEDIA|LIVESYNC   topic id per category
+#                                      (fallback: TG_THREAD_<CAT>); livesync then falls
+#                                      back to the agents topic, then
 #   ALERT_TELEGRAM_THREAD_ID           default topic, else the General topic
 # Telegram text is plain text: "[host] [URGENT] title" + newline + message, 3900 chars max.
 # Token-looking strings in title and message are replaced by [MASKED] before sending.
@@ -41,7 +42,7 @@
 #
 set -uo pipefail
 
-CATEGORIES="fleet agents chezmoi media"
+CATEGORIES="fleet agents chezmoi media livesync"
 TITLE="alert"; PRIO="default"; TAGS=""; STRICT=0; MSG=""; ACTION="send"; SYSTEM=0; CATEGORY="agents"
 usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; }
 warn() { printf '[agent-alert] %s\n' "$*" >&2; }
@@ -129,6 +130,9 @@ resolve_telegram() {
   TG_CHAT="${ALERT_TELEGRAM_CHAT_ID:-${TG_CHAT_ID:-}}"
   var="ALERT_TELEGRAM_THREAD_${CAT_UP}"; cand="${!var:-}"
   if [[ -z "$cand" ]]; then var="TG_THREAD_${CAT_UP}"; cand="${!var:-}"; fi
+  if [[ -z "$cand" && "$CATEGORY" == livesync ]]; then
+    cand="${ALERT_TELEGRAM_THREAD_AGENTS:-${TG_THREAD_AGENTS:-}}"
+  fi
   [[ -n "$cand" ]] || cand="${ALERT_TELEGRAM_THREAD_ID:-}"
   TG_THREAD=""
   if [[ -n "$cand" ]]; then

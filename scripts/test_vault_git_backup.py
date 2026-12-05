@@ -395,6 +395,7 @@ class T(unittest.TestCase):
         self.assertTrue(any("notes/x.md" in " ".join(a) for a in self.b.alerts()))
         for a in self.b.alerts():
             self.assertNotIn(PHRASE, " ".join(a))
+            self.assertEqual(a[:2], ["--category", "livesync"])
         self.assertFalse((v / ".git").exists())
 
     def test_init_canary_only_inside_policy_warns(self):
@@ -786,7 +787,7 @@ class T(unittest.TestCase):
         self.assertNotIn(PASS, self.b.all_output(r1, r2))
         self.assertNotIn(PHRASE, self.b.all_output(r1, r2))
         for a in self.b.alerts():
-            self.assertEqual(a[:4], ["--title", "vault-git-backup " + os.uname()[1], "--priority", "high"])
+            self.assertEqual(a[:6], ["--category", "livesync", "--title", "vault-git-backup " + os.uname()[1], "--priority", "high"])
             self.assertNotIn(PASS, " ".join(a))
             self.assertNotIn(PHRASE, " ".join(a))
         self.assertTrue((self.b.state / "backup-noxys.log").exists())

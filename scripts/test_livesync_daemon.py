@@ -519,7 +519,7 @@ class ActivationTest(DBase):
         alerts = self.box.calls_with("agent-alert")
         self.assertEqual(len(alerts), 1, alerts)
         self.assertIn("--priority high", alerts[0])
-        self.assertNotIn("--category", alerts[0])
+        self.assertIn("--category livesync", alerts[0])
         for s in C.SECRETS:
             self.assertNotIn(s, alerts[0])
 
@@ -820,11 +820,10 @@ class AlertOnExitTest(DBase):
         alerts = self.box.calls_with("agent-alert")
         self.assertEqual(len(alerts), 1)
         a = alerts[0]
-        self.assertTrue(a.startswith("agent-alert --title livesync-cli testhost --priority high "), a)
+        self.assertTrue(a.startswith("agent-alert --category livesync --title livesync-cli testhost --priority high "), a)
         self.assertIn("noxys", a)
         self.assertIn("exit-code", a)
         self.assertIn("4", a)
-        self.assertNotIn("--category", a)
         self.assertTrue((self.box.state / "noxys.alerted").exists())
 
     def test_two_close_failures_alert_once_then_again_after_six_hours(self):

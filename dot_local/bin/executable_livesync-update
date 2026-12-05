@@ -80,7 +80,7 @@ alert() {
   [ $((now - last)) -ge 21600 ] || return 0
   mkdir -p "$STATE" 2>/dev/null
   printf '%s\n' "$now" > "$STATE/update.alerted" 2>/dev/null
-  agent-alert --title "livesync-update $(hostname -s 2>/dev/null)" --priority high "$*" >/dev/null 2>&1 || true
+  agent-alert --category livesync --title "livesync-update $(hostname -s 2>/dev/null)" --priority high "$*" >/dev/null 2>&1 || true
 }
 
 # run a command quietly; on failure append the last 3 output lines (credentials masked) to update.log

@@ -548,7 +548,7 @@ class Build(Base):
         self.assertEqual(b.current(), "1.0.52-cli-aaaaaaaaaaaa")
         self.assertFalse((b.lib / "releases" / REL).exists())
         self.assertFalse([p for p in (b.lib / "releases").iterdir() if p.name.startswith(".staging")])
-        self.assertIn("agent-alert --title livesync-update testhost --priority high", b.log())
+        self.assertIn("agent-alert --category livesync --title livesync-update testhost --priority high", b.log())
 
     def test_hanging_startup_test_times_out_and_fails_the_update(self):
         b = self.box(fakes=("agent-alert",))

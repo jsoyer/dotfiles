@@ -730,7 +730,7 @@ Categories select the Telegram topic: `fleet`, `agents`, `chezmoi`, `media`.
 |-----|---------|
 | `ALERT_BACKEND` | `telegram` or `none` (a comma list stays accepted so another backend can be added later); default: telegram if token and chat are set, else none. A removed or unknown entry warns |
 | `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Telegram Bot API `sendMessage` (text truncated to 3900 chars) |
-| `ALERT_TELEGRAM_THREAD_FLEET`, `_AGENTS`, `_CHEZMOI`, `_MEDIA` | topic (`message_thread_id`) per category |
+| `ALERT_TELEGRAM_THREAD_FLEET`, `_AGENTS`, `_CHEZMOI`, `_MEDIA`, `_LIVESYNC` | topic (`message_thread_id`) per category; `livesync` falls back to the `_AGENTS` topic when unset |
 
 Secrets are never printed. A config file that holds a token and is group/world
 accessible is skipped with a warning (`chmod 600`). A failed send warns and exits

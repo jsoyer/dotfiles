@@ -309,7 +309,7 @@ def generate_secrets(home: Path) -> None:
 ALERT_HEADER = (
     "# Generated from 1Password; refresh with: dotfiles-generated-config alert\n"
 )
-ALERT_THREADS = ("fleet", "agents", "chezmoi", "media")
+ALERT_THREADS = ("fleet", "agents", "chezmoi", "media", "livesync")
 TOKEN_RE = re.compile(r"^[0-9]{6,}:[A-Za-z0-9_-]{30,}$")
 CHAT_RE = re.compile(r"^-100[0-9]{5,}$")
 THREAD_RE = re.compile(r"^[0-9]{1,10}$")
