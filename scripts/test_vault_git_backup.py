@@ -659,6 +659,119 @@ class T(unittest.TestCase):
         vault = dict((k, v) for k, v in origin.items() if not k.startswith("Archives/"))
         self._mass(origin, vault, "block")
 
+    # --- mass deletion: pause, then auto-accept after 24 h ------------------------
+    T0 = 1_800_000_000
+
+    def _paused_pair(self):
+        origin = dict(("d%d/f%d.md" % (d, i), "%d-%d\n" % (d, i)) for d in range(10) for i in range(30))
+        vault = dict(origin)
+        self.gone = ["d%d/f%d.md" % (d, i) for d in range(8) for i in range(3)] + ["d8/f0.md"]
+        for g in self.gone:
+            del vault[g]
+        o, v = self.setup_pair(origin_files=origin, vault_files=vault)
+        self.origin_files = origin
+        return o, v
+
+    def _run_at(self, offset):
+        return self.b.run("run", "--instance", "noxys", VAULT_BACKUP_TESTING="1",
+                          VAULT_BACKUP_NOW=str(self.T0 + offset))
+
+    def _alert_texts(self):
+        return [" ".join(a) for a in self.b.alerts()]
+
+    def test_mass_deletion_first_detection_pauses_with_marker_and_one_alert(self):
+        o, v = self._paused_pair()
+        base = self.b.head(o)
+        r = self._run_at(0)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertEqual(len(self.b.alerts()), 1)
+        text = self._alert_texts()[0]
+        self.assertIn("Backup paused", text)
+        self.assertIn("24 h", text)
+        self.assertIn(str(self.b.conf / "noxys" / "allow-deletions"), text)
+        self.assertEqual(len(list(self.b.state.glob("*noxys*pending*"))), 1)
+        self.assertNotRegex(text, r"f\d+\.md")
+
+    def test_mass_deletion_same_set_within_24h_stays_paused_without_new_alert(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        base = self.b.head(o)
+        for off in (3600, 23 * 3600 + 3599):
+            r = self._run_at(off)
+            self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertEqual(len(self.b.alerts()), 1)
+
+    def test_mass_deletion_same_set_after_24h_is_accepted_and_pushed(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        base = self.b.head(o)
+        r = self._run_at(24 * 3600)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(self.b.head(o), base)
+        files = self.b.tracked(o)
+        for g in self.gone:
+            self.assertNotIn(g, files)
+        texts = self._alert_texts()
+        self.assertEqual(len(texts), 2)
+        self.assertIn("accepted", texts[1])
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+
+    def test_mass_deletion_files_restored_clears_marker_and_runs_normally(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        self.b.write_tree(v, dict((g, self.origin_files[g]) for g in self.gone))
+        r = self._run_at(3600)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+        self.assertEqual(len(self.b.alerts()), 1)
+
+    def test_mass_deletion_different_set_resets_timer_and_alerts_again(self):
+        o, v = self._paused_pair()
+        self._run_at(0)
+        (v / "d9" / "f0.md").unlink()  # one more deletion: a different set
+        base = self.b.head(o)
+        r = self._run_at(24 * 3600)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.head(o), base)
+        self.assertEqual(len(self.b.alerts()), 2)
+        self.assertIn("Backup paused", self._alert_texts()[1])
+        r = self._run_at(24 * 3600 + 3600)  # only 1 h since the reset
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(len(self.b.alerts()), 2)
+        r = self._run_at(48 * 3600)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("d9/f0.md", self.b.tracked(o))
+
+    def test_mass_deletion_allow_file_accepts_now_alerts_and_is_consumed(self):
+        o, v = self._paused_pair()
+        allow = self.b.conf / "noxys" / "allow-deletions"
+        allow.write_text("")
+        base = self.b.head(o)
+        r = self._run_at(0)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(self.b.head(o), base)
+        self.assertFalse(allow.exists())
+        self.assertEqual(len(self.b.alerts()), 1)
+        self.assertIn("accepted", self._alert_texts()[0])
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+
+    def test_mass_deletion_clock_override_ignored_without_testing_flag(self):
+        o, v = self._paused_pair()
+        r = self.b.run("run", "--instance", "noxys", VAULT_BACKUP_NOW="1000")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        marker = list(self.b.state.glob("*noxys*pending*"))[0]
+        self.assertNotIn("1000\n", marker.read_text().split("\n")[0] + "\n")
+
+    def test_mass_deletion_dry_run_never_writes_marker_or_alert(self):
+        o, v = self._paused_pair()
+        r = self.b.run("run", "--instance", "noxys", "--dry-run", VAULT_BACKUP_TESTING="1",
+                       VAULT_BACKUP_NOW=str(self.T0))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(self.b.alerts(), [])
+        self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])
+
     def test_small_deletions_commit_normally(self):
         origin = dict(("d%d/f%d.md" % (d, i), "%d-%d\n" % (d, i)) for d in range(10) for i in range(10))
         vault = dict(origin)

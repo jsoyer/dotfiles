@@ -976,7 +976,11 @@ The receiver activates a pushed release locally through the
 **Backup.** `vault-git-backup init --instance <n> --remote <url>` (daemon host,
 one deploy key per repository, `~/.ssh/vault-backup-<n>_ed25519` 0600) then
 `vault-git-backup run` / `--install-timer`: commit only, never a force-push; the
-vault is never written to. Other clones of the repository:
+vault is never written to. A mass deletion (more than 20 tracked files, more than
+10 %, or a whole top-level directory) pauses the backup (exit 4, one alert): the same
+deleted set is accepted automatically after 24 h, restored files resume normal runs, and
+`touch ~/.config/livesync-cli/<n>/allow-deletions` accepts at once (the file is consumed).
+Other clones of the repository:
 `vault-git-backup --readonly-clone <path>` (Linux; on macOS
 `git -C <path> remote set-url --push origin DISABLED`). On an Obsidian clone,
 copy `data.json` and `workspace*.json` aside before the first `git pull` (the

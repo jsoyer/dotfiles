@@ -26,6 +26,8 @@
 #       One backup pass (hourly timer). Exit 0 nothing to do / done, 1 failure
 #       or refused push (alerted), 4 refusal (no backup.env, secret canary,
 #       work-only directory, mass deletion, instance not in daemon mode), 2 usage.
+#       Mass deletion pauses the backup (state backup-N.pending, one alert); the same
+#       deleted set is accepted after 24 h, or at once when <conf>/N/allow-deletions exists.
 #   vault-git-backup --readonly-clone PATH
 #       Disable pushing from a clone (push URL set to DISABLED); idempotent.
 #   vault-git-backup --install-timer --instance N
@@ -64,6 +66,7 @@ CANARY_FILE=""
 POLRM=""
 INIT_CREATED_GIT=0
 INIT_ADDED_REMOTE=0
+ACCEPT_CLEANUP=""
 
 usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
@@ -476,13 +479,15 @@ canary_index() { # canary on the files added or modified in the index; prints hi
   return 0
 }
 
-# Mass deletion guard. Prints a reason (counts only) and returns 1 when it trips.
+# Mass deletion guard. Prints a reason (counts only); returns 1 when it trips, 2 when it
+# cannot decide (fail closed, never auto-accepted). Leaves the filtered deleted paths in
+# $TMPD/del for the pause/accept logic below.
 mass_deletion() {
   local d t
   if ! git_v diff --cached --no-renames --name-only --diff-filter=D -z > "$TMPD/del0" 2>/dev/null \
     || ! git_v ls-tree -r --name-only -z HEAD > "$TMPD/tracked0" 2>/dev/null; then
     printf 'mass deletion guard: git could not list the deleted and tracked files'
-    return 1
+    return 2
   fi
   tr '\0' '\n' < "$TMPD/del0" \
     | { grep -vE '(^|/)\.' || true; } | { grep -vxF -f "$POLRM" || true; } > "$TMPD/del"
@@ -523,6 +528,64 @@ report_foreign_commits() {
   done < "$TMPD/foreign"
   [ "$n" -eq 0 ] && return 0
   alert "$n commit(s) on origin/$BRANCH not authored by this backup (the vault state replaces any note change at the next commit, history keeps them):$list"
+}
+
+# --- mass deletion: pause, then accept (decision D24) ---------------------------
+# First detection writes backup-N.pending (epoch + hash of the sorted deleted paths) and
+# alerts once. The same set still deleted 24 h later is accepted; restored files clear the
+# marker; a different set restarts the timer. <conf>/N/allow-deletions accepts at once.
+PENDING_TTL=86400
+
+now_epoch() { # the clock; VAULT_BACKUP_NOW is honoured only with VAULT_BACKUP_TESTING=1
+  if [ "${VAULT_BACKUP_TESTING:-}" = 1 ] && [ -n "${VAULT_BACKUP_NOW:-}" ]; then
+    printf '%s' "$VAULT_BACKUP_NOW"
+  else
+    date +%s
+  fi
+}
+
+deleted_set_hash() { # hash of the sorted deleted paths in $TMPD/del (paths never leave the host)
+  LC_ALL=C sort "$TMPD/del" | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+}
+
+# deletion_gate REASON DRY — returns 0 when the deletions are accepted (caller commits);
+# otherwise resets the index and exits 4. ACCEPT_CLEANUP lists files to remove after a push.
+deletion_gate() {
+  local reason="$1" dry="$2" pending allow hash now stored_ts stored_hash
+  pending="$STATE_ROOT/backup-$INSTANCE.pending"
+  allow="$CONF_ROOT/$INSTANCE/allow-deletions"
+  hash="$(deleted_set_hash)" || { guard_fail "$reason. Nothing was committed (index reset to origin)."; }
+  now="$(now_epoch)"
+  if [ -e "$allow" ]; then
+    ACCEPT_CLEANUP="$allow $pending"
+    [ "$dry" = 1 ] || alert "$reason: accepted ($allow found); committing and pushing for '$INSTANCE'."
+    return 0
+  fi
+  stored_ts="$(envval "$pending" ts)"
+  stored_hash="$(envval "$pending" hash)"
+  if [ -n "$stored_ts" ] && [ "$stored_hash" = "$hash" ]; then
+    case "$stored_ts" in *[!0-9]*) stored_ts="$now" ;; esac
+    if [ $((now - stored_ts)) -ge "$PENDING_TTL" ]; then
+      ACCEPT_CLEANUP="$pending"
+      [ "$dry" = 1 ] || alert "$reason: accepted after 24 h without restoration; committing and pushing for '$INSTANCE'."
+      return 0
+    fi
+    reset_to_origin
+    err "$reason. Backup still paused (waiting for the 24 h window or $allow)."
+    exit 4
+  fi
+  if [ "$dry" = 1 ]; then
+    reset_to_origin
+    err "$reason. Dry run: backup would be paused."
+    exit 4
+  fi
+  umask 077
+  if ! { printf 'ts=%s\nhash=%s\n' "$now" "$hash" > "$pending.tmp" && mv -f "$pending.tmp" "$pending"; }; then
+    guard_fail "$reason. Nothing was committed (cannot write the pause marker)."
+  fi
+  reset_to_origin
+  alert "$reason. Backup paused, auto-accepted in 24 h unless restored; create $allow to accept now."
+  exit 4
 }
 
 cmd_run() {
@@ -590,9 +653,13 @@ cmd_run() {
     { grep -E -e '(^|/)\.livesync/' -e '-livesync-v2' "$TMPD/indexed" || true; } > "$TMPD/hits"
     guard_fail "LiveSync internal paths are indexed: $(join_paths "$TMPD/hits"); the policy is missing or altered. Nothing was committed."
   fi
-  if ! msg="$(mass_deletion)"; then
-    guard_fail "$msg. Nothing was committed (index reset to origin)."
-  fi
+  ACCEPT_CLEANUP=""
+  msg="$(mass_deletion)"
+  case $? in
+    0) [ "$dry" = 1 ] || rm -f "$STATE_ROOT/backup-$INSTANCE.pending" ;;
+    1) deletion_gate "$msg" "$dry" ;;
+    *) guard_fail "$msg. Nothing was committed (index reset to origin)." ;;
+  esac
   # 7. nothing to commit
   git_v diff --cached --quiet
   case $? in
@@ -613,6 +680,8 @@ cmd_run() {
     alert "push to origin/$BRANCH refused or failed for '$INSTANCE': nothing was forced, the next pass starts again from origin"
     exit 1
   fi
+  # shellcheck disable=SC2086 # fixed paths without spaces: the two files accepted above
+  [ -z "$ACCEPT_CLEANUP" ] || rm -f $ACCEPT_CLEANUP
   say "'$INSTANCE': pushed $n path(s) to origin/$BRANCH"
 }
 
