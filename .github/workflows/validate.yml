@@ -97,9 +97,8 @@ jobs:
       - name: Validate templates
         run: |
           # Verify all templates parse without errors
-          # CI has no 1Password: answer the age_recipient prompt (matched by its TEXT) with a throwaway
-          # public key (CI_AGE_RECIPIENT, private half discarded). Nothing is
-          # encrypted here; real machines still read the recipient from 1Password.
+          # The age recipient now defaults to the (public) key in .chezmoi.toml.tmpl; the
+          # --promptString below only answers the old prompt text and is harmless.
           if ! chezmoi init --source="$(pwd)" --destination=/tmp/chezmoi-test --no-tty \
               --promptString "age public key (age1...)=$CI_AGE_RECIPIENT" 2>&1; then
             echo "ERROR: Template parsing failed"

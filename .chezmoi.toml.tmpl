@@ -201,11 +201,9 @@ encryption = "age"
 
 [age]
     identity = "{{ .chezmoi.homeDir }}/.config/chezmoi/key.txt"
-{{- if $opReady }}
-    recipient = "{{ onepasswordRead "op://Private/Age Encryption Key - Chezmoi/public key" }}"
-{{- else }}
-    recipient = "{{ promptStringOnce . "age_recipient" "age public key (age1...)" }}"
-{{- end }}
+{{- /* The age recipient is a PUBLIC key: safe in a public repo, no prompt and no
+       1Password read needed on a fresh machine. Override with data.age_recipient. */}}
+    recipient = "{{ index . "age_recipient" | default "age1uylugjfzcgzrjdy0znqh7387c74twnkj94heajuunh8hrx3h397svxns73" }}"
 
 [edit]
     command = "nvim"
