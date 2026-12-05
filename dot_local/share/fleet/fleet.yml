@@ -25,16 +25,17 @@ telegram: {token_ref: "op://Infra/Telegram/bot-token", chat_ref: "op://Infra/Tel
 master_priority: {nice: penelope}
 parallel: {total: 10, per_site: 4}
 # API-only hosts (no agent, no ssh_user): lib/api_opnsense.py and lib/api_homeassistant.py.
-# url: https://<name>.ts.net, or a literal tailnet IP (100.64.0.0/10, http allowed). Credentials are op:// references
-# read at run time, never stored here or on disk. UNCERTAIN: the tailnet domain below is a
-# placeholder, and the 1Password item fields must be created (dedicated minimal users:
+# url: https://<name>.{tailnet} ({tailnet} = the tailnet domain, kept out of this public repo:
+# FLEET_TAILNET_SUFFIX on the master, else Tailscale's MagicDNSSuffix), or a literal tailnet IP
+# (100.64.0.0/10, http allowed). Credentials are op:// references read at run time, never
+# stored here or on disk (op://Infra/Fleet; dedicated minimal users:
 # OPNsense user `fleet` with the single privilege "System: Firmware"; Home Assistant
 # dedicated non-owner user with a long-lived token).
 api:
-  opnsense-amd64: {url: "https://opnsense-amd64.example-tailnet.ts.net", key_ref: "op://Infra/Fleet/opnsense-api-key", secret_ref: "op://Infra/Fleet/opnsense-api-secret"}
-  ha-dijon: {url: "https://ha-dijon.example-tailnet.ts.net", token_ref: "op://Infra/Fleet/ha-dijon-token"}
-  ha-nice: {url: "https://ha-nice.example-tailnet.ts.net", token_ref: "op://Infra/Fleet/ha-nice-token"}
-  ha-garage: {url: "https://ha-garage.example-tailnet.ts.net", token_ref: "op://Infra/Fleet/ha-garage-token"}
+  opnsense-amd64: {url: "https://opnsense-amd64.{tailnet}", key_ref: "op://Infra/Fleet/opnsense-api-key", secret_ref: "op://Infra/Fleet/opnsense-api-secret"}
+  ha-dijon: {url: "https://ha-dijon.{tailnet}", token_ref: "op://Infra/Fleet/ha-dijon-token"}
+  ha-nice: {url: "https://ha-nice.{tailnet}", token_ref: "op://Infra/Fleet/ha-nice-token"}
+  ha-garage: {url: "https://ha-garage.{tailnet}", token_ref: "op://Infra/Fleet/ha-garage-token"}
 
 timeouts:
   chezmoi-linux: 30

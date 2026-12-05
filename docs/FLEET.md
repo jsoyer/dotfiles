@@ -394,7 +394,7 @@ Each master writes only its own `*-<master>` files and syncs them to the other b
 rsync (`FLEET_SYNC=0` disables); the other master's copies are merged at read time.
 
 Environment variables: `FLEET_DIR`, `FLEET_YML`, `FLEET_PYTHON`, `FLEET_SSH`,
-`FLEET_SSH_IDENTITY`, `FLEET_STATE_DIR`, `FLEET_MASTER`, `FLEET_HOSTNAME`,
+`FLEET_SSH_IDENTITY`, `FLEET_TAILNET_SUFFIX` (tailnet domain for `{tailnet}` in API urls; default: Tailscale's MagicDNSSuffix), `FLEET_STATE_DIR`, `FLEET_MASTER`, `FLEET_HOSTNAME`,
 `FLEET_SYNC`, `FLEET_RSYNC`, `FLEET_LOCAL_AGENT`, `FLEET_OP`, `FLEET_TELEGRAM_TOKEN`,
 `FLEET_TELEGRAM_CHAT_ID`, `FLEET_TELEGRAM_THREAD_ID` (override the 1Password references),
 `FLEET_VISUDO`, `FLEET_KNOWN_HOSTS`.
@@ -501,8 +501,9 @@ Nothing below has been done by the code.
 - [x] OPNsense: create user `fleet` with the single privilege **System: Firmware**,
       generate an API key/secret. (2026-12-05)
 - [ ] Home Assistant (x3): dedicated non-owner user + long-lived token.
-- [ ] Replace the placeholder `*.example-tailnet.ts.net` API URLs in `fleet.yml`
-      (`api:` section) with the real tailnet names.
+- [x] API URLs in `fleet.yml` (`api:` section) use `https://<host>.{tailnet}`: the
+      tailnet domain stays out of this public repo and is filled in on the master from
+      `FLEET_TAILNET_SUFFIX`, else Tailscale's `MagicDNSSuffix`. (2026-12-05)
 - [ ] Review and apply the Tailscale ACL draft
       `docs/tasks/infra/feature/2026-10-27_2109-fleet-updates/tailscale-acl.hujson`.
 - [ ] Review the sudoers fragments before applying them: the `fleet-agent` reboot line

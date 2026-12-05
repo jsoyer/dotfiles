@@ -695,7 +695,8 @@ class UrlPolicyTest(unittest.TestCase):
             with self.subTest(alias=alias):
                 self.assertIn(data["hosts"][alias]["kind"], ("opnsense", "homeassistant"))
                 self.assertFalse(data["hosts"][alias].get("ssh_user"))
-                opn.check_api_url(params["url"])
+                # {tailnet} is filled on the master; the policy applies to the final url
+                opn.check_api_url(params["url"].replace(opn.TAILNET_PLACEHOLDER, "tailabc12.ts.net"))
                 refs = [v for k, v in params.items() if k.endswith("_ref")]
                 self.assertTrue(refs and all(r.startswith("op://") for r in refs))
         self.assertEqual(set(data["api"]),
@@ -1754,6 +1755,54 @@ class BootstrapFlow(BootstrapBase):
         proc = subprocess.run(["bash", str(wrapper), "help"], env=env, capture_output=True, text=True)
         self.assertIn("bootstrap", proc.stdout)
 
+
+
+class TailnetSuffix(unittest.TestCase):
+    """api urls in the public fleet.yml carry {tailnet}; the suffix comes from the
+    master (FLEET_TAILNET_SUFFIX, else `tailscale status --json` MagicDNSSuffix)."""
+
+    URL = "https://fw.{tailnet}"
+
+    def ctx(self, env=None, reader=lambda: None):
+        return opn.ApiContext(env=env or {}, tailnet_suffix=reader)
+
+    def test_url_without_placeholder_is_unchanged(self):
+        def reader():
+            raise AssertionError("must not be called")
+        self.assertEqual(opn.resolve_api_url("https://a.ts.net", self.ctx(reader=reader)), "https://a.ts.net")
+
+    def test_env_suffix_wins(self):
+        ctx = self.ctx({"FLEET_TAILNET_SUFFIX": "tailabc12.ts.net"}, lambda: "other.ts.net")
+        self.assertEqual(opn.resolve_api_url(self.URL, ctx), "https://fw.tailabc12.ts.net")
+
+    def test_reader_used_when_env_unset(self):
+        self.assertEqual(opn.resolve_api_url(self.URL, self.ctx(reader=lambda: "tailabc12.ts.net.")),
+                         "https://fw.tailabc12.ts.net")
+
+    def test_unknown_suffix_is_an_api_error(self):
+        with self.assertRaises(opn.ApiError) as cm:
+            opn.resolve_api_url(self.URL, self.ctx())
+        self.assertIn("FLEET_TAILNET_SUFFIX", str(cm.exception))
+
+    def test_suffix_outside_ts_net_is_refused(self):
+        for bad in ("evil.com", "a.ts.net/x", "a.ts.net@evil.com", "A B.ts.net", "-x.ts.net", ".ts.net"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(opn.ApiError):
+                    opn.resolve_api_url(self.URL, self.ctx({"FLEET_TAILNET_SUFFIX": bad}))
+
+    def test_make_http_resolves_the_placeholder(self):
+        ctx = self.ctx({"FLEET_TAILNET_SUFFIX": "tailabc12.ts.net"})
+        http = opn.make_http(ctx, {"url": self.URL}, {})
+        self.assertIn("fw.tailabc12.ts.net", http.base)
+
+    def test_shipped_fleet_yml_uses_the_placeholder_only(self):
+        text = (ROOT / "dot_local/share/fleet/fleet.yml").read_text()
+        self.assertNotRegex(text, r"tail[0-9a-f]{4,}\.ts\.net")
+        self.assertNotIn("example-tailnet", text)
+        data = inv.load_inventory(str(ROOT / "dot_local/share/fleet/fleet.yml"))
+        for alias, params in (data.get("api") or {}).items():
+            with self.subTest(alias=alias):
+                self.assertTrue(params["url"].startswith("https://%s.{tailnet}" % alias.lower()), params["url"])
 
 if __name__ == "__main__":
     unittest.main()
