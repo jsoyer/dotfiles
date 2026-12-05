@@ -994,7 +994,8 @@ in a mirrored vault, and the backup refuses it.
   to run again (idempotent: bootstrap and activation happen on that second pass).
   `agent-host-setup --check` prints `livesync=<n>:<state>,...`. Bumps need a re-copy.
 
-A host that must never carry LiveSync: `deny = true` in its chezmoi data, or by hand
+A host that must never carry LiveSync: set `deny = true` in its chezmoi data (the
+documented way). Fallback only, when chezmoi is not in play: by hand
 `mkdir -p ~/.config/livesync-cli && : > ~/.config/livesync-cli/deny && chmod 600 ~/.config/livesync-cli/deny`.
 The marker is never removed automatically; delete it by hand to lift it.
 

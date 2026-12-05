@@ -299,7 +299,7 @@ autres coffres.
 - PyYAML test is a no-op when yaml is absent (textual assertions cover it) so CI never skips.
 
 **Assumptions**
-- (high) Messages are in English like the other scripts. (medium) `deny` marker command documented in the README is `mkdir -p ... && : > .../deny && chmod 600` (spec section 20 step 8 not readable by this sprint). (medium) "per-device overrides" in GENERATED_CONFIG.md = edit after render, reapply from `.bak` (livesync-settings has no override mechanism).
+- (high) Messages are in English like the other scripts. (medium) `deny` marker command documented in the README is `mkdir -p ... && : > .../deny && chmod 600` (spec section 20 step 8 not readable by this sprint). (medium) "per-device overrides" in GENERATED_CONFIG.md = edit after render, reapply from `.bak` (livesync-settings has no override mechanism). [Decided 2026-12-05, D22: wording replaced by "fields forced per device ... no user override mechanism"; D21: `deny = true` in chezmoi data is the documented way, the manual marker is a fallback only.]
 
 **Issues / out of boundary**
 - `shellcheck` on agent-host-setup reports one pre-existing SC2015 info (step 8, `&& ok || warn`); not touched. Nothing outside the declared boundaries was modified. `livesync-settings --from-op` still reads `--vault Private` (read-only, sprint 1-4).

@@ -102,8 +102,10 @@ is still missing (when `op` is signed in), and you can re-run it by hand.
 - **Target:** `~/.config/livesync-cli/<vault>/settings.json`, mode 0600, in a 0700
   directory. The previous file is kept as `settings.json.bak` (0600); a failed write
   leaves the existing file untouched. No secret value is printed, logged or put on argv.
-- **Per-device overrides:** the file is generated, so a tweak made on one device is
-  overwritten by the next `render`; reapply it from `settings.json.bak`.
+- **Fields forced per device:** `deviceAndVaultName=<host>-<vault>-cli`, `isConfigured`
+  and `usePluginSync=false`. There is no user override mechanism: the file is generated,
+  so a hand edit is overwritten by the next `render` (the previous file stays in
+  `settings.json.bak`).
 - **Hosts without `op`** (a CT): read the item elsewhere and pipe it through ssh,
   the secrets travel on stdin only:
 
