@@ -1,0 +1,475 @@
+#!/usr/bin/env bash
+# sshkeys - manage ~/.ssh/authorized_keys, locally or on a remote host.
+# See dot_local/bin/README.md. bash 3.2 compatible (macOS stock bash).
+#
+# Exit codes: 0 ok, 1 nothing done / declined, 2 usage or validation error.
+set -u
+
+PROG=sshkeys
+HOST=""
+YES=0
+FORCE=0
+FILE=""
+FILE_OVERRIDE=0
+FZF="${SSHKEYS_FZF:-fzf}"
+TMPD=""
+
+usage() {
+  cat <<USAGE
+Usage: $PROG [ls|rm|add] [options] [SOURCE...]
+
+  $PROG                      interactive menu (needs a terminal)
+  $PROG ls  [--host H]       list keys (type, fingerprint, comment, markers)
+  $PROG rm  [--host H] [--yes] [--force]
+                              pick keys to remove (fzf multi-select, Tab/Space)
+  $PROG add [--host H] [--yes] [SOURCE...]
+                              add keys from SOURCE(s); none or '-' reads stdin
+
+SOURCE: a .pub file | gh:<user> | op://vault/item/field | -
+
+Options:
+  --host H     ssh target (user@host); default: local ~/.ssh/authorized_keys
+  --yes        skip the confirmation prompt
+  --force      allow removing keys that match a local public key (host mode)
+  --file PATH  authorized_keys path override (local mode, mainly for tests)
+  -h, --help   this help
+
+Markers: [restricted] key has options, [managed] protected from removal.
+Exit codes: 0 ok, 1 nothing done / declined, 2 usage or validation error.
+USAGE
+}
+
+die() { # die CODE MSG...
+  local code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+cleanup() { [ -n "$TMPD" ] && rm -r -f -- "$TMPD"; }
+
+init_tmp() {
+  TMPD=$(mktemp -d "${TMPDIR:-/tmp}/sshkeys.XXXXXX") || die 1 "cannot create temp dir"
+  trap cleanup EXIT
+}
+
+# ---------------------------------------------------------------- key parsing
+
+# keyinfo LINE -> "fingerprint<TAB>type<TAB>comment" (comment "-" when empty).
+keyinfo() {
+  local out
+  printf '%s\n' "$1" >"$TMPD/one"
+  out=$(ssh-keygen -lf "$TMPD/one" 2>/dev/null) || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out" | awk 'NR==1 {
+    c = ""
+    for (i = 3; i < NF; i++) c = c (i > 3 ? " " : "") $i
+    t = $NF; gsub(/[()]/, "", t)
+    if (c == "") c = "-"
+    printf "%s\t%s\t%s\n", $2, t, c
+  }'
+}
+
+# line_is_restricted LINE: first token is not a key type => options present.
+line_is_restricted() {
+  local t=${1#"${1%%[![:space:]]*}"}
+  case ${t%%[[:space:]]*} in
+    ssh-* | ecdsa-* | sk-*) return 1 ;;
+  esac
+  return 0
+}
+
+# fingerprints_of_file FILE: one fingerprint per valid key line.
+fingerprints_of_file() {
+  local line info
+  [ -r "$1" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case $line in '' | '#'*) continue ;; esac
+    info=$(keyinfo "$line") || continue
+    printf '%s\n' "${info%%$'\t'*}"
+  done <"$1"
+}
+
+# Protected fingerprint lists: $TMPD/hard (never removable), $TMPD/soft
+# (host-lockout protection, lifted by --force).
+build_protected() {
+  : >"$TMPD/hard"
+  : >"$TMPD/soft"
+  if [ -z "$HOST" ] && [ -n "${SSH_USER_AUTH:-}" ] && [ -r "${SSH_USER_AUTH:-}" ]; then
+    sed -n 's/^publickey //p' "$SSH_USER_AUTH" >"$TMPD/session"
+    fingerprints_of_file "$TMPD/session" >>"$TMPD/hard"
+  fi
+  if [ -n "$HOST" ] && [ "$FORCE" = 0 ]; then
+    local f
+    for f in "$HOME"/.ssh/*.pub; do
+      [ -f "$f" ] && fingerprints_of_file "$f" >>"$TMPD/soft"
+    done
+    if command -v ssh-add >/dev/null 2>&1; then
+      ssh-add -L >"$TMPD/agent" 2>/dev/null || : >"$TMPD/agent"
+      fingerprints_of_file "$TMPD/agent" >>"$TMPD/soft"
+    fi
+  fi
+}
+
+# build_index: parse $TMPD/cur into $TMPD/index, tab separated:
+#   lineno kind(B|K|X) fingerprint type prot(0|1|2) restricted(0|1) comment
+build_index() {
+  local line n=0 info fp type comment prot restr
+  : >"$TMPD/index"
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    line=${line%$'\r'}
+    case ${line#"${line%%[![:space:]]*}"} in
+      '' | '#'*)
+        printf '%s\tB\t-\t-\t0\t0\t-\n' "$n" >>"$TMPD/index"
+        continue
+        ;;
+    esac
+    if ! info=$(keyinfo "$line"); then
+      printf '%s\tX\t-\t-\t0\t0\t-\n' "$n" >>"$TMPD/index"
+      continue
+    fi
+    IFS=$'\t' read -r fp type comment <<<"$info"
+    prot=0
+    case $comment in fleet-master-*) prot=1 ;; esac
+    if [ "$prot" = 0 ] && grep -qxF -- "$fp" "$TMPD/hard"; then prot=1; fi
+    if [ "$prot" = 0 ] && grep -qxF -- "$fp" "$TMPD/soft"; then prot=2; fi
+    restr=0
+    line_is_restricted "$line" && restr=1
+    printf '%s\tK\t%s\t%s\t%s\t%s\t%s\n' "$n" "$fp" "$type" "$prot" "$restr" "$comment" >>"$TMPD/index"
+  done <"$TMPD/cur"
+}
+
+# ---------------------------------------------------------------- transport
+
+ssh_host() { ssh -o BatchMode=yes "$HOST" "$@"; }
+
+read_current() {
+  if [ -n "$HOST" ]; then
+    # shellcheck disable=SC2016  # expanded by the remote shell
+    ssh_host 'cat ~/.ssh/authorized_keys 2>/dev/null || true' >"$TMPD/cur" ||
+      die 1 "cannot read authorized_keys from the remote host"
+  elif [ -f "$FILE" ]; then
+    cat "$FILE" >"$TMPD/cur" || die 1 "cannot read $FILE"
+  else
+    : >"$TMPD/cur"
+  fi
+}
+
+# write_new NEWFILE: backup + atomic replace, locally or remotely.
+write_new() {
+  local new=$1 dir tmp bak
+  if [ -n "$HOST" ]; then
+    # Key material travels on stdin only, never on the command line.
+    # shellcheck disable=SC2016  # expanded by the remote shell
+    ssh_host 'umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; TS=$(date +%Y%m%d-%H%M%S); if [ -f ~/.ssh/authorized_keys ]; then cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$TS; fi; cat > ~/.ssh/authorized_keys.tmp.$$ && chmod 600 ~/.ssh/authorized_keys.tmp.$$ && mv ~/.ssh/authorized_keys.tmp.$$ ~/.ssh/authorized_keys' \
+      <"$new" || die 1 "remote write failed"
+    return 0
+  fi
+  dir=$(dirname "$FILE")
+  [ -d "$dir" ] || mkdir -p "$dir" || die 1 "cannot create $dir"
+  [ "$FILE_OVERRIDE" = 0 ] && chmod 700 "$dir"
+  if [ -f "$FILE" ]; then
+    bak="$FILE.bak-$(date +%Y%m%d-%H%M%S)"
+    cp -p "$FILE" "$bak" || die 1 "cannot create backup $bak"
+    printf 'backup: %s\n' "$bak" >&2
+  fi
+  tmp=$(mktemp "$dir/.authorized_keys.XXXXXX") || die 1 "cannot create temp file in $dir"
+  if ! { cat "$new" >"$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$FILE"; }; then
+    rm -f "$tmp"
+    die 1 "write failed"
+  fi
+}
+
+# ---------------------------------------------------------------- UI helpers
+
+need_yes_or_tty() {
+  [ "$YES" = 1 ] && return 0
+  [ -t 0 ] && return 0
+  die 2 "stdin is not a terminal: refusing to modify keys without --yes"
+}
+
+confirm() {
+  local ans
+  [ "$YES" = 1 ] && return 0
+  need_yes_or_tty
+  printf '%s [y/N] ' "$1" >&2
+  read -r ans || ans=""
+  case $ans in y | Y | yes | YES) return 0 ;; esac
+  printf 'aborted\n' >&2
+  exit 1
+}
+
+# format_rows PREFIX: index rows -> "type  fingerprint  comment  [tags]",
+# with a leading "lineno<TAB>" when PREFIX=1.
+format_rows() {
+  awk -F'\t' -v pre="$1" '$2 != "B" {
+    if ($2 == "X") { line = sprintf("%-14s %-50s %s", "?", "-", "invalid line [invalid]") }
+    else {
+      tags = ""
+      if ($6 == 1) tags = tags "  [restricted]"
+      if ($5 > 0) tags = tags "  [managed]"
+      line = sprintf("%-14s %-50s %s%s", $4, $3, $7, tags)
+    }
+    if (pre == 1) printf "%s\t%s\n", $1, line; else print line
+  }' "$TMPD/index"
+}
+
+load() {
+  init_tmp
+  read_current
+  build_protected
+  build_index
+}
+
+describe_keys() { # describe_keys LINENO_FILE -> "fp comment" lines
+  awk -F'\t' 'NR==FNR { s[$1] = 1; next } ($1 in s) { printf "  %s %s\n", $3, $7 }' "$1" "$TMPD/index"
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_ls() {
+  load
+  if ! awk -F'\t' '$2 != "B" { f = 1 } END { exit !f }' "$TMPD/index"; then
+    printf 'no keys\n'
+    return 0
+  fi
+  format_rows 0
+}
+
+pick_with_fzf() { # stdout: selected line numbers
+  local protected=$1 sel
+  sel=$("$FZF" --multi --bind space:toggle --delimiter="$(printf '\t')" --with-nth=2.. \
+    --header "Tab/Space: toggle, Enter: remove selected | protected: $protected" \
+    --preview "sed -n {1}p '$TMPD/cur'" --preview-window=down:3:wrap \
+    <"$TMPD/display") || true
+  printf '%s\n' "$sel" | awk -F'\t' 'NF > 1 && $1 ~ /^[0-9]+$/ { print $1 }'
+}
+
+pick_with_prompt() { # stdout: selected line numbers
+  local nums total i
+  total=$(wc -l <"$TMPD/display" | tr -d ' ')
+  awk -F'\t' '{ printf "%3d) %s\n", NR, $2 }' "$TMPD/display" >&2
+  printf 'numbers to remove, space-separated: ' >&2
+  read -r nums || nums=""
+  for i in $nums; do
+    case $i in '' | *[!0-9]*) die 2 "not a number: $i" ;; esac
+    [ "$i" -ge 1 ] && [ "$i" -le "$total" ] || die 2 "out of range: $i"
+    sed -n "${i}p" "$TMPD/display" | cut -f1
+  done
+}
+
+cmd_rm() {
+  need_yes_or_tty
+  load
+  local protected total remaining nsel
+  protected=$(awk -F'\t' '$2 == "K" && $5 > 0' "$TMPD/index" | wc -l | tr -d ' ')
+  awk -F'\t' '$2 == "K" && $5 == 0' "$TMPD/index" >"$TMPD/cands"
+  if [ ! -s "$TMPD/cands" ]; then
+    printf 'no removable keys (protected: %s)\n' "$protected" >&2
+    exit 1
+  fi
+  cp "$TMPD/index" "$TMPD/index.all"
+  cp "$TMPD/cands" "$TMPD/index"
+  format_rows 1 >"$TMPD/display"
+  cp "$TMPD/index.all" "$TMPD/index"
+
+  if command -v "$FZF" >/dev/null 2>&1; then
+    pick_with_fzf "$protected" >"$TMPD/picked"
+  else
+    pick_with_prompt >"$TMPD/picked"
+  fi
+  # Only keys offered in the picker can be removed.
+  awk -F'\t' 'NR==FNR { ok[$1] = 1; next } ($1 in ok) && !seen[$1]++ { print $1 }' \
+    "$TMPD/cands" "$TMPD/picked" >"$TMPD/sel"
+  if [ ! -s "$TMPD/sel" ]; then
+    printf 'nothing selected\n' >&2
+    exit 1
+  fi
+  nsel=$(wc -l <"$TMPD/sel" | tr -d ' ')
+  total=$(awk -F'\t' '$2 == "K"' "$TMPD/index" | wc -l | tr -d ' ')
+  remaining=$((total - nsel))
+  [ "$remaining" -gt 0 ] ||
+    die 2 "refusing to remove every key: it would leave authorized_keys without any key (lockout)"
+
+  printf '%s key(s) to remove:\n' "$nsel"
+  describe_keys "$TMPD/sel"
+  confirm "Remove?"
+  awk 'NR==FNR { r[$1] = 1; next } !(FNR in r)' "$TMPD/sel" "$TMPD/cur" >"$TMPD/new"
+  write_new "$TMPD/new"
+  printf 'removed.\n'
+}
+
+fetch_gh() {
+  local user=$1
+  case $user in '' | *[!A-Za-z0-9-]*) die 2 "invalid GitHub user: $user" ;; esac
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "https://github.com/$user.keys" || die 1 "cannot fetch keys of gh:$user"
+  elif command -v gh >/dev/null 2>&1; then
+    gh api "users/$user/keys" --jq '.[].key' || die 1 "cannot fetch keys of gh:$user"
+  else
+    die 2 "gh:<user> needs curl or gh"
+  fi
+}
+
+fetch_op() {
+  if command -v op >/dev/null 2>&1; then
+    op read "$1" || die 1 "op read failed for $1"
+  elif command -v secret-read >/dev/null 2>&1; then
+    secret-read "$1" || die 1 "secret-read failed for $1"
+  else
+    die 2 "op:// sources need op or secret-read"
+  fi
+}
+
+fetch_source() { # fetch_source SRC -> stdout
+  case $1 in
+    - | '')
+      [ -t 0 ] && printf 'Paste key(s), then Ctrl-D:\n' >&2
+      cat
+      ;;
+    gh:*) fetch_gh "${1#gh:}" ;;
+    op://*) fetch_op "$1" ;;
+    *)
+      [ -f "$1" ] || die 2 "no such file: $1"
+      cat "$1"
+      ;;
+  esac
+}
+
+cmd_add() { # cmd_add [SOURCE...]
+  need_yes_or_tty
+  init_tmp
+  local src rejected=0 dups=0 line info fp
+  : >"$TMPD/cand"
+  if [ $# -eq 0 ]; then set -- -; fi
+  for src in "$@"; do
+    fetch_source "$src" >"$TMPD/src" || exit $?
+    if grep -q 'PRIVATE KEY' "$TMPD/src"; then
+      die 2 "refusing: '$src' contains a private key"
+    fi
+    tr -d '\r' <"$TMPD/src" >>"$TMPD/cand"
+    printf '\n' >>"$TMPD/cand"
+  done
+
+  read_current
+  build_protected
+  build_index
+  awk -F'\t' '$2 == "K" { print $3 }' "$TMPD/index" >"$TMPD/known"
+  : >"$TMPD/toadd"
+  : >"$TMPD/addinfo"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case ${line#"${line%%[![:space:]]*}"} in '' | '#'*) continue ;; esac
+    if ! info=$(keyinfo "$line"); then
+      rejected=$((rejected + 1))
+      continue
+    fi
+    fp=${info%%$'\t'*}
+    if grep -qxF -- "$fp" "$TMPD/known"; then
+      dups=$((dups + 1))
+      continue
+    fi
+    printf '%s\n' "$fp" >>"$TMPD/known"
+    printf '%s\n' "$line" >>"$TMPD/toadd"
+    printf '  %s %s\n' "$fp" "$(printf '%s' "$info" | cut -f3)" >>"$TMPD/addinfo"
+  done <"$TMPD/cand"
+
+  [ "$rejected" -gt 0 ] && printf '%s: %s invalid line(s) rejected\n' "$PROG" "$rejected" >&2
+  [ "$dups" -gt 0 ] && printf '%s: %s duplicate key(s) skipped\n' "$PROG" "$dups" >&2
+  if [ ! -s "$TMPD/toadd" ]; then
+    printf 'no new key to add\n' >&2
+    [ "$rejected" -gt 0 ] && exit 2
+    exit 1
+  fi
+  printf '%s key(s) to add:\n' "$(wc -l <"$TMPD/toadd" | tr -d ' ')"
+  cat "$TMPD/addinfo"
+  confirm "Add?"
+  cp "$TMPD/cur" "$TMPD/new"
+  # Ensure the existing content ends with a newline before appending.
+  if [ -s "$TMPD/new" ] && [ -n "$(tail -c 1 "$TMPD/new")" ]; then
+    printf '\n' >>"$TMPD/new"
+  fi
+  cat "$TMPD/toadd" >>"$TMPD/new"
+  write_new "$TMPD/new"
+  printf 'added.\n'
+}
+
+menu() {
+  local choice src
+  [ -t 0 ] && [ -t 1 ] || {
+    usage >&2
+    exit 2
+  }
+  while :; do
+    if command -v "$FZF" >/dev/null 2>&1; then
+      choice=$(printf 'list\nadd\nremove\nquit\n' | "$FZF" --prompt 'sshkeys> ' --height 10 --reverse) || choice=quit
+    else
+      printf 'list / add / remove / quit: ' >&2
+      read -r choice || choice=quit
+    fi
+    case $choice in
+      list) (cmd_ls) ;;
+      add)
+        printf 'Source (file, gh:user, op://..., empty = paste): ' >&2
+        read -r src || src=""
+        (cmd_add ${src:+"$src"}) || true
+        ;;
+      remove) (cmd_rm) || true ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------- main
+
+main() {
+  local cmd="" sources=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --host)
+        [ $# -ge 2 ] || die 2 "--host needs a value"
+        HOST=$2
+        shift
+        ;;
+      --file)
+        [ $# -ge 2 ] || die 2 "--file needs a value"
+        FILE=$2
+        FILE_OVERRIDE=1
+        shift
+        ;;
+      --yes | -y) YES=1 ;;
+      --force) FORCE=1 ;;
+      -) sources=(${sources[@]+"${sources[@]}"} -) ;;
+      -*) die 2 "unknown option: $1" ;;
+      *)
+        if [ -z "$cmd" ]; then
+          cmd=$1
+        else
+          sources=(${sources[@]+"${sources[@]}"} "$1")
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  case $HOST in -*) die 2 "invalid host: $HOST" ;; esac
+  [ -z "$HOST" ] || [ "$FILE_OVERRIDE" = 0 ] || die 2 "--file cannot be combined with --host"
+  [ -n "$FILE" ] || FILE="$HOME/.ssh/authorized_keys"
+  command -v ssh-keygen >/dev/null 2>&1 || die 2 "ssh-keygen not found"
+  [ -z "$HOST" ] || command -v ssh >/dev/null 2>&1 || die 2 "ssh not found"
+
+  case $cmd in
+    '') menu ;;
+    ls | list) cmd_ls ;;
+    rm | remove) cmd_rm ;;
+    add) cmd_add ${sources[@]+"${sources[@]}"} ;;
+    *) die 2 "unknown command: $cmd (try --help)" ;;
+  esac
+}
+
+main "$@"
