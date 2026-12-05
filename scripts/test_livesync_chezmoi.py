@@ -206,12 +206,12 @@ class ConfigTemplate(Render):
             (a, b, c == "true", d == "true") for a, b, c, d in VAULT_RE.findall(text)
         ]
 
-    def test_headless_profile_gets_two_mirrored_vaults_and_no_varonis(self):
+    def test_headless_profile_gets_two_mirrored_vaults_and_no_work(self):
         out = self.toml("rpi")
         self.assertEqual(
             self.vaults(out), [("noxys", "", True, False), ("jsoyer", "", True, False)]
         )
-        self.assertNotIn("varonis", [n for n, _, _, _ in self.vaults(out)])
+        self.assertNotIn("work", [n for n, _, _, _ in self.vaults(out)])
         self.assertIn("[data.livesync]", out)
 
     def test_workstation_gets_three_cli_only_vaults(self):
@@ -221,14 +221,14 @@ class ConfigTemplate(Render):
             [
                 ("noxys", "", False, False),
                 ("jsoyer", "", False, False),
-                ("varonis", "", False, False),
+                ("work", "", False, False),
             ],
         )
 
-    def test_every_headless_profile_never_gets_varonis(self):
+    def test_every_headless_profile_never_gets_work(self):
         for p in HEADLESS:
             self.assertNotIn(
-                "varonis", [n for n, _, _, _ in self.vaults(self.toml(p))], p
+                "work", [n for n, _, _, _ in self.vaults(self.toml(p))], p
             )
 
     def test_no_prompt_cases_give_an_empty_list(self):
@@ -513,7 +513,7 @@ class Sandbox:
 
 class RunOnchangeRender(Render):
     def test_workstation_profiles_never_render_a_daemon_nor_vault(self):
-        vaults = [v("noxys"), v("jsoyer", path="/srv/x"), v("varonis")]
+        vaults = [v("noxys"), v("jsoyer", path="/srv/x"), v("work")]
         for p in POSTE:
             for os_name in ("linux", "darwin"):
                 text = self.script(p, vaults, os_name=os_name)

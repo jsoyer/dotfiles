@@ -506,17 +506,17 @@ class SetupTest(Base):
         )
         self.assertEqual(rc, 4)
 
-    def test_varonis_is_workstation_only(self):
-        rc, _, _ = self.box.setup("--instance", "varonis")  # cli on a headless host
+    def test_work_is_workstation_only(self):
+        rc, _, _ = self.box.setup("--instance", "work")  # cli on a headless host
         self.assertEqual(rc, 4)
         rc, _, _ = self.box.setup(
-            "--instance", "varonis", "--mode", "daemon", DISPLAY=":0"
+            "--instance", "work", "--mode", "daemon", DISPLAY=":0"
         )
         self.assertEqual(rc, 4)
-        self.assertFalse((self.box.cfg / "varonis").exists())
-        rc, _, err = self.box.setup("--instance", "varonis", DISPLAY=":0")
+        self.assertFalse((self.box.cfg / "work").exists())
+        rc, _, err = self.box.setup("--instance", "work", DISPLAY=":0")
         self.assertEqual(rc, 0, err)
-        self.assertTrue((self.box.cfg / "varonis/instance.env").exists())
+        self.assertTrue((self.box.cfg / "work/instance.env").exists())
 
     def test_deny_marker_wins_even_with_force(self):
         self.box.cfg.mkdir(parents=True)
@@ -967,9 +967,9 @@ class WrapperTest(Base):
 
     def test_three_instances_do_not_share_settings_db_or_lock(self):
         self.box.ready("noxys", "jsoyer")
-        self.box.install("varonis", DISPLAY=":0")
-        self.box.write_settings("varonis")
-        for name in ("noxys", "jsoyer", "varonis"):
+        self.box.install("work", DISPLAY=":0")
+        self.box.write_settings("work")
+        for name in ("noxys", "jsoyer", "work"):
             self.assertEqual(
                 self.box.wrap("--instance", name, "ls", DISPLAY=":0")[0], 0
             )
@@ -982,7 +982,7 @@ class WrapperTest(Base):
             len(
                 {
                     str(self.box.state / (n + ".lock"))
-                    for n in ("noxys", "jsoyer", "varonis")
+                    for n in ("noxys", "jsoyer", "work")
                 }
             ),
             3,
