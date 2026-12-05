@@ -649,6 +649,24 @@ class RemoteTweaksTest(unittest.TestCase):
         self.assertEqual(auth, "Basic " + base64.b64encode(("%s:%s" % (USER, PASSWORD)).encode()).decode())
         self.assertNotIn(PASSWORD, out + err)
 
+    def test_every_upstream_compatibility_key_is_adopted(self):
+        # upstream TweakCompatibilityRules: any key left at a different value blocks the fetch
+        server = {"longLineThreshold": 250, "enableCompression": True, "useEden": True,
+                  "enableChunkSplitterV2": True, "maxChunksInEden": 12, "maxTotalLengthInEden": 2048,
+                  "maxAgeInEden": 20, "usePluginSyncV2": True, "useSegmenter": True}
+        self.serve(server)
+        rc, _, err = self.render()
+        self.assertEqual(rc, 0, err)
+        s = self.settings()
+        for key, value in server.items():
+            self.assertEqual(s[key], value, key)
+
+    def test_invalid_compatibility_values_are_refused(self):
+        for bad in ({"usePluginSyncV2": "yes"}, {"maxChunksInEden": -1}, {"longLineThreshold": True}):
+            self.serve(bad)
+            rc, _, err = self.render()
+            self.assertEqual(rc, 4, (bad, err))
+
     def test_partial_preferred_leaves_other_keys_as_the_model(self):
         self.serve({"hashAlg": "sha1"})
         rc, _, err = self.render()
