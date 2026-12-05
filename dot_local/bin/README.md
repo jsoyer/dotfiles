@@ -1120,7 +1120,7 @@ for f in agent-host-setup agents-update agent-alert \
          livesync livesync-setup livesync-settings livesync-uninstall livesync-update \
          vault-git-backup \
          t3-setup t3-health t3-pair t3-version t3-uninstall update-t3 \
-         paseo-setup paseo-pair paseo-version paseo-uninstall update-paseo; do
+         paseo-setup paseo-pair paseo-hub paseo-version paseo-uninstall update-paseo; do
   install -Dm755 "dot_local/bin/executable_$f" "$HOME/.local/bin/$f"
 done
 install -Dm644 dot_local/share/agent-host/mise-agents.toml ~/.local/share/agent-host/mise-agents.toml
@@ -1210,6 +1210,15 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
   set, then an `/api/health` check; no rollback logic of its own),
   `paseo-uninstall [-y] [--purge]` (runs `sudo paseo-setup --uninstall`;
   `--purge` also drops `~/.paseo`; the mise package is yours to remove).
+- **Hub link.** `agentctl hub paseo [status|connect|disconnect]` (= `paseo-hub`).
+  `connect` is idempotent (a daemon already on that hub is left alone) and refuses
+  a different hub until `disconnect`. The hub URL is never in this public repo:
+  pass it, export `PASEO_HUB_URL`, or set `paseo_hub_url` under `[data]` in the
+  machine's local `~/.config/chezmoi/chezmoi.toml`. Credentials: an earlier
+  `paseo hub login <url>` (browser), `PASEO_HUB_API_KEY`, or
+  `--api-key-ref op://...` read with `secret-read`; never `--api-key` in argv.
+  Default permission `hub.execute` (`--permission` to change). `agentsvc status
+  paseo` shows a `hub` row.
 - **Updates.** A running daemon keeps its binary: `--restart-on paseo=paseo.service`
   makes `agents-update` restart it (with `sudo -n`) when the Paseo CLI moved and
   the new set was kept.

@@ -146,6 +146,9 @@ cmd_status() {
     n="$(systemctl show -p NRestarts --value paseo.service 2>/dev/null || echo 0)"
     row "restarts" "${n:-0}"
     row "binary" "$(command -v paseo 2>/dev/null || echo missing)"
+    if command -v paseo-hub >/dev/null 2>&1 && command -v paseo >/dev/null 2>&1; then
+      row "hub" "$(paseo-hub status 2>/dev/null | head -1)"
+    fi
     echo
   fi
 }
