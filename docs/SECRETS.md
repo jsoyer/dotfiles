@@ -157,7 +157,7 @@ connect-enroll --server <connect-server> --url https://<name>.<tailnet>.ts.net[:
 connect-enroll --server <connect-server> --url https://<name>.<tailnet>.ts.net[:port] <host> [<host> ...]
 ```
 
-`CONNECT_SERVER` and `CONNECT_URL` replace the flags. `--all` takes every Linux/macOS host of
+`CONNECT_SERVER` and `CONNECT_URL` replace the flags. `--all` takes every Linux/macOS host (including OpenMediaVault `omv` hosts, which run chezmoi) of
 `fleet.yml` (Windows and appliances are `skipped (unsupported)`; a host tagged `excluded` or
 `no-connect` is `skipped (excluded)`). It is idempotent: a host with a token and `connect=ok` is
 `already enrolled` (no token created); a host with a token but a missing URL only gets the URL

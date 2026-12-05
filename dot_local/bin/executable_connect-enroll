@@ -31,7 +31,7 @@ APPLY_TARGET = "~/.config/secret-read/config"
 REMOTE_STATUS = "python3 ~/.local/bin/secret-read --status"
 REMOTE_INSTALL = "python3 ~/.local/bin/secret-read --install-token connect"
 REMOTE_APPLY = "chezmoi apply --no-tty " + APPLY_TARGET
-ENROLLABLE_KINDS = ("chezmoi-linux", "chezmoi-macos")
+ENROLLABLE_KINDS = ("chezmoi-linux", "chezmoi-macos", "omv")
 EXCLUDE_TAGS = ("excluded", "no-connect")
 SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
 REVOKE_HINT = ": the token exists on the server, revoke it in 1Password"
