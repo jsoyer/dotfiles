@@ -38,7 +38,7 @@ ALL_SCRIPTS = T3_SCRIPTS + PASEO_SCRIPTS
 CORE_TOOLS = (
     "bash sh sed grep awk cat cut head tail tr dirname basename mkdir rmdir rm mv cp "
     "chmod stat cmp mktemp date hostname id uname sleep env printf ls sort uniq "
-    "readlink wc"
+    "readlink wc paste"
 ).split()
 
 # Generic logger: every stub appends "<name> <argv>" to $STUB_LOG.
@@ -83,6 +83,7 @@ exit 0
 """,
     "node": LOGGER + "echo v22.3.0\n",
     "sudo": LOGGER,
+    "npx": LOGGER,
     "curl": LOGGER + 'echo "echo stub-installer"\n',
     "mise": LOGGER,
     "agent-alert": LOGGER,
@@ -468,6 +469,15 @@ HUB_PASEO = LOGGER + r"""
 case "$1 $2" in
   "hub status") if [ -n "${STATUS_TO_STDERR:-}" ]; then cat "$STUB_DIR/hub.json" >&2; exit 1; fi
     cat "$STUB_DIR/hub.json"; exit 0 ;;
+  "daemon config") case "$3" in
+    get) if [ -f "$STUB_DIR/cfg.$4" ]; then printf '{"set":true,"value":%s}' "$(cat "$STUB_DIR/cfg.$4")"; else echo '{"set":false}'; fi ;;
+    set) echo "$5" > "$STUB_DIR/cfg.$4" ;;
+  esac; exit 0 ;;
+  "daemon status") if [ -n "${DAEMON_UP:-}" ]; then echo '{"localDaemon": "running"}'; else echo '{"localDaemon": "stopped"}'; fi; exit 0 ;;
+  "hub permissions") case "$3" in
+    list) if [ -f "$STUB_DIR/perms.txt" ]; then printf '['; sed 's/.*/{"permission": "&"}/' "$STUB_DIR/perms.txt" | paste -sd, -; printf ']'; else echo '[]'; fi ;;
+    grant) echo "$4" >> "$STUB_DIR/perms.txt" ;;
+  esac; exit 0 ;;
   "hub connect") echo "key=${PASEO_HUB_API_KEY:-none}" >> "$STUB_LOG"
     printf '[{"state":"connected","hub":"%s","error":null}]' "$3" > "$STUB_DIR/hub.json"; exit "${CONNECT_RC:-0}" ;;
 esac
@@ -586,9 +596,106 @@ class PaseoHub(SandboxCase):
         self.assertIn("paseo-hub status", sb.calls())
         self.assertEqual(sb.run("agentctl", "hub", "t3").returncode, 2)
 
+    def test_connect_grants_hub_execute_then_lists(self):
+        sb = self.hub_sandbox(NOT_CONNECTED, PASEO_HUB_URL="https://hub.example.test")
+        r = sb.run("paseo-hub", "connect")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = sb.calls()
+        self.assertIn("paseo hub permissions grant hub.execute", calls)
+        self.assertLess(calls.index("permissions grant"), calls.rindex("permissions list"))
+
+    def test_connect_skips_grant_when_already_granted(self):
+        sb = self.hub_sandbox(NOT_CONNECTED, PASEO_HUB_URL="https://hub.example.test")
+        (sb.stubs / "perms.txt").write_text("hub.execute\n")
+        r = sb.run("paseo-hub", "connect")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("permissions grant", sb.calls())
+        self.assertIn("hub.execute", r.stdout)
+
+    def test_connect_grants_each_requested_permission(self):
+        sb = self.hub_sandbox(NOT_CONNECTED, PASEO_HUB_URL="https://hub.example.test")
+        sb.run("paseo-hub", "connect", "--permission", "a.b", "--permission", "c.d")
+        calls = sb.calls()
+        self.assertIn("permissions grant a.b", calls)
+        self.assertIn("permissions grant c.d", calls)
+
     def test_repo_holds_no_hub_url(self):
         text = (BIN / "executable_paseo-hub").read_text()
         self.assertNotRegex(text, r"https://[a-z0-9.-]+\.[a-z]{2,}")
+
+
+class PaseoConfigure(SandboxCase):
+    """agentctl configure paseo: paseo-setup via sudo, then user-level daemon config."""
+
+    def cfg_sandbox(self, **env):
+        sb = self.sandbox(extra_env=env)
+        (sb.stubs / "paseo").write_text(HUB_PASEO)
+        (sb.stubs / "paseo").chmod(0o755)
+        (sb.stubs / "paseo-setup").write_text(LOGGER)
+        (sb.stubs / "paseo-setup").chmod(0o755)
+        hub = sb.stubs / "paseo-hub"
+        hub.write_text('#!/bin/sh\nexec bash "%s" "$@"\n' % (BIN / "executable_paseo-hub"))
+        hub.chmod(0o755)
+        os.symlink(shutil.which("python3"), str(sb.tools / "python3"))
+        return sb
+
+    def test_runs_setup_with_sudo_then_config_reload_and_skills(self):
+        sb = self.cfg_sandbox(DAEMON_UP="1")
+        r = sb.run("agentctl", "configure", "paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = sb.calls()
+        self.assertRegex(calls, r"sudo \S*paseo-setup --user \S+")
+        for line in ("paseo daemon config set daemon.mcp.enabled true",
+                     "paseo daemon config set daemon.mcp.injectIntoAgents true",
+                     "paseo reload",
+                     "skills add getpaseo/paseo -g"):
+            self.assertIn(line, calls)
+        self.assertLess(calls.index("sudo"), calls.index("daemon config set"))
+        self.assertLess(calls.index("daemon config set"), calls.index("paseo reload"))
+
+    def test_second_run_changes_nothing(self):
+        sb = self.cfg_sandbox(DAEMON_UP="1")
+        sb.run("agentctl", "configure", "paseo")
+        (sb.home / ".agents/skills/paseo").mkdir(parents=True)
+        sb.log.write_text("")
+        r = sb.run("agentctl", "configure", "paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = sb.calls()
+        for gone in ("config set", "paseo reload", "skills add"):
+            self.assertNotIn(gone, calls)
+
+    def test_skips_skills_when_present(self):
+        sb = self.cfg_sandbox(DAEMON_UP="1")
+        (sb.home / ".agents/skills/paseo").mkdir(parents=True)
+        sb.run("agentctl", "configure", "paseo")
+        self.assertNotIn("skills add", sb.calls())
+
+    def test_skips_reload_when_daemon_not_running(self):
+        sb = self.cfg_sandbox()
+        r = sb.run("agentctl", "configure", "paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("daemon config set daemon.mcp.enabled true", sb.calls())
+        self.assertNotIn("paseo reload", sb.calls())
+
+    def test_missing_npx_warns_but_succeeds(self):
+        sb = self.cfg_sandbox(DAEMON_UP="1")
+        (sb.stubs / "npx").unlink()
+        r = sb.run("agentctl", "configure", "paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("npx", r.stderr)
+
+    def test_step_failure_never_fails_configure(self):
+        sb = self.cfg_sandbox(DAEMON_UP="1")
+        (sb.stubs / "npx").write_text(LOGGER + "exit 1\n")
+        r = sb.run("agentctl", "configure", "paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_setup_failure_skips_daemon_config(self):
+        sb = self.cfg_sandbox(DAEMON_UP="1")
+        (sb.stubs / "sudo").write_text(LOGGER + "exit 7\n")
+        r = sb.run("agentctl", "configure", "paseo")
+        self.assertEqual(r.returncode, 7)
+        self.assertNotIn("config set", sb.calls())
 
 
 class Integration(unittest.TestCase):

@@ -689,6 +689,13 @@ Where chezmoi manages `~/.config/mise/config.toml` (`chezmoi source-path`
 succeeds), `agent-host-setup` writes Paseo and any missing template tools to
 `~/.config/mise/conf.d/agent-host.toml` instead (mise loads it as global config):
 chezmoi would rewrite `config.toml` and `mise prune` would then uninstall them.
+`agentctl configure paseo` runs `paseo-setup` with sudo, then as your user
+`paseo-hub daemon-config`: `daemon.mcp.enabled` and `daemon.mcp.injectIntoAgents`
+set to true (only when different), `paseo reload` if a change was made and the
+daemon runs, and `npx skills add getpaseo/paseo -g` unless `~/.agents/skills/paseo`
+exists. Those steps only warn on failure. After a successful `paseo-hub connect`,
+the requested permissions (default `hub.execute`) are granted unless already
+listed, and the list is printed.
 `agentctl configure <tool>` requires that tool to be installed first. It never
 installs a missing binary implicitly. `install` does not enable the server or
 worker service. `pair` exists only for tools that offer client pairing; use
