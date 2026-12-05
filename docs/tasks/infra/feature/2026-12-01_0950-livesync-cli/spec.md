@@ -552,6 +552,7 @@ dans l'historique.
 | D22 | 2026-12-05 : la documentation parle de « champs forcés par appareil » (`deviceAndVaultName=<hôte>-<coffre>-cli`, `isConfigured`, `usePluginSync=false`) ; **aucun mécanisme de surcharge utilisateur** | Bas | « Surcharges par appareil » | Reflète le code : le fichier est regénéré à chaque `render` |
 | D23 | 2026-12-05 : `livesync-settings render --from-op` lit `uri,user,password,dbname,passphrase` via `secret-read` sur `op://Infra/LiveSync-<Nom>/<champ>` (plus de `op item get --vault Private`) ; élément par défaut `LiveSync-Noxys` pour `--instance noxys` ; secrets jamais en argv/journaux | Moyen | Rester sur `--vault Private` | Les secrets de machine vivent dans `op://Infra` (Connect + cloud) |
 | D24 | 2026-12-05 : garde de suppression massive de `vault-git-backup` à **pause puis acceptation automatique** : 1re détection ⇒ marqueur en attente (horodatage + empreinte de l'ensemble trié des chemins supprimés) et **une seule** alerte ; même ensemble après ≥ 24 h ⇒ accepté, commit/push, alerte « accepted » ; fichiers restaurés ⇒ marqueur effacé ; ensemble différent ⇒ minuterie remise à zéro + nouvelle alerte ; fichier `allow-deletions` ⇒ acceptation immédiate, alerte, fichier supprimé | Moyen | Code 4 permanent + alerte horaire | Supprime les faux positifs permanents sans perdre la protection ; horloge injectable pour les tests |
+| D25 | 2026-12-05 : `livesync-mirror@.service` porte `StartLimitIntervalSec=300` et `StartLimitBurst=5` dans `[Unit]` | Bas | Relance toutes les 10 s sans fin | Une charge utile absente ne boucle plus indéfiniment |
 
 ## 10. Security Boundaries
 
@@ -841,6 +842,7 @@ triviale.
   `EnvironmentFile=%h/.config/livesync-cli/%i/instance.env`,
   `ExecStart=%h/.local/bin/livesync --instance %i --daemon-exec` (l'enveloppe
   construit la ligne `daemon` ; `--daemon-exec` réservé à l'unité),
+  `StartLimitIntervalSec=300` et `StartLimitBurst=5` dans `[Unit]` (D25),
   `Restart=on-failure`, `RestartSec=10`, `TimeoutStartSec=300`,
   `LimitNOFILE=65536`, `UMask=0077`, `NoNewPrivileges=yes`,
   `RestartPreventExitStatus=4`, `ExecStopPost=%h/.local/bin/livesync --instance %i --alert-on-exit` (alerte via

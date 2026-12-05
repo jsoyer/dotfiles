@@ -232,6 +232,8 @@ class UnitTemplateTest(unittest.TestCase):
 Description=Self-hosted LiveSync CLI daemon (%i)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 [Service]
 Type=exec
 EnvironmentFile=%h/.config/livesync-cli/%i/instance.env
@@ -257,6 +259,9 @@ WantedBy=default.target
         self.assertIn("UMask=0077", text)
         self.assertIn("NoNewPrivileges=yes", text)
         self.assertIn("RestartPreventExitStatus=4", text)
+        unit_section = text.split("[Service]")[0]
+        self.assertIn("StartLimitIntervalSec=300", unit_section)  # [Unit], not [Service]
+        self.assertIn("StartLimitBurst=5", unit_section)
         self.assertNotIn("--debug", text)
         self.assertIsNone(re.search(r"(?i)password|passphrase|couchdb|TEST-|op://", text))
         self.assertNotIn("--system", text)
