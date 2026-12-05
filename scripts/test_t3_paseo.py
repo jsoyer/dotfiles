@@ -525,6 +525,24 @@ class PaseoHub(SandboxCase):
         self.assertIn("paseo hub connect https://hub.example.test --permission hub.execute", sb.calls())
         self.assertIn("connected https://hub.example.test", r.stdout)
 
+    def test_connect_remembers_an_explicit_url_for_next_time(self):
+        sb = self.hub_sandbox(NOT_CONNECTED)
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test/")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        saved = sb.home / ".config/paseo-hub/url"
+        self.assertEqual(saved.read_text().strip(), "https://hub.example.test")
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        (sb.stubs / "hub.json").write_text(NOT_CONNECTED)
+        r = sb.run("paseo-hub", "connect")  # no argument: the saved URL is used
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.calls().count("paseo hub connect https://hub.example.test "), 2)
+
+    def test_failed_connect_does_not_save_the_url(self):
+        sb = self.hub_sandbox(NOT_CONNECTED, CONNECT_RC="1")
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((sb.home / ".config/paseo-hub/url").exists())
+
     def test_connect_without_url_fails_and_has_no_builtin_default(self):
         sb = self.hub_sandbox(NOT_CONNECTED)
         r = sb.run("paseo-hub", "connect")
