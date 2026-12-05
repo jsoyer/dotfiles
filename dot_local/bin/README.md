@@ -1238,7 +1238,8 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
   `connect` is idempotent (a daemon already on that hub is left alone) and refuses
   a different hub until `disconnect`. The hub URL is never in this public repo:
   pass it, export `PASEO_HUB_URL`, or set `paseo_hub_url` under `[data]` in the
-  machine's local `~/.config/chezmoi/chezmoi.toml`. Credentials: an earlier
+  machine's local `~/.config/chezmoi/chezmoi.toml`. A URL passed once is saved
+  (`~/.config/paseo-hub/url`, 0600) after a successful connect. Credentials: an earlier
   `paseo hub login <url>` (browser), `PASEO_HUB_API_KEY`, or
   `--api-key-ref op://...` read with `secret-read`; never `--api-key` in argv.
   Default permission `hub.execute` (`--permission` to change). `agentsvc status
