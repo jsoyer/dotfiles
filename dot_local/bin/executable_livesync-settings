@@ -12,7 +12,8 @@ Usage:
            with `secret-read --batch`; references on stdin, never a value on argv) or of
            stdin (the same JSON list of {"label","value"}, the {"fields": [...]} of
            `secret-read --item`, or an object
-           {"uri","user","password","dbname","passphrase"}).
+           {"uri","user","password","dbname","passphrase"}; optional "path_obfuscation"
+           "true"/"false" declares an obfuscated vault, the server must match).
            Then the vault's PREFERRED tweak values are read from CouchDB
            (<uri>/<dbname>/_local/obsydian_livesync_milestone, basic auth, no env proxy, no
            redirect, 10 s; https required, http only on loopback, *.ts.net or 100.64.0.0/10) and a fixed list of validated chunking/hash keys is adopted over the model
@@ -62,6 +63,9 @@ INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 ITEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 FIELDS = ("uri", "user", "password", "dbname", "passphrase")
+# Optional, from the trusted item: "true"/"false". Declares whether the vault uses
+# path obfuscation; the server must then announce the same value (never decides it).
+OPTIONAL_FIELDS = ("path_obfuscation",)
 INFRA_VAULT = "Infra"
 OP_TIMEOUT = 60
 FETCH_TIMEOUT = 10
@@ -163,7 +167,8 @@ def read_op(item: str) -> str:
 
     References go on stdin and values come back on stdout: nothing secret is on argv.
     """
-    refs = ["op://%s/%s/%s" % (INFRA_VAULT, item, f) for f in FIELDS]
+    names = FIELDS + OPTIONAL_FIELDS
+    refs = ["op://%s/%s/%s" % (INFRA_VAULT, item, f) for f in names]
     try:
         proc = subprocess.run(secret_read_command() + ["--batch"], input="\n".join(refs) + "\n",
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -178,7 +183,7 @@ def read_op(item: str) -> str:
         raise Fail("secret-read failed (exit %d); is the item present in Infra and a backend configured?"
                    % proc.returncode)
     values = {}
-    for name, ref in zip(FIELDS, refs):
+    for name, ref in zip(names, refs):
         entry = result.get(ref)
         if isinstance(entry, dict) and entry.get("ok") is True:
             values[name] = entry.get("value")
@@ -215,6 +220,14 @@ def validate(values: dict, encrypt: bool) -> dict:
             suffix = " (required when encrypt is true)" if name == "passphrase" else ""
             raise Fail("missing or empty field: %s%s" % (name, suffix))
         clean[name] = v if name in ("password", "passphrase") else v.strip()
+    if "path_obfuscation" in values:
+        v = values["path_obfuscation"]
+        if isinstance(v, bool):  # already validated (second pass on the clean fields)
+            clean["path_obfuscation"] = v
+        elif isinstance(v, str) and v.strip().lower() in ("true", "false"):
+            clean["path_obfuscation"] = v.strip().lower() == "true"
+        else:
+            raise Fail("field path_obfuscation must be true or false", 2)
     check_uri(clean["uri"])
     return clean
 
@@ -273,6 +286,8 @@ def compose(base: dict, f: dict, instance: str) -> dict:
         "isConfigured": True,
         "usePluginSync": False,
     })
+    if "path_obfuscation" in f:
+        out["usePathObfuscation"] = f["path_obfuscation"]
     return out
 
 
@@ -434,7 +449,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     fields = validate(parse_fields(text), base.get("encrypt") is True)
     settings = compose(base, fields, args.instance)
     if not args.no_remote_tweaks:
-        settings.update(select_tweaks(fetch_preferred(fields), base))
+        settings.update(select_tweaks(fetch_preferred(fields), settings))
         validate(fields, settings.get("encrypt") is True)  # encryption still needs its passphrase
     guard_reinit(os.path.join(p["conf"], "settings.json"), settings)
     publish(p, settings)

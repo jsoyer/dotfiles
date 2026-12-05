@@ -97,7 +97,8 @@ LiveSync CLI. It is not run by `dotfiles-generated-config`; the chezmoi script
 is still missing (when `op` is signed in), and you can re-run it by hand.
 
 - **Source:** the 1Password item `op://Infra/LiveSync-<Name>` (`uri`, `user`, `password`,
-  `dbname`, `passphrase`), read with `secret-read --batch` (references on stdin, values on
+  `dbname`, `passphrase`, optional `path_obfuscation` = `true`/`false` for a vault that uses
+  path obfuscation: the server value must match it), read with `secret-read --batch` (references on stdin, values on
   stdout, never on argv), plus the non-secret model
   `~/.local/share/livesync-cli/settings.base.json`.
 - **Target:** `~/.config/livesync-cli/<vault>/settings.json`, mode 0600, in a 0700
