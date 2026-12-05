@@ -685,6 +685,10 @@ Targets are `t3`, `paseo`, `moshi` and `herdr` (`orca`, `happy` and `cursor`
 only for `uninstall`/`purge`: they are retired).
 For Paseo, `agentctl install paseo` installs the tool already declared in mise;
 run `agent-host-setup --paseo` first if that declaration is missing.
+Where chezmoi manages `~/.config/mise/config.toml` (`chezmoi source-path`
+succeeds), `agent-host-setup` writes Paseo and any missing template tools to
+`~/.config/mise/conf.d/agent-host.toml` instead (mise loads it as global config):
+chezmoi would rewrite `config.toml` and `mise prune` would then uninstall them.
 `agentctl configure <tool>` requires that tool to be installed first. It never
 installs a missing binary implicitly. `install` does not enable the server or
 worker service. `pair` exists only for tools that offer client pairing; use
