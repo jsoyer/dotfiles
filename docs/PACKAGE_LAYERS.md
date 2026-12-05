@@ -72,6 +72,21 @@ configuration. Previews report declarations and their source files; they do not
 inspect installed state or install software. `install_mas=false` filters App Store
 declarations from installation; compatibility keeps explicit legacy host MAS entries.
 
+`package-plan report --json` prints one JSON line (`package-report/1`) saying which
+manifests this machine really reads: profile, `legacy` flag, whether the host is
+registered, and per manager the selected files, base/usage/machine layers, host
+file presence and an installed-package count. It is read-only and never writes
+into the source. Without `--installed` it carries counts only; `--installed`
+adds the sorted package identities for each manager. A manager whose query fails
+gets `installed_count: null` and an entry in `errors` (exit code stays 0); an
+unreadable context prints nothing on stdout and exits 2. The hostname is always
+the short name, without domain.
+
+```sh
+package-plan report --json
+package-plan report --json --installed
+```
+
 ## Create a machine or edit its packages
 
 On a machine with the chezmoi source checkout available, use the guided terminal
@@ -197,6 +212,17 @@ exec zsh
 ```
 
 Use a checkout of `main`; `chezmoi update` follows the checkout's current branch.
+
+A host that is not yet in `dot_private/package-machines.json` can be registered in
+the same run as its migration with `package-plan migrate --to server --write
+--register`. The registry entry (`machine_profile` in canonical form,
+`package_profile`, `target_kind`) is written next to the host manifests and saved in
+the same backup. `--register` is refused without `--write` (exit 2, nothing
+written), and it never registers a host ahead of its migration: the registry takes
+precedence over the local configuration, so registering first would switch the
+host to the new layers without keeping its declared packages. For an already
+registered host, `--register` changes nothing beyond the usual `package_profile`
+update.
 
 Migration previews by default. It preserves this host's **declared** package
 intent in its host manifests, subtracting the selected new base/usage, and reports

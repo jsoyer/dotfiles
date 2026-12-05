@@ -1877,7 +1877,14 @@ def wrapper(context: Context, manager: str, arguments: list[str]) -> int:
     return 0
 
 
-def migrate(context: Context, target_profile: str, *, write=False, config=None) -> dict:
+def migrate(
+    context: Context,
+    target_profile: str,
+    *,
+    write=False,
+    config=None,
+    register=False,
+) -> dict:
     """Preserve this machine's declared intent, with a preview before explicit writes.
 
     Other hosts' files are never consulted. Installed state may contain additional
@@ -1960,8 +1967,12 @@ def migrate(context: Context, target_profile: str, *, write=False, config=None) 
     # Registered machines take precedence over the local chezmoi config during
     # package selection. Keep both sources in sync when this host is registered.
     registry_path = machine_registry(context.source)
-    if registry_path.is_file():
-        registry = read_json(registry_path)
+    if registry_path.is_file() or register:
+        registry = (
+            read_json(registry_path)
+            if registry_path.is_file()
+            else {"version": 1, "machines": {}}
+        )
         if not isinstance(registry, dict) or not isinstance(
             registry.get("machines"), dict
         ):
@@ -1985,6 +1996,15 @@ def migrate(context: Context, target_profile: str, *, write=False, config=None) 
                 updates[registry_path] = (
                     json.dumps(registry, indent=2, ensure_ascii=False) + "\n"
                 )
+        elif register:
+            registry["machines"][context.hostname] = {
+                "machine_profile": context.machine_profile,
+                "package_profile": target_profile,
+                "target_kind": context.target_kind,
+            }
+            updates[registry_path] = (
+                json.dumps(registry, indent=2, ensure_ascii=False) + "\n"
+            )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     backup_dir = config.parent / "package-layer-backups" / stamp
     backup_dir.mkdir(parents=True, mode=0o700)
@@ -2027,6 +2047,105 @@ def migrate(context: Context, target_profile: str, *, write=False, config=None) 
     return report
 
 
+def _brew_identities() -> list[str]:
+    """Installed Homebrew leaves and casks as sorted identities (read-only)."""
+    if not shutil.which("brew"):
+        raise FileNotFoundError("brew")
+    identities = []
+    for prefix, args in (
+        ("brew", ["brew", "leaves"]),
+        ("cask", ["brew", "list", "--cask", "-1"]),
+    ):
+        result = subprocess.run(
+            args,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+        identities.extend(
+            f"{prefix}:{line.strip()}"
+            for line in result.stdout.splitlines()
+            if line.strip()
+        )
+    return sorted(identities)
+
+
+def _installed_identities(context: Context, manager: str) -> list[str]:
+    if manager == "brew":
+        return _brew_identities()
+    return sorted(installed_entries(context, manager))
+
+
+def _git_value(source: Path, *args: str):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(source), "rev-parse", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = result.stdout.strip()
+    return value if result.returncode == 0 and value else None
+
+
+def _is_registered(source: Path, hostname: str) -> bool:
+    path = machine_registry(source)
+    if not path.is_file():
+        return False
+    registry = read_json(path)
+    machines = registry.get("machines") if isinstance(registry, dict) else None
+    if not isinstance(machines, dict):
+        raise LayerError(f"Invalid machine registry: {path}")
+    return any(key.casefold() == hostname.casefold() for key in machines)
+
+
+def build_report(context: Context, *, installed=False) -> dict:
+    """Read-only description of the manifests this machine really reads."""
+    managers, errors = {}, []
+    for manager in context.managers:
+        selection = context.selection(manager)
+        host = selection["host"]
+        entry = {
+            "files": selection["files"],
+            "layers": {
+                "base": selection["base"],
+                "usage": selection["usage"],
+                "machine": host if host in selection["files"] else None,
+            },
+            "host_file": host,
+            "host_file_exists": (context.directory / host).is_file(),
+            "exclude_file_exists": context.exclude_file.is_file(),
+            "installed_count": None,
+        }
+        try:
+            identities = _installed_identities(context, manager)
+            entry["installed_count"] = len(identities)
+            if installed:
+                entry["installed"] = identities
+        except Exception as error:  # noqa: BLE001 - only the class name is reported
+            errors.append({"manager": manager, "error": type(error).__name__})
+        managers[manager] = entry
+    return {
+        "schema": "package-report/1",
+        "hostname": context.hostname,
+        "registered": _is_registered(context.source, context.hostname),
+        "machine_profile": context.machine_profile,
+        "package_profile": context.package_profile,
+        "legacy": context.package_profile == "legacy",
+        "target_kind": context.target_kind,
+        "os": context.catalog["profiles"][context.machine_profile]["os"],
+        "source_branch": _git_value(context.source, "--abbrev-ref", "HEAD"),
+        "source_commit": _git_value(context.source, "--short", "HEAD"),
+        "managers": managers,
+        "errors": errors,
+    }
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Preview and manage base + usage + machine package layers"
@@ -2066,7 +2185,30 @@ def main(argv=None) -> int:
     migration.add_argument("--to", choices=PROFILES[:-1], required=True)
     migration.add_argument("--write", action="store_true")
     migration.add_argument("--config", type=Path)
+    migration.add_argument("--register", action="store_true")
+    reporting = commands.add_parser("report")
+    reporting.add_argument("--json", action="store_true")
+    reporting.add_argument("--installed", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "migrate" and args.register and not args.write:
+        print("package-plan: --register requires --write", file=sys.stderr)
+        return 2
+    if args.command == "report":
+        try:
+            report = build_report(
+                context_from_environment(args), installed=args.installed
+            )
+        except (
+            LayerError,
+            OSError,
+            subprocess.SubprocessError,
+            ValueError,
+            KeyError,
+        ) as error:
+            print(f"package-plan: {type(error).__name__}: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, sort_keys=True))
+        return 0
     try:
         command = args.command or "preview"
         global _VISUAL_TUI
@@ -2197,7 +2339,13 @@ def main(argv=None) -> int:
         elif command == "migrate":
             print(
                 json.dumps(
-                    migrate(context, args.to, write=args.write, config=args.config),
+                    migrate(
+                        context,
+                        args.to,
+                        write=args.write,
+                        config=args.config,
+                        register=args.register,
+                    ),
                     indent=2,
                 )
             )
