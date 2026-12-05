@@ -97,6 +97,16 @@ ADOPT_KEYS = {
     "customChunkSize": _int(0, 100000),
     "useDynamicIterationCount": _bool,
     "idDerivationVersion": _int(0, 100),
+    # the rest of upstream TweakCompatibilityRules: a different value blocks replication
+    "longLineThreshold": _int(0, 1000000),
+    "enableCompression": _bool,
+    "useEden": _bool,
+    "enableChunkSplitterV2": _bool,
+    "maxChunksInEden": _int(0, 100000),
+    "maxTotalLengthInEden": _int(0, 100000000),
+    "maxAgeInEden": _int(0, 100000),
+    "usePluginSyncV2": _bool,
+    "useSegmenter": _bool,
 }
 # The server is not trusted for these: never copied; a value weaker than (or different from)
 # the local model is refused (exit 4).
