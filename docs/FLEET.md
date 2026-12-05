@@ -21,7 +21,7 @@ Everything is tested in simulation; first real runs are still pending (see
   targets' site first, then the other one).
 - Each target runs a **forced-command agent** (`/usr/local/libexec/fleet-agent`,
   `root:root 0755`). The masters' SSH key is restricted: `restrict,command="..."`.
-  The agent accepts exactly five verbs (see below), nothing else.
+  The agent accepts exactly six verbs (see below), nothing else.
 - Hosts without an agent (OPNsense, Home Assistant) are driven through their HTTP API
   by the master (tailnet only, credentials read from 1Password at run time).
 - `fleet.yml` lists the hosts; it is validated on every run (a bad value rejects the
@@ -85,6 +85,7 @@ fleet ping   [host[,host]...]
 fleet check  [host[,host]...]
 fleet up     [HOST ...] [-l SELECTOR] [--dry-run] [--critical] [--no-canary]
 fleet reboot --pending [HOST ...] [-l SELECTOR] [--critical] [--dry-run]
+fleet packages [HOST ...] [-l SELECTOR]
 fleet report [--last | --run ID]
 fleet logs   [HOST ...] [-l SELECTOR] [--run ID]
 fleet changes HOST [--since DATE]
@@ -105,6 +106,7 @@ Targets are handled one after the other for `ping`/`check`.
 | `check [hosts]` | Calls the agent verb `check` (read-only: pending packages, health, reboot state). Prints `packages=N reboot=yes/no (reason)`. Hosts without `ssh_user` print `unsupported`. Exit 1 on `failed`, `degraded`, `unreachable`. Plain aliases only. |
 | `up` | Update by phases (below). No target = the whole fleet minus the other master. |
 | `reboot --pending` | Restarts only hosts reporting a pending reboot, **one at a time, one confirmation each**. `--pending` is mandatory (without it: exit 2). Waits 15 min (30 for critical hosts) for the host to come back. Skips the current master (restart it by hand), critical hosts without `--critical`, and API hosts. |
+| `packages [hosts]` | Collects the read-only package-layer report of each target (agent verb `packages`, Unix agents only: `chezmoi-linux`, `chezmoi-macos`, `guardian`, `proxmox` with an `ssh_user`; the current master is queried locally). No target = every host. Prints `alias status package_profile legacy managers=N` (`unsupported` for other kinds and for Windows, `unreachable` when there is no answer) and writes `~/.local/state/fleet/packages/<UTC time>/<alias>.json` (directory 0700, files 0600, outside the repository). Never notifies, never holds, takes no run lock. Exit 1 when a host that answered reports `failed`. Windows and the work Mac: run `package-plan report --json` by hand. |
 | `report` | No option: lists the last 20 runs. `--last`: renders the latest run. `--run ID`: renders a given run. |
 | `logs [hosts]` | Raw log of a host from the latest run that has one (or `--run ID`). A target is required. |
 | `changes HOST` | Package changes of a host across runs; `--since` taking `YYYY-MM-DD` or ISO8601. |
@@ -219,6 +221,7 @@ anything else exits 1 with `fleet-agent: refused` and is logged):
 | `reboot-status` | Is a reboot required (needs-restarting, `reboot-required`, newer kernel). |
 | `reboot` | Reboots only if required (exact sudoers command). |
 | `report` | Final or current state of the last update job, from disk. |
+| `packages` | Read-only, Unix agents only (the Windows agent does not have it). Runs exactly `$HOME/.local/bin/package-plan report --json` (stdin `/dev/null`, no sudo, 60 s timeout) and wraps the `package-report/1` object in one JSON line with status `reported`; `unsupported` (`package-plan-missing`) when the tool is absent; `failed` with `report-timeout`, `report-error`, `report-too-large` (over 64 KiB) or `report-invalid`. Touches neither the update lock nor the jobs. |
 
 Output: one JSON line (schema v1). Exit codes: 0 success, 1 refused, 2 update failed,
 3 busy. Critical services are read on the target from
@@ -232,7 +235,7 @@ has been applied to a real machine; every item is a draft for review.
 
 ### Windows (`fleet-agent.ps1`, `fleet-bootstrap.ps1`, PowerShell 5.1)
 
-Same five verbs (`check update reboot-status reboot report`), same JSON v1, same
+Same five verbs (`check update reboot-status reboot report`; `packages` is Unix-only), same JSON v1, same
 statuses and exit codes (0/1/2/3) as the Unix agent. `ping` is not an agent verb.
 
 - **Bootstrap** (once, elevated PowerShell on the PC; public keys come from

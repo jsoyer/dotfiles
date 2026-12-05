@@ -283,9 +283,9 @@ class AgentAppliance(unittest.TestCase):
         self.assertNotIn("reboot", calls)
         self.assertNotIn("--reboot", calls)
 
-    def test_agent_verb_whitelist_is_unchanged(self):
+    def test_agent_verb_whitelist_is_the_six_verbs(self):
         text = ta.AGENT.read_text()
-        self.assertIn("check|update|reboot-status|reboot|report) ;;", text)
+        self.assertIn("check|update|reboot-status|reboot|report|packages) ;;", text)
 
 
 # ================================================================== fake HTTP appliance servers
