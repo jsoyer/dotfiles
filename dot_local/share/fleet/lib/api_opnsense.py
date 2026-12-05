@@ -205,6 +205,39 @@ def default_node_online(tailnet_name: str) -> bool:
     return inv.peer_state(tailnet_name, peers)[0] == "online"
 
 
+def default_tailnet_suffix() -> Optional[str]:
+    """MagicDNSSuffix of `tailscale status --json` (e.g. tailxxxx.ts.net), or None."""
+    try:
+        proc = subprocess.run(["tailscale", "status", "--json"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=15)
+        if proc.returncode != 0:
+            return None
+        value = json.loads(proc.stdout).get("MagicDNSSuffix")
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+# fleet.yml is public: api urls write the tailnet domain as {tailnet}, filled in on the
+# master from FLEET_TAILNET_SUFFIX or, unset, from Tailscale itself.
+TAILNET_PLACEHOLDER = "{tailnet}"
+_TAILNET_SUFFIX_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.ts\.net$")
+
+
+def resolve_api_url(url: str, ctx: "ApiContext") -> str:
+    """``url`` with {tailnet} replaced by the validated tailnet suffix; ApiError if unknown."""
+    if TAILNET_PLACEHOLDER not in url:
+        return url
+    suffix = ctx.env.get("FLEET_TAILNET_SUFFIX") or ctx.tailnet_suffix() or ""
+    suffix = suffix.strip().rstrip(".").lower()
+    if not suffix:
+        raise ApiError("api url uses {tailnet} but the tailnet suffix is unknown "
+                       "(set FLEET_TAILNET_SUFFIX or start Tailscale)")
+    if not _TAILNET_SUFFIX_RE.fullmatch(suffix):
+        raise ApiError("tailnet suffix must look like <name>.ts.net")
+    return url.replace(TAILNET_PLACEHOLDER, suffix)
+
+
 class ApiContext:
     """Everything an API run needs from the outside world, all injectable."""
 
@@ -216,6 +249,7 @@ class ApiContext:
         node_online: Optional[Callable[[str], bool]] = None,
         notifier: Optional[Callable[[Dict[str, Any]], None]] = None,
         tailnet_name: str = "", deadline_min: int = 30, poll_interval: float = 15.0,
+        tailnet_suffix: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.master, self.env = master, dict(os.environ) if env is None else env
         self.op = op or (lambda args: notify.default_op_runner(args, self.env))
@@ -225,6 +259,7 @@ class ApiContext:
         self.node_online = node_online or default_node_online
         self.notifier = notifier
         self.tailnet_name, self.deadline_min, self.poll_interval = tailnet_name, deadline_min, poll_interval
+        self.tailnet_suffix = tailnet_suffix or default_tailnet_suffix
 
     def iso(self) -> str:
         return fstate.iso(self.now())
@@ -268,7 +303,8 @@ def api_params(data: Dict[str, Any], alias: str, required: Sequence[str]) -> Dic
 
 def make_http(ctx: ApiContext, params: Dict[str, Any], headers: Dict[str, str]) -> ApiHttp:
     try:
-        return ApiHttp(params["url"], headers, ctx.allow_hosts, ctx.opener, cafile=params.get("ca_file"))
+        url = resolve_api_url(params["url"], ctx)
+        return ApiHttp(url, headers, ctx.allow_hosts, ctx.opener, cafile=params.get("ca_file"))
     except ValueError as exc:
         raise ApiError(str(exc))
 

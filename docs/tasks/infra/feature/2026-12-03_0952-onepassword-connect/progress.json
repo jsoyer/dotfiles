@@ -68,8 +68,8 @@
         "title": "Revue de Jérôme : changement authorized_keys (sprint 4) et toute règle sudoers (aucune prévue)",
         "owner": "user",
         "blocks": "sprint 4 merge",
-        "status": "pending",
-        "evidence": null
+        "status": "done",
+        "evidence": "2026-12-05 : relu et accepté par Jérôme APRÈS fusion (PR #110, 7c8471bf, porte non tenue avant fusion). Seule la source de lecture change (op://Private/Fleet -> op://Infra/Fleet, op read -> python3 secret-read </dev/null) ; aucune règle sudoers. Infra/Fleet absent : lecture en échec, authorized_keys inchangé (comme avant)."
       }
     ]
   },
@@ -135,8 +135,8 @@
       "batch": 3,
       "model": "sonnet",
       "branch": "feat/op-connect-b3",
-      "merged": false,
-      "review": "required: Jérôme (authorized_keys source change) before merge to main",
+      "merged": true,
+      "review": "done 2026-12-05: Jérôme accepted the authorized_keys source change (after merge, PR #110)",
       "gates": [
         "G8"
       ],
@@ -147,15 +147,17 @@
       "id": 5,
       "file": "sprints/05-garde-fous-docs-bascule.md",
       "title": "Garde-fous dépôt, documentation, bascule",
-      "status": "not_started",
+      "status": "complete",
       "depends_on": [
         3,
         4
       ],
       "batch": 4,
       "model": "sonnet",
-      "branch": null,
-      "merged": false
+      "branch": "feat/op-connect-b4",
+      "merged": false,
+      "completed_tasks": "6/6",
+      "notes": "5/6 AC met locally; 6th (GitHub CI validate.yml green) BLOCKED: local-only workflow, no push. 15 guard tests + 72/17/47 unittest OK py3+py3.9; fleet 279 OK. Real mutation red (fleet.yml:316). 25/25 invariants green. Review NEEDS CHANGES, 3 medium + 2 low fixed. Live 1Password/Connect not exercised."
     }
   ],
   "follow_ups": [

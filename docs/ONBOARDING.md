@@ -20,6 +20,10 @@ To change your technical profile, edit `~/.config/chezmoi/chezmoi.toml` and upda
 chezmoi apply -v
 ```
 
+### 1Password backend (`op_backend`)
+
+`chezmoi init` asks which backend automation uses to read secrets (`auto`, `connect` or `cloud`; the default depends on the profile) and, when relevant, the Connect URL and whether to fall back to a read-only service account. Existing hosts do not re-run init: edit `[data]` in `~/.config/chezmoi/chezmoi.toml` and run `chezmoi apply -v`. Details, travel hosts and token installation: [SECRETS.md](SECRETS.md).
+
 See [ARCHITECTURE.md Profile Detection](ARCHITECTURE.md#profile-detection) for the full decision tree.
 
 For package scope, preview first and migrate existing machines with the commands
