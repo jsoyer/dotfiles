@@ -109,6 +109,11 @@ hosts:
     site: nice
     kind: homeassistant
     critical: false
+  foxtrot:
+    tailnet_name: foxtrot
+    site: nice
+    kind: omv
+    critical: false
 """
 
 
@@ -269,6 +274,7 @@ class EnrollTests(Case):
     def test_all_filters_windows_appliances_excluded(self):
         self.install_remote("alpha")
         self.install_remote("bravo")
+        self.install_remote("foxtrot")
         proc = self.enroll(extra=("--all",))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("alpha: enrolled", proc.stdout)
@@ -276,7 +282,8 @@ class EnrollTests(Case):
         self.assertIn("charlie: skipped (excluded)", proc.stdout)
         self.assertIn("delta: skipped (unsupported)", proc.stdout)
         self.assertIn("echo: skipped (unsupported)", proc.stdout)
-        self.assertEqual(self.created().count("created"), 2)
+        self.assertIn("foxtrot: enrolled", proc.stdout)
+        self.assertEqual(self.created().count("created"), 3)
         self.assert_no_leak(proc)
 
 
