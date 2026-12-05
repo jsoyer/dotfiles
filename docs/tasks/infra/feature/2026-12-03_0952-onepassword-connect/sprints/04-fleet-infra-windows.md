@@ -130,7 +130,7 @@ Windows : lecture sur un poste, copie par stdin SSH, ACL restreinte (procédure 
 - [x] Installateur rendu (`chezmoi execute-template`) : `bash -n` OK ; aucune occurrence de `op read` ; clé invalide ⇒ ligne existante conservée (test existant ou nouveau).
 - [x] Contrat Windows : les motifs interdits sont absents des deux `.ps1` (test).
 - [x] `uvx pytest -q scripts/test_fleet_*.py` vert ; Python 3.9 compatible (pas de nouvelle syntaxe).
-- [ ] Revue de Jérôme consignée (progress.json `review`) avant fusion sur `main`.
+- [x] Revue de Jérôme consignée (progress.json `review`) avant fusion sur `main`. (2026-12-05, faite après la fusion de la PR #110)
 
 ## Verification
 
@@ -169,4 +169,4 @@ En-tête (empreinte) : ligne `1Password CLI present au rendu` remplacée par `se
 ### Problèmes
 - Aucun fichier hors périmètre modifié. `test_fleet_agent.py` modifié (autorisé : suit le modèle de l'installateur).
 - Un faux `secret-read` qui dort doit faire `exec sleep` : un `sleep` enfant garde le tube ouvert après `proc.kill()` (comportement préexistant du lecteur plafonné).
-- Revue de Jérôme (G8) : en attente, non cochée.
+- Revue de Jérôme (G8) : acceptée le 2026-12-05, après la fusion de la PR #110 (la porte n'a pas été tenue avant fusion).

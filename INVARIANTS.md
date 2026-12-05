@@ -27,7 +27,7 @@ Chemins relatifs à la racine du dépôt dotfiles.
 - **Invariants:** `kind ∈ {chezmoi-linux, chezmoi-macos, omv, pikvm, homeassistant, opnsense, proxmox, windows, guardian}` ; `site ∈ {dijon, nice, garage, cloud, mobile}` ; `critical: true` ⇔ `kind ∈ {opnsense, proxmox}`.
 - **Verify:** `f=dot_local/share/fleet/fleet.yml; test ! -f $f || ! grep -E '^[[:space:]]+kind:' $f | grep -vqE 'kind:[[:space:]]*(chezmoi-linux|chezmoi-macos|omv|pikvm|homeassistant|opnsense|proxmox|windows|guardian)[[:space:]]*$'`
 - **Verify (site):** `f=dot_local/share/fleet/fleet.yml; test ! -f $f || ! grep -E '^[[:space:]]+site:' $f | grep -vqE 'site:[[:space:]]*(dijon|nice|garage|cloud|mobile)[[:space:]]*$'`
-- **Verify (critical):** `f=scripts/test_fleet_inventory.py; test ! -f $f || python3 -m pytest -q $f`
+- **Verify (critical):** `f=scripts/test_fleet_inventory.py; test ! -f $f || uvx pytest -q $f`
 - **Fix:** corriger l'hôte dans `fleet.yml` ou ajouter la valeur à §12 par décision datée.
 
 ## Aucun secret en sortie
@@ -43,7 +43,7 @@ Chemins relatifs à la racine du dépôt dotfiles.
 - **Preconditions:** `-l` fourni par l'utilisateur.
 - **Postconditions:** aucune cible ⇒ code 2, aucune connexion ouverte.
 - **Invariants:** un sélecteur ne s'élargit jamais implicitement à tout le parc ; les garde-fous (`--critical`, site sain) s'appliquent même en ciblage unitaire.
-- **Verify:** `f=scripts/test_fleet_selector.py; test ! -f $f || python3 -m pytest -q $f`
+- **Verify:** `f=scripts/test_fleet_selector.py; test ! -f $f || uvx pytest -q $f`
 - **Fix:** corriger la résolution dans `selector.py` ; ne jamais retomber sur « tous les hôtes ».
 
 ## Agent installé non modifiable

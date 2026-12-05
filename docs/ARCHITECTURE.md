@@ -221,6 +221,7 @@ Templates use [Go text/template](https://pkg.go.dev/text/template) with chezmoi 
 - **Tool detection**: `{{ if lookPath "op" }}...{{ end }}`
 - **Environment checks**: `{{ if env "TOOLBOX_PATH" }}...{{ end }}`
 - **1Password secrets**: `{{ onepasswordRead "op://vault/item/field" }}`
+- **Unattended secret reads** go through `secret-read` (Connect, service account or desktop app per host `op_backend`): machine secrets in vault `Infra`, personal ones in `Private` (desktops only). See [SECRETS.md](SECRETS.md).
 
 See [CLAUDE.md Templating Patterns](../CLAUDE.md#templating-patterns) for code examples.
 

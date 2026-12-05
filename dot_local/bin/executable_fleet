@@ -29,7 +29,8 @@
 # down, no connection tried), unreachable (peer online but SSH fails).
 #
 # Environment: FLEET_DIR (default ~/.local/share/fleet), FLEET_YML, FLEET_PYTHON,
-# FLEET_SSH, FLEET_SSH_IDENTITY (private key path; default = ssh config/agent).
+# FLEET_SSH, FLEET_SSH_IDENTITY (private key path; default = ~/.ssh/fleet_ed25519 when
+# it exists, else ssh config/agent).
 # Must run on stock macOS bash 3.2 / Python 3.9.
 
 set -u
@@ -38,6 +39,12 @@ FLEET_DIR="${FLEET_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fleet}"
 FLEET_YML="${FLEET_YML:-$FLEET_DIR/fleet.yml}"
 FLEET_PYTHON="${FLEET_PYTHON:-python3}"
 FLEET_SSH="${FLEET_SSH:-ssh}"
+# Master key: one default here instead of an export in every shell (bash, zsh,
+# fish, nu) and in the systemd units. Exported for orchestrate.py / bootstrap.py.
+if [ -z "${FLEET_SSH_IDENTITY:-}" ] && [ -f "$HOME/.ssh/fleet_ed25519" ]; then
+  FLEET_SSH_IDENTITY="$HOME/.ssh/fleet_ed25519"
+  export FLEET_SSH_IDENTITY
+fi
 INVENTORY="$FLEET_DIR/lib/inventory.py"
 ORCHESTRATE="$FLEET_DIR/lib/orchestrate.py"
 BOOTSTRAP="$FLEET_DIR/lib/bootstrap.py"
