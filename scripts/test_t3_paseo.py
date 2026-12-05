@@ -466,7 +466,8 @@ class PaseoHelpers(SandboxCase):
 
 HUB_PASEO = LOGGER + r"""
 case "$1 $2" in
-  "hub status") cat "$STUB_DIR/hub.json"; exit 0 ;;
+  "hub status") if [ -n "${STATUS_TO_STDERR:-}" ]; then cat "$STUB_DIR/hub.json" >&2; exit 1; fi
+    cat "$STUB_DIR/hub.json"; exit 0 ;;
   "hub connect") echo "key=${PASEO_HUB_API_KEY:-none}" >> "$STUB_LOG"
     printf '[{"state":"connected","hub":"%s","error":null}]' "$3" > "$STUB_DIR/hub.json"; exit "${CONNECT_RC:-0}" ;;
 esac
@@ -504,6 +505,15 @@ class PaseoHub(SandboxCase):
         r = sb.run("paseo-hub", "status")
         self.assertEqual(r.returncode, 1)
         self.assertIn("error: Daemon is not running", r.stdout)
+
+    def test_daemon_error_on_stderr_is_reported(self):
+        # real paseo prints the DAEMON_NOT_RUNNING JSON on stderr with a non-zero exit
+        sb = self.hub_sandbox('{"error":{"code":"DAEMON_NOT_RUNNING","message":"Daemon is not running"}}',
+                              STATUS_TO_STDERR="1")
+        r = sb.run("paseo-hub", "connect", "https://hub.example.test")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Daemon is not running", r.stderr)
+        self.assertNotIn("hub connect", sb.calls())
 
     def test_connect_skips_when_already_connected(self):
         sb = self.hub_sandbox(CONNECTED, PASEO_HUB_URL="https://hub.example.test/")
