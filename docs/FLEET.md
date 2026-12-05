@@ -481,14 +481,16 @@ afterwards.
 
 Nothing below has been done by the code.
 
-- [ ] 1Password: create the item **`Fleet` in the vault `Infra`** (the code reads
+- [x] 1Password: create the item **`Fleet` in the vault `Infra`** (the code reads
       `op://Infra/Fleet/...`; not a vault named Fleet). Fields:
       `public-key-diabolo`, `public-key-penelope` (ssh-ed25519 public keys),
-      `opnsense-api-key`, `opnsense-api-secret`,
-      `ha-dijon-token`, `ha-nice-token`, `ha-garage-token`.
+      `ha-dijon-token`, `ha-nice-token`, `ha-garage-token`. (2026-12-05)
+- [ ] `Infra/Fleet`: add `opnsense-api-key`, `opnsense-api-secret` (dedicated minimal
+      OPNsense API user).
 - [ ] `secret-read` configured on both masters (Connect, or cloud service account for `Infra`),
       non-interactively (timer and `fleet up`).
-- [ ] Generate the two master ed25519 key pairs and set `FLEET_SSH_IDENTITY` on the masters.
+- [x] Generate the two master ed25519 key pairs (2026-12-05, comment `fleet-master-<master>`).
+- [ ] Set `FLEET_SSH_IDENTITY` on the masters.
 - [ ] 1Password: item **`Telegram`** in the vault `Infra` with `bot-token`, `chat-id`,
       `user-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`
       (the `telegram:` block of `fleet.yml` references `bot-token`, `chat-id`, `thread-fleet`).
