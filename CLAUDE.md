@@ -94,7 +94,7 @@ Dotfiles repo: no app, dev server, staging or Lighthouse. `.github/workflows/val
 - `pages_to_audit`: none (skip Lighthouse)
 - `session-learnings-path`: `../dotfiles-notes/docs/session-learnings.md`
 - `task-file-location`: `../dotfiles-notes/docs/tasks/`
-- `knowledge-files`: `../dotfiles-notes/docs/session-learnings.md`, `docs/solutions/`
+- `knowledge-files`: `../dotfiles-notes/docs/session-learnings.md`, `../dotfiles-notes/docs/solutions/` (created when a first solution doc is written)
 - PRDs and session notes live in the private repo jsoyer/dotfiles-notes (checked out next to this repo), so this public repo carries code, tests and generic docs only.
 
 ## Lua Diagnostics Note
