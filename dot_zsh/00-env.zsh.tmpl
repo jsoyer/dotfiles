@@ -10,6 +10,13 @@
 export MACHINE_PROFILE="{{ .machine_profile }}"
 export PACKAGE_PROFILE="{{ index . "package_profile" | default "legacy" }}"
 
+# mise: pin its directories so systemd services, sudo and agent shells all see the
+# same tools (agent hosts: paseo-setup asks for exactly these exports).
+{{- if eq .chezmoi.os "linux" }}
+export MISE_DATA_DIR="$HOME/.local/share/mise" MISE_CONFIG_DIR="$HOME/.config/mise" \
+  MISE_STATE_DIR="$HOME/.local/state/mise" MISE_CACHE_DIR="$HOME/.cache/mise"
+{{- end }}
+
 # Default values
 export STARSHIP_CONFIG="${HOME}/.config/starship/starship-desktop.toml"
 
