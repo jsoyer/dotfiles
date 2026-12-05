@@ -50,6 +50,7 @@ set -euo pipefail
 
 TEMPLATE="${AGENT_HOST_TEMPLATE:-$HOME/.local/share/agent-host/mise-agents.toml}"
 MISE_CONFIG="${MISE_GLOBAL_CONFIG_FILE:-$HOME/.config/mise/config.toml}"
+MISE_CONFD="${AGENT_HOST_MISE_CONFD:-$HOME/.config/mise/conf.d/agent-host.toml}"
 BASHRC="${AGENT_HOST_BASHRC:-$HOME/.bashrc}"
 MISE_BIN="$HOME/.local/bin/mise"
 PASEO_LINE='"npm:@getpaseo/cli" = { version = "latest", npm_args = "--ignore-scripts=false" }'
@@ -111,14 +112,22 @@ export MISE_DATA_DIR="$HOME/.local/share/mise" MISE_CONFIG_DIR="$HOME/.config/mi
   MISE_STATE_DIR="$HOME/.local/state/mise" MISE_CACHE_DIR="$HOME/.cache/mise"
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# Print the template's [tools] entries missing from $1 (with their comments),
-# plus the Paseo line with --paseo. Keys are compared as written ("npm:x", node).
+# When chezmoi owns the global mise config, the next `chezmoi update` rewrites
+# it and `mise prune` then uninstalls whatever we added there (Paseo did). Write
+# to a separate global file instead: mise loads ~/.config/mise/conf.d/*.toml.
+ACTIVE_CONFIG="$MISE_CONFIG"
+if have chezmoi && chezmoi source-path "$MISE_CONFIG" >/dev/null 2>&1; then
+  ACTIVE_CONFIG="$MISE_CONFD"
+fi
+
+# Print the template's [tools] entries missing from every config file given
+# ($@), plus the Paseo line with --paseo. Keys are compared as written.
 missing_tools() {
   local extra=""
   (( WITH_PASEO )) && extra="$PASEO_LINE"
-  python3 - "$TEMPLATE" "$1" "$extra" <<'PY'
+  python3 - "$TEMPLATE" "$extra" "$@" <<'PY'
 import re, sys
-tpl, cfg, extra = sys.argv[1], sys.argv[2], sys.argv[3]
+tpl, extra, cfgs = sys.argv[1], sys.argv[2], sys.argv[3:]
 key = re.compile(r'^\s*("[^"]+"|[A-Za-z0-9_.:@/-]+)\s*=')
 def tools(lines):
     out, sect, pending = [], None, []
@@ -134,10 +143,12 @@ def tools(lines):
         if m:
             out.append((m.group(1).strip('"'), pending + [l])); pending = []
     return out
-try:
-    have = {k for k, _ in tools(open(cfg).read().splitlines())}
-except FileNotFoundError:
-    have = set()
+have = set()
+for cfg in cfgs:
+    try:
+        have |= {k for k, _ in tools(open(cfg).read().splitlines())}
+    except FileNotFoundError:
+        pass
 want = tools(open(tpl).read().splitlines())
 if extra:
     want += tools(["[tools]", extra])
@@ -248,7 +259,9 @@ livesync_summary() {
 if [[ "$MODE" == check ]]; then
   printf '  %-14s %s\n' mise "$(have mise && mise --version 2>/dev/null | head -1 || echo MISSING)"
   printf '  %-14s %s\n' config "$([[ -f "$MISE_CONFIG" ]] && echo "$MISE_CONFIG" || echo MISSING)"
-  miss="$(missing_tools "$MISE_CONFIG" | { grep -v '^\s*#' || true; } | sed -E 's/\s*=.*//' | tr '\n' ' ')"
+  [[ "$ACTIVE_CONFIG" == "$MISE_CONFIG" ]] || printf '  %-14s %s\n' "agent config" \
+    "$([[ -f "$ACTIVE_CONFIG" ]] && echo "$ACTIVE_CONFIG" || echo MISSING) (config.toml is chezmoi-managed)"
+  miss="$(missing_tools "$MISE_CONFIG" "$ACTIVE_CONFIG" | { grep -v '^\s*#' || true; } | sed -E 's/\s*=.*//' | tr '\n' ' ')"
   printf '  %-14s %s\n' "missing tools" "${miss:-none}"
   if grep -qF "$BLOCK_BEGIN" "$BASHRC" 2>/dev/null; then b="block present"
   elif grep -q 'mise/shims' "$BASHRC" 2>/dev/null && grep -q 'MISE_DATA_DIR=' "$BASHRC" 2>/dev/null; then b="set by hand"
@@ -290,7 +303,20 @@ if ! have mise; then
 fi
 
 # --- 3. mise config ------------------------------------------------------------
-if [[ ! -f "$MISE_CONFIG" ]]; then
+if [[ "$ACTIVE_CONFIG" != "$MISE_CONFIG" ]]; then
+  log "${MISE_CONFIG} is managed by chezmoi: agent additions go to ${ACTIVE_CONFIG}."
+  add="$(missing_tools "$MISE_CONFIG" "$ACTIVE_CONFIG")"
+  if [[ -n "$add" ]]; then
+    printf '%s\n' "$add" | grep -v '^\s*#' | sed 's/^/    /'
+    if (( ! DRY_RUN )); then
+      mkdir -p "$(dirname "$ACTIVE_CONFIG")"
+      [[ -f "$ACTIVE_CONFIG" ]] || printf '[tools]\n' > "$ACTIVE_CONFIG"
+      printf '%s\n' "$add" | merge_into_config "$ACTIVE_CONFIG"
+    fi
+  else
+    ok "mise config already has every template tool (versions left as they are)."
+  fi
+elif [[ ! -f "$MISE_CONFIG" ]]; then
   log "Writing ${MISE_CONFIG} from the template..."
   if (( ! DRY_RUN )); then
     mkdir -p "$(dirname "$MISE_CONFIG")"
@@ -312,13 +338,13 @@ else
 fi
 
 if (( WITH_PASEO )); then
-  if grep -Eq '^"npm:@getpaseo/cli"[[:space:]]*=' "$MISE_CONFIG" 2>/dev/null; then
-    current_paseo="$(grep -E '^"npm:@getpaseo/cli"' "$MISE_CONFIG" | grep -oE 'version *= *"[^"]+"' | head -1 | sed 's/.*"\([^"]*\)"/\1/')"
+  if grep -Eq '^"npm:@getpaseo/cli"[[:space:]]*=' "$ACTIVE_CONFIG" 2>/dev/null; then
+    current_paseo="$(grep -E '^"npm:@getpaseo/cli"' "$ACTIVE_CONFIG" | grep -oE 'version *= *"[^"]+"' | head -1 | sed 's/.*"\([^"]*\)"/\1/')"
     if [[ "$current_paseo" != latest ]]; then
       log "Setting Paseo's mise request to latest${current_paseo:+ (was $current_paseo)}."
       if (( ! DRY_RUN )); then
-        cp -p "$MISE_CONFIG" "${MISE_CONFIG}.bak-agent-host"
-        ensure_paseo_latest "$MISE_CONFIG" || die "Could not update Paseo's mise request."
+        cp -p "$ACTIVE_CONFIG" "${ACTIVE_CONFIG}.bak-agent-host"
+        ensure_paseo_latest "$ACTIVE_CONFIG" || die "Could not update Paseo's mise request."
       fi
     fi
   fi
@@ -337,6 +363,8 @@ fi
 # --- 5. mise install ------------------------------------------------------------
 if (( ! DRY_RUN )); then
   mise trust -q "$MISE_CONFIG" >/dev/null 2>&1 || true
+  [[ "$ACTIVE_CONFIG" == "$MISE_CONFIG" || ! -f "$ACTIVE_CONFIG" ]] \
+    || mise trust -q "$ACTIVE_CONFIG" >/dev/null 2>&1 || true
 fi
 log "mise install (can take a few minutes)..."
 run mise install -y
