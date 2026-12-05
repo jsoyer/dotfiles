@@ -33,7 +33,6 @@ brew "redis"
 brew "scw"
 brew "semgrep"
 brew "signal-cli"
-brew "taproom"
 brew "tuicr"
 brew "unar"
 brew "iamrohithrnair/tap/emeraldian", trusted: true

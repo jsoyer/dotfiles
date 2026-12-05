@@ -323,7 +323,6 @@ brew "zsh-git-prompt"
 brew "zsh-history-substring-search"
 brew "zsh-lovers"
 brew "zsh-syntax-highlighting"
-brew "gromgit/brewtils/taproom", trusted: true
 brew "rjyo/moshi/moshi-hook", link: false
 cask "1password"
 cask "1password-cli"
