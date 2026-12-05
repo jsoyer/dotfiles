@@ -10,13 +10,13 @@ tap "rjyo/moshi", trusted: true
 tap "teamookla/speedtest", trusted: true
 brew "crane"
 brew "depot"
-brew "icu4c@77"
 brew "sdl2-compat"
 brew "gtk+3"
 brew "gtk-vnc"
 brew "herdr"
 brew "hledger"
 brew "icu4c@76"
+brew "icu4c@77"
 brew "infisical"
 brew "kubelogin"
 brew "lazysql"
@@ -33,6 +33,7 @@ brew "redis"
 brew "scw"
 brew "semgrep"
 brew "signal-cli"
+brew "taproom"
 brew "tuicr"
 brew "unar"
 brew "iamrohithrnair/tap/emeraldian", trusted: true
@@ -52,12 +53,14 @@ cask "fluidvoice"
 cask "granola"
 cask "grok-bot"
 cask "grok-build"
+cask "grok-build-app"
 cask "anomalyco/tap/hex", trusted: true
 cask "ledger-wallet"
 cask "linear"
 cask "logi-options+"
 cask "logitune"
 cask "ovh/tap/ovhcloud-cli", trusted: true
+cask "paseo"
 cask "plaud"
 cask "spotify"
 cask "zoom"
@@ -70,6 +73,7 @@ mas "Numbers", id: 361304891
 mas "Pages", id: 361309726
 mas "Parcel", id: 375589283
 mas "Presentify", id: 1507246666
+mas "Raycast Companion", id: 6738274497
 mas "Remote Desktop", id: 409907375
 mas "Save to Raindrop.io", id: 1549370672
 mas "Xcode", id: 497799835
