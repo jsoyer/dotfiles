@@ -139,6 +139,8 @@ def op_output(arguments: list[str]) -> bytes:
 MAX_ITEM_BYTES = 1024 * 1024
 INFRA_SECRETS_REF = "op://Infra/Shell Secrets"
 PRIVATE_SECRETS_REF = "op://Private/Shell Secrets"
+# Host blocks shared by every machine (Linux, macOS, servers via Connect).
+INFRA_SSH_HOSTS_REF = "op://Infra/SSH Hosts"
 ALERT_REF = "op://Infra/Telegram"
 
 
@@ -435,6 +437,39 @@ def validate_ssh(content: bytes) -> None:
         )
 
 
+def include_line(path: Path) -> bytes:
+    # An absolute quoted path also works for homes containing spaces.
+    quoted = str(path).replace("\\", "\\\\").replace('"', '\\"')
+    return f'Include "{quoted}"\n'.encode("utf-8")
+
+
+def publish_infra_hosts(path: Path) -> None:
+    """Infra/SSH Hosts `config` field -> config.d/infra.conf.
+
+    Any failure keeps the previous file and is reported on stderr; it never
+    blocks the rest of the SSH configuration.
+    """
+    try:
+        raw = read_item(INFRA_SSH_HOSTS_REF)
+        try:
+            fields = json.loads(raw)["fields"]
+            values = [f.get("value") for f in fields if f.get("label") == "config"]
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ConfigError("Invalid 1Password item JSON") from error
+        if len(values) != 1 or not isinstance(values[0], str):
+            raise ConfigError("expected exactly one text field named config")
+        content = values[0].encode("utf-8")
+        if not content.endswith(b"\n"):
+            content += b"\n"
+        validate_ssh(content)
+        publish({path: content})
+    except ConfigError as error:
+        print(
+            f"Infra SSH Hosts not applied ({error}); {path.name} left unchanged",
+            file=sys.stderr,
+        )
+
+
 def generate_ssh(home: Path, platform: str) -> None:
     with locked(home):
         directory = home / ".ssh"
@@ -442,6 +477,9 @@ def generate_ssh(home: Path, platform: str) -> None:
         directory.chmod(0o700)
         target = directory / "config"
         previous, _ = current_file(target)
+        infra = directory / "config.d/infra.conf"
+        infra.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        publish_infra_hosts(infra)
         if platform == "darwin":
             # The established macOS source of truth is the 1Password document.
             if not shutil.which("op"):
@@ -455,7 +493,8 @@ def generate_ssh(home: Path, platform: str) -> None:
                 return
             content = op_output(["document", "get", "--vault", "Private", "SSH Config"])
             validate_ssh(content)
-            publish({target: content})
+            # The shared Infra hosts come first, then the personal document.
+            publish({target: include_line(infra) + content})
         else:
             fragment = directory / "config.d/chezmoi.conf"
             # An absolute quoted path also works for homes containing spaces.
@@ -475,7 +514,12 @@ def generate_ssh(home: Path, platform: str) -> None:
                 if words and words[0].lower() == "ignoreunknown" and len(words) == 2:
                     patterns += "," + words[1]
                     break
-            publish({fragment: f"IgnoreUnknown {patterns}\n".encode(), target: content})
+            publish(
+                {
+                    fragment: f"IgnoreUnknown {patterns}\n".encode() + include_line(infra),
+                    target: content,
+                }
+            )
     print("SSH configuration generated; previous changed files were backed up")
 
 
