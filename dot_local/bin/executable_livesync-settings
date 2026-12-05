@@ -15,12 +15,14 @@ Usage:
            {"uri","user","password","dbname","passphrase"}).
            Then the vault's PREFERRED tweak values are read from CouchDB
            (<uri>/<dbname>/_local/obsydian_livesync_milestone, basic auth, TLS verified,
-           10 s) and a fixed list of keys is adopted over the model; --no-remote-tweaks
+           10 s) and a fixed list of validated chunking/hash keys is adopted over the model
+           (encrypt, usePathObfuscation, encryptInternalMetadata, E2EEAlgorithm are never
+           copied: a weaker or different value is refused, exit 4); --no-remote-tweaks
            skips that. 404 or no PREFERRED section: warning, model kept. Network or
            authentication failure: exit 1, nothing written. A change of usePathObfuscation,
            handleFilenameCaseSensitive, pathNormalizationVersion, idDerivationVersion,
-           useDynamicIterationCount or encrypt on an existing settings.json: exit 4, nothing
-           written (the local database must be reinitialised).
+           useDynamicIterationCount, encrypt, E2EEAlgorithm, encryptInternalMetadata or hashAlg
+           on an existing settings.json: exit 4, nothing written (the local database must be reinitialised).
   check    print settings=0600|bad|missing, uri=<scheme>://<host>[:port] (no
            credentials, no path), dbname=, encrypt=, passphrase=set|missing.
 
@@ -63,16 +65,43 @@ INFRA_VAULT = "Infra"
 OP_TIMEOUT = 60
 FETCH_TIMEOUT = 10
 MILESTONE_DOC = "_local/obsydian_livesync_milestone"  # upstream spelling
-# The only keys adopted from the vault's PREFERRED tweak values (never tweakModified or others).
-TWEAK_KEYS = (
-    "chunkSplitterVersion", "encryptInternalMetadata", "minimumChunkSize",
-    "doNotUseFixedRevisionForChunks", "handleFilenameCaseSensitive", "pathNormalizationVersion",
-    "hashAlg", "customChunkSize", "E2EEAlgorithm", "usePathObfuscation",
-    "useDynamicIterationCount", "idDerivationVersion", "encrypt",
-)
-# Changing one of these on an existing settings.json invalidates the local database.
+# Keys adopted from the vault's PREFERRED tweak values, with their validator. Anything else
+# the server sends is ignored (never tweakModified or other keys).
+_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
+
+
+def _int(lo: int, hi: int):
+    return lambda v: isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _bool(v: object) -> bool:
+    return isinstance(v, bool)
+
+
+def _name(v: object) -> bool:
+    return isinstance(v, str) and (v == "" or bool(_NAME.match(v)))
+
+
+ADOPT_KEYS = {
+    "chunkSplitterVersion": _name,
+    "minimumChunkSize": _int(0, 100000),
+    "doNotUseFixedRevisionForChunks": _bool,
+    "handleFilenameCaseSensitive": _bool,
+    "pathNormalizationVersion": _int(0, 100),
+    "hashAlg": _name,
+    "customChunkSize": _int(0, 100000),
+    "useDynamicIterationCount": _bool,
+    "idDerivationVersion": _int(0, 100),
+}
+# The server is not trusted for these: never copied; a value weaker than (or different from)
+# the local model is refused (exit 4).
+SECURITY_KEYS = ("encrypt", "usePathObfuscation", "encryptInternalMetadata", "E2EEAlgorithm")
+E2EE_ALGORITHMS = ("v2",)
+# Changing one of these on an existing settings.json invalidates the local database
+# (a key absent from the old file counts as protected).
 REINIT_KEYS = ("usePathObfuscation", "handleFilenameCaseSensitive", "pathNormalizationVersion",
-               "idDerivationVersion", "useDynamicIterationCount", "encrypt")
+               "idDerivationVersion", "useDynamicIterationCount", "encrypt", "E2EEAlgorithm",
+               "encryptInternalMetadata", "hashAlg")
 
 
 class Fail(Exception):
@@ -235,7 +264,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch_preferred(fields: dict) -> dict:
-    """PREFERRED tweak values of the vault from CouchDB, whitelisted; {} when unavailable.
+    """PREFERRED tweak values of the vault from CouchDB (raw dict); {} when unavailable.
 
     A missing document or section is a warning (values kept); a network or authentication
     failure raises Fail (nothing is written). Credentials go in a header, never in the URL.
@@ -261,7 +290,35 @@ def fetch_preferred(fields: dict) -> dict:
         print("livesync-settings: warning: no PREFERRED tweak values on the server; model values kept",
               file=sys.stderr)
         return {}
-    return {k: preferred[k] for k in TWEAK_KEYS if k in preferred}
+    return preferred
+
+
+def select_tweaks(preferred: dict, base: dict) -> dict:
+    """Validate the server values: adopted keys by type/range, security keys never weakened."""
+    bad = []
+    for key in SECURITY_KEYS:
+        if key not in preferred:
+            continue
+        value, local = preferred[key], base.get(key)
+        if key == "E2EEAlgorithm":
+            ok = isinstance(value, str) and (value in E2EE_ALGORITHMS or value == local)
+        elif key == "encrypt" or key == "encryptInternalMetadata":
+            ok = isinstance(value, bool) and (value == bool(local) or not local)
+        else:  # usePathObfuscation
+            ok = isinstance(value, bool) and value == bool(local)
+        if not ok:
+            bad.append(key)
+    chosen = {}
+    for key, valid in ADOPT_KEYS.items():
+        if key in preferred:
+            if valid(preferred[key]):
+                chosen[key] = preferred[key]
+            else:
+                bad.append(key)
+    if bad:
+        raise Fail("the server's tweak values for %s are invalid or weaker than the local model: "
+                   "nothing written" % ", ".join(bad), 4)
+    return chosen
 
 
 def guard_reinit(final: str, settings: dict) -> None:
@@ -273,7 +330,7 @@ def guard_reinit(final: str, settings: dict) -> None:
         return
     if not isinstance(old, dict):
         return
-    changed = [k for k in REINIT_KEYS if k in old and old[k] != settings.get(k)]
+    changed = [k for k in REINIT_KEYS if old.get(k) != settings.get(k)]
     if changed:
         raise Fail("the vault tweak values would change %s on the existing settings.json: nothing "
                    "written; the local database must be reinitialised (uninstall and reinstall the "
@@ -356,7 +413,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     fields = validate(parse_fields(text), base.get("encrypt") is True)
     settings = compose(base, fields, args.instance)
     if not args.no_remote_tweaks:
-        settings.update(fetch_preferred(fields))
+        settings.update(select_tweaks(fetch_preferred(fields), base))
+        validate(fields, settings.get("encrypt") is True)  # encryption still needs its passphrase
         guard_reinit(os.path.join(p["conf"], "settings.json"), settings)
     publish(p, settings)
     print("settings.json written for %s" % args.instance)

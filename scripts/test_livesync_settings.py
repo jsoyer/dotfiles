@@ -106,6 +106,12 @@ class Box:
     def settings(self, instance="noxys"):
         return self.cfg / instance / "settings.json"
 
+    def base_set(self, **values):
+        path = self.share / "settings.base.json"
+        data = json.loads(path.read_text())
+        data.update(values)
+        path.write_text(json.dumps(data))
+
     def env(self, **extra):
         env = {
             "HOME": str(self.home),
@@ -602,7 +608,7 @@ class RemoteTweaksTest(unittest.TestCase):
 
     def test_preferred_values_are_adopted_whitelist_only(self):
         self.serve({"chunkSplitterVersion": "v3-rabin-karp", "hashAlg": "sha1", "customChunkSize": 50,
-                    "minimumChunkSize": 20, "encrypt": True, "tweakModified": 123, "evil": "x",
+                    "minimumChunkSize": 20, "encrypt": True, "E2EEAlgorithm": "v2", "tweakModified": 123, "evil": "x",
                     "couchDB_PASSWORD": "TEST-injected"})
         rc, out, err = self.render()
         self.assertEqual(rc, 0, err)
@@ -660,24 +666,68 @@ class RemoteTweaksTest(unittest.TestCase):
         self.assertNotIn(PASSWORD, out + err)
         self.assertNotIn(USER, out + err)
 
-    def test_required_key_change_on_existing_file_is_code_4_without_write(self):
+    def existing_then(self, preferred):
         self.box.run("render", "--instance", "noxys", "--from-stdin", stdin=json.dumps(self.fields))
         before = self.box.settings().read_text()
-        self.serve({"usePathObfuscation": True, "hashAlg": "sha1", "encrypt": False})
+        self.serve(preferred)
         rc, out, err = self.render()
-        self.assertEqual(rc, 4)
-        self.assertIn("usePathObfuscation", err)
-        self.assertIn("encrypt", err)
-        self.assertIn("reinitialised", err)
-        self.assertEqual(self.box.settings().read_text(), before)
+        return before, rc, out, err
 
-    def test_required_key_equal_to_existing_is_fine_and_first_render_may_set_them(self):
-        self.serve({"usePathObfuscation": True})
+    def test_structural_change_on_existing_file_is_code_4_without_write(self):
+        for key, value in (("hashAlg", "sha1"), ("useDynamicIterationCount", True),
+                           ("idDerivationVersion", 1), ("handleFilenameCaseSensitive", True),
+                           ("pathNormalizationVersion", 1)):
+            before, rc, out, err = self.existing_then({key: value})
+            self.assertEqual(rc, 4, (key, err))
+            self.assertIn(key, err)
+            self.assertIn("reinitialised", err)
+            self.assertEqual(self.box.settings().read_text(), before)
+
+    def test_security_downgrades_are_code_4_and_never_written(self):
+        self.box.base_set(encryptInternalMetadata=True)  # the model asks for it: the server cannot undo it
+        for key, value in (("encrypt", False), ("usePathObfuscation", True),
+                           ("encryptInternalMetadata", False), ("E2EEAlgorithm", "v1"),
+                           ("E2EEAlgorithm", "none"), ("encrypt", "yes")):
+            self.box.settings().parent.mkdir(parents=True, exist_ok=True)
+            before, rc, out, err = self.existing_then({key: value, "hashAlg": "xxhash64"})
+            self.assertEqual(rc, 4, (key, value, err))
+            self.assertIn(key, err)
+            self.assertEqual(self.box.settings().read_text(), before)
+        # same refusal on a first render: nothing is written at all
+        self.box.settings().unlink()
+        self.serve({"encrypt": False})
+        rc, _, err = self.render()
+        self.assertEqual(rc, 4, err)
+        self.assertFalse(self.box.settings().exists())
+
+    def test_encryption_model_with_encrypt_true_and_server_encrypt_true_is_fine(self):
+        self.serve({"encrypt": True, "encryptInternalMetadata": True, "E2EEAlgorithm": "v2",
+                    "usePathObfuscation": False})
+        self.box.base_set(encryptInternalMetadata=True)
+        rc, _, err = self.render()
+        self.assertEqual(rc, 0, err)
+        s = self.settings()
+        self.assertTrue(s["encrypt"])
+        self.assertEqual(s["passphrase"], PASSPHRASE)
+
+    def test_bad_types_or_values_are_code_4(self):
+        for key, value in (("customChunkSize", "50"), ("customChunkSize", -1), ("customChunkSize", True),
+                           ("minimumChunkSize", 10 ** 9), ("hashAlg", "../x"), ("hashAlg", 5),
+                           ("chunkSplitterVersion", "v3; rm"), ("useDynamicIterationCount", "true"),
+                           ("idDerivationVersion", 1.5), ("doNotUseFixedRevisionForChunks", 1)):
+            self.serve({key: value})
+            rc, _, err = self.render()
+            self.assertEqual(rc, 4, (key, value, err))
+            self.assertIn(key, err)
+            self.assertFalse(self.box.settings().exists(), key)
+
+    def test_first_render_may_set_structural_keys_and_same_values_are_fine(self):
+        self.serve({"idDerivationVersion": 1, "hashAlg": "sha1"})
         rc, _, err = self.render()  # no existing file: nothing to protect
         self.assertEqual(rc, 0, err)
-        rc, _, err = self.render()  # same value again
+        rc, _, err = self.render()  # same values again
         self.assertEqual(rc, 0, err)
-        self.assertTrue(self.settings()["usePathObfuscation"])
+        self.assertEqual(self.settings()["idDerivationVersion"], 1)
 
     def test_flag_skips_the_network_call(self):
         self.serve({"hashAlg": "sha1"})
