@@ -485,8 +485,8 @@ Nothing below has been done by the code.
       `op://Infra/Fleet/...`; not a vault named Fleet). Fields:
       `public-key-diabolo`, `public-key-penelope` (ssh-ed25519 public keys),
       `ha-dijon-token`, `ha-nice-token`, `ha-garage-token`. (2026-12-05)
-- [ ] `Infra/Fleet`: add `opnsense-api-key`, `opnsense-api-secret` (dedicated minimal
-      OPNsense API user).
+- [x] `Infra/Fleet`: add `opnsense-api-key`, `opnsense-api-secret` (dedicated minimal
+      OPNsense API user). (2026-12-05)
 - [ ] `secret-read` configured on both masters (Connect, or cloud service account for `Infra`),
       non-interactively (timer and `fleet up`).
 - [x] Generate the two master ed25519 key pairs (2026-12-05, comment `fleet-master-<master>`).
@@ -498,8 +498,8 @@ Nothing below has been done by the code.
 - [ ] Each pull host: token file + `TELEGRAM_*` keys in `pull.conf` (see "Telegram settings of a pull host").
 - [ ] Review the diffs of `fleet-agent.sh` / `fleet-agent.ps1` before merging (the agent is reinstalled as root on every host).
 - [ ] After merge: `fleet notify-test`, then `--event stale|not-back|refused`, a real pull run on one Linux and one Windows host, and a forced `fleet reminder`.
-- [ ] OPNsense: create user `fleet` with the single privilege **System: Firmware**,
-      generate an API key/secret.
+- [x] OPNsense: create user `fleet` with the single privilege **System: Firmware**,
+      generate an API key/secret. (2026-12-05)
 - [ ] Home Assistant (x3): dedicated non-owner user + long-lived token.
 - [ ] Replace the placeholder `*.example-tailnet.ts.net` API URLs in `fleet.yml`
       (`api:` section) with the real tailnet names.
