@@ -307,7 +307,8 @@ class ConfigTemplate(Render):
         self.assertEqual((ls["deny"], ls["build"], ls["push_to"]), (False, True, []))
         self.assertEqual([x["name"] for x in ls["vaults"]], ["noxys", "jsoyer"])
         self.assertEqual(d["data"]["machine_profile"], "rpi")
-        self.assertEqual(d["age"]["recipient"], "age1TESTKEY")
+        self.assertEqual(d["age"]["recipient"],  # public default, no prompt
+                         "age1uylugjfzcgzrjdy0znqh7387c74twnkj94heajuunh8hrx3h397svxns73")
         self.assertEqual(d["edit"]["command"], "nvim")
         self.assertEqual(d["merge"]["command"], "nvim")
         self.assertEqual(d["git"]["autoAdd"], False)
