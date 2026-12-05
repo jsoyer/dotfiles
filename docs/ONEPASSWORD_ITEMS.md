@@ -99,8 +99,8 @@ Read by `livesync-setup` / `livesync-settings render` (one item per vault).
 | `dbname` | STRING | CouchDB database |
 | `passphrase` | CONCEALED | LiveSync end-to-end encryption passphrase |
 
-Note: until the LiveSync follow-up lands, `livesync-setup --from-op` still reads
-these items from `Private`.
+`livesync-settings render --from-op` reads these items from `Infra` through
+`secret-read --batch`. The `Private` copy of an item is no longer read.
 
 ### Outside the repo
 

@@ -7,9 +7,10 @@ Usage:
 
   render   build ~/.config/livesync-cli/<vault>/settings.json (0600) from the
            non-secret common model (settings.base.json) plus the CouchDB and
-           E2EE fields of the 1Password item `LiveSync-<Name>` (--from-op, read
-           through `op item get ... --reveal --format json`, never on argv) or of
-           stdin (the same JSON list of {"label","value"} or an object
+           E2EE fields of the 1Password item `op://Infra/LiveSync-<Name>` (--from-op, read
+           with `secret-read --batch`; references on stdin, never a value on argv) or of
+           stdin (the same JSON list of {"label","value"}, the {"fields": [...]} of
+           `secret-read --item`, or an object
            {"uri","user","password","dbname","passphrase"}).
   check    print settings=0600|bad|missing, uri=<scheme>://<host>[:port] (no
            credentials, no path), dbname=, encrypt=, passphrase=set|missing.
@@ -22,7 +23,7 @@ untouched. No value is ever printed: errors cite field names only.
 Environment: LIVESYNC_SHARE (default ~/.local/share/livesync-cli, holds
 settings.base.json).
 
-Exit codes: 0 ok, 1 failure (missing or invalid field, op failure, write failure),
+Exit codes: 0 ok, 1 failure (missing or invalid field, secret-read failure, write failure),
 2 usage (bad instance name, bad item reference, bad option).
 """
 
@@ -33,6 +34,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -44,7 +46,7 @@ INSTANCE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 ITEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 FIELDS = ("uri", "user", "password", "dbname", "passphrase")
-OP_FIELDS = ",".join("label=" + f for f in FIELDS)
+INFRA_VAULT = "Infra"
 OP_TIMEOUT = 60
 
 
@@ -87,17 +89,45 @@ def short_hostname() -> str:
 
 
 # ------------------------------------------------------------------ input
+def secret_read_command() -> list:
+    """SECRET_READ_BIN, else ~/.local/bin/secret-read, else secret-read on PATH."""
+    candidates = [
+        os.environ.get("SECRET_READ_BIN") or "",
+        os.path.join(home(), ".local/bin/secret-read"),
+        shutil.which("secret-read") or "",
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            # The chezmoi source file may lack the executable bit: run it with python.
+            return [candidate] if os.access(candidate, os.X_OK) else [sys.executable, candidate]
+    raise Fail("secret-read not found")
+
+
 def read_op(item: str) -> str:
-    cmd = ["op", "item", "get", item, "--vault", "Private", "--fields", OP_FIELDS,
-           "--reveal", "--format", "json"]
+    """Read the five fields of op://Infra/<item>/<field> in one secret-read batch.
+
+    References go on stdin and values come back on stdout: nothing secret is on argv.
+    """
+    refs = ["op://%s/%s/%s" % (INFRA_VAULT, item, f) for f in FIELDS]
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        proc = subprocess.run(secret_read_command() + ["--batch"], input="\n".join(refs) + "\n",
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               universal_newlines=True, timeout=OP_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
-        raise Fail("cannot run op (is 1Password signed in?)")
-    if proc.returncode != 0:
-        raise Fail("op item get failed (exit %d); is the item present and the session open?" % proc.returncode)
-    return proc.stdout
+        raise Fail("cannot run secret-read (is 1Password reachable?)")
+    try:
+        result = json.loads(proc.stdout) if proc.returncode in (0, 4) else None
+    except ValueError:
+        result = None
+    if not isinstance(result, dict):
+        raise Fail("secret-read failed (exit %d); is the item present in Infra and a backend configured?"
+                   % proc.returncode)
+    values = {}
+    for name, ref in zip(FIELDS, refs):
+        entry = result.get(ref)
+        if isinstance(entry, dict) and entry.get("ok") is True:
+            values[name] = entry.get("value")
+    return json.dumps(values)
 
 
 def parse_fields(text: str) -> dict:
@@ -110,6 +140,8 @@ def parse_fields(text: str) -> dict:
         for entry in data:
             if isinstance(entry, dict) and isinstance(entry.get("label"), str):
                 values[entry["label"]] = entry.get("value")
+    elif isinstance(data, dict) and isinstance(data.get("fields"), list):  # secret-read --item
+        return parse_fields(json.dumps(data["fields"]))
     elif isinstance(data, dict):
         values = {k: v for k, v in data.items() if isinstance(k, str)}
     else:

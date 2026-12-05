@@ -31,6 +31,23 @@ if [ -n "${FAKE_OP_FAIL:-}" ]; then echo "op: failure for item TEST-password" >&
 cat "$FAKE_OP_FILE"
 """
 
+FAKE_SECRET_READ = r"""
+import json, os, sys
+refs = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+with open(os.environ["CALLS"], "a") as fh:
+    fh.write("secret-read %s | %s\n" % (" ".join(sys.argv[1:]), " ".join(refs)))
+if os.environ.get("FAKE_OP_FAIL"):
+    sys.stderr.write("secret-read: not served (reason=unconfigured)\n")
+    sys.exit(3)
+with open(os.environ["FAKE_OP_FILE"]) as fh:
+    values = {e["label"]: e["value"] for e in json.load(fh)}
+out = {}
+for ref in refs:
+    field = ref.rsplit("/", 1)[1]
+    out[ref] = {"ok": True, "value": values[field]} if field in values else {"ok": False, "reason": "not-found"}
+print(json.dumps(out))
+"""
+
 PASSWORD = "TEST-couch-password"
 PASSPHRASE = "TEST-e2ee-passphrase"
 USER = "TEST-user"
@@ -66,6 +83,9 @@ class Box:
             if found:
                 os.symlink(found, self.tools / name)
         self.exe(self.tools / "op", FAKE_OP)
+        # Deliberately not executable: the script must run it through python3.
+        self.secret_read = self.root / "secret-read"
+        self.secret_read.write_text(FAKE_SECRET_READ)
         self.exe(
             self.tools / "hostname",
             '#!/bin/sh\nprintf "%s\\n" "${FAKE_HOSTNAME-testhost}"\nexit "${FAKE_HOSTNAME_RC:-0}"\n',
@@ -90,6 +110,7 @@ class Box:
             "PATH": str(self.tools),
             "CALLS": str(self.calls),
             "FAKE_OP_FILE": str(self.opfile),
+            "SECRET_READ_BIN": str(self.secret_read),
             "TMPDIR": str(self.root),
         }
         env.update(extra)
@@ -170,6 +191,12 @@ class SettingsTest(unittest.TestCase):
         self.assertIs(data["usePluginSync"], False)
         self.assert_no_secret(out, err)
 
+    def test_render_stdin_secret_read_item_format(self):
+        rc, out, err = self.box.render_stdin({"fields": FIELDS})
+        self.assertEqual(rc, 0, err)
+        data = json.loads(self.box.settings().read_text())
+        self.assertEqual(data["couchDB_PASSWORD"], PASSWORD)
+
     def test_render_stdin_object_format(self):
         rc, out, err = self.box.render_stdin(OBJECT, instance="jsoyer")
         self.assertEqual(rc, 0, err)
@@ -177,16 +204,16 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(data["couchDB_PASSWORD"], PASSWORD)
         self.assertEqual(data["deviceAndVaultName"], "testhost-jsoyer-cli")
 
-    def test_render_from_op_uses_default_reference_without_secret_in_argv(self):
+    REFS = "op://Infra/LiveSync-%s/%s"
+
+    def test_render_from_op_reads_infra_through_secret_read_without_op(self):
         rc, out, err = self.box.run("render", "--instance", "noxys", "--from-op")
         self.assertEqual(rc, 0, err)
         calls = self.box.calls.read_text()
-        self.assertIn(
-            "op item get LiveSync-Noxys --vault Private --fields "
-            "label=uri,label=user,label=password,label=dbname,label=passphrase "
-            "--reveal --format json",
-            calls,
-        )
+        self.assertIn("secret-read --batch | " + " ".join(
+            self.REFS % ("Noxys", f) for f in ("uri", "user", "password", "dbname", "passphrase")), calls)
+        self.assertNotIn("op item get", calls)
+        self.assertNotIn("Private", calls)
         self.assert_no_secret(calls, out, err)
         self.assertEqual(
             json.loads(self.box.settings().read_text())["couchDB_PASSWORD"], PASSWORD
@@ -197,9 +224,7 @@ class SettingsTest(unittest.TestCase):
             "render", "--instance", "noxys", "--from-op", "LiveSync-Custom"
         )
         self.assertEqual(rc, 0, err)
-        self.assertIn(
-            "op item get LiveSync-Custom --vault Private", self.box.calls.read_text()
-        )
+        self.assertIn("op://Infra/LiveSync-Custom/uri", self.box.calls.read_text())
         self.box.calls.write_text("")
         rc, out, err = self.box.run(
             "render", "--instance", "noxys", "--from-op", "op://Private/LiveSync-Noxys"
@@ -208,8 +233,15 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(
             self.box.calls.read_text(),
             "",
-            "op must not be called for an op:// reference",
+            "secret-read must not be called for an op:// reference",
         )
+
+    def test_render_from_op_missing_field_is_code_1_naming_the_field(self):
+        self.box.opfile.write_text(json.dumps(fields_without("dbname")))
+        rc, out, err = self.box.run("render", "--instance", "noxys", "--from-op")
+        self.assertEqual(rc, 1)
+        self.assertIn("dbname", err)
+        self.assert_no_secret(out, err)
 
     def test_render_from_op_failure_is_code_1_and_keeps_old_file(self):
         self.box.render_stdin(FIELDS)
@@ -513,8 +545,10 @@ class SettingsTest(unittest.TestCase):
 
     def test_script_never_sources_secrets_on_argv(self):
         text = SCRIPT.read_text()
-        self.assertIn("--reveal", text)
-        self.assertNotRegex(text, r"op://")
+        self.assertIn("--batch", text)  # references on stdin, values on stdout
+        self.assertNotIn("--reveal", text)
+        self.assertNotIn("op item get", text)
+        self.assertNotIn("Private", text)
 
 
 if __name__ == "__main__":

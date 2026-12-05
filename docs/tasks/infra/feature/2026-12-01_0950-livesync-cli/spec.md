@@ -550,6 +550,7 @@ dans l'historique.
 | D18 | Garde matérielle **réduite à la construction** : architecture hors liste ⇒ rien ; mémoire < 1 900 000 kio ⇒ pas de construction locale, récepteur possible ; mémoire lue sous Linux et macOS | Bas | Garde de la PR #90 (saute tout, y compris l'activation ; `/proc/meminfo` seulement) | Un Pi de 2 Gio peut faire tourner le démon sans pouvoir construire ; la PR #90 sautait toujours sur macOS (Q11) |
 | D21 | 2026-12-05 : `deny = true` dans les données chezmoi est **la** voie documentée pour interdire LiveSync à un hôte ; le marqueur manuel `: > ~/.config/livesync-cli/deny` reste un repli | Bas | Marqueur manuel présenté comme équivalent | Une seule voie documentée, reproductible par chezmoi ; le marqueur reste lu par les scripts |
 | D22 | 2026-12-05 : la documentation parle de « champs forcés par appareil » (`deviceAndVaultName=<hôte>-<coffre>-cli`, `isConfigured`, `usePluginSync=false`) ; **aucun mécanisme de surcharge utilisateur** | Bas | « Surcharges par appareil » | Reflète le code : le fichier est regénéré à chaque `render` |
+| D23 | 2026-12-05 : `livesync-settings render --from-op` lit `uri,user,password,dbname,passphrase` via `secret-read` sur `op://Infra/LiveSync-<Nom>/<champ>` (plus de `op item get --vault Private`) ; élément par défaut `LiveSync-Noxys` pour `--instance noxys` ; secrets jamais en argv/journaux | Moyen | Rester sur `--vault Private` | Les secrets de machine vivent dans `op://Infra` (Connect + cloud) |
 
 ## 10. Security Boundaries
 

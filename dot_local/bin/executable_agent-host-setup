@@ -398,7 +398,7 @@ if (( ${#LIVESYNC_LIST[@]} > 0 )); then
       if [[ ! -f "$HOME/.config/livesync-cli/$n/settings.json" ]]; then
         item="LiveSync-$(printf '%s' "${n:0:1}" | tr '[:lower:]' '[:upper:]')${n:1}"
         printf '  settings for %s (from a machine with op), then re-run the setup here (idempotent):\n' "$n"
-        printf '    op item get %s --vault Private --fields label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format json | ssh <ct> livesync-settings render --instance %s --from-stdin\n' "$item" "$n"
+        printf '    python3 ~/.local/bin/secret-read --item op://Infra/%s | ssh <ct> livesync-settings render --instance %s --from-stdin\n' "$item" "$n"
         printf '    livesync-setup --mode daemon --instance %s\n' "$n"
       fi
     done

@@ -96,8 +96,9 @@ LiveSync CLI. It is not run by `dotfiles-generated-config`; the chezmoi script
 `run_onchange_after_livesync-cli.sh` calls it for a vault whose `settings.json`
 is still missing (when `op` is signed in), and you can re-run it by hand.
 
-- **Source:** the 1Password item `LiveSync-<Name>` (`uri`, `user`, `password`,
-  `dbname`, `passphrase`) plus the non-secret model
+- **Source:** the 1Password item `op://Infra/LiveSync-<Name>` (`uri`, `user`, `password`,
+  `dbname`, `passphrase`), read with `secret-read --batch` (references on stdin, values on
+  stdout, never on argv), plus the non-secret model
   `~/.local/share/livesync-cli/settings.base.json`.
 - **Target:** `~/.config/livesync-cli/<vault>/settings.json`, mode 0600, in a 0700
   directory. The previous file is kept as `settings.json.bak` (0600); a failed write
@@ -106,11 +107,11 @@ is still missing (when `op` is signed in), and you can re-run it by hand.
   and `usePluginSync=false`. There is no user override mechanism: the file is generated,
   so a hand edit is overwritten by the next `render` (the previous file stays in
   `settings.json.bak`).
-- **Hosts without `op`** (a CT): read the item elsewhere and pipe it through ssh,
-  the secrets travel on stdin only:
+- **Hosts without a `secret-read` backend** (a CT): read the item elsewhere and pipe it
+  through ssh, the secrets travel on stdin only:
 
   ```bash
-  op item get LiveSync-Noxys --vault Private --fields label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format json \
+  python3 ~/.local/bin/secret-read --item op://Infra/LiveSync-Noxys \
     | ssh <ct> livesync-settings render --instance noxys --from-stdin
   ```
 

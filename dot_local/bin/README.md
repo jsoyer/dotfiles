@@ -942,11 +942,13 @@ A daemon needs `loginctl enable-linger <user>`: `livesync-setup` prints the exac
 root command (exit 1) when it cannot do it itself.
 
 **Settings** come from the 1Password item `LiveSync-<Name>` plus the non-secret
-`settings.base.json`. With `op`: `livesync-settings render --instance <n> --from-op`.
-Without `op` (a CT), pipe the item from a machine that has it:
+`settings.base.json`. Where `secret-read` is configured:
+`livesync-settings render --instance <n> --from-op` (reads `op://Infra/LiveSync-<Name>/{uri,user,password,dbname,passphrase}`
+through `secret-read --batch`, values never on argv). Without a backend (a CT), pipe the
+item from a machine that has one:
 
 ```bash
-op item get LiveSync-Noxys --vault Private --fields label=uri,label=user,label=password,label=dbname,label=passphrase --reveal --format json \
+python3 ~/.local/bin/secret-read --item op://Infra/LiveSync-Noxys \
   | ssh <ct> livesync-settings render --instance noxys --from-stdin
 ```
 

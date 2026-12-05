@@ -178,7 +178,9 @@ class AgentHostSetup(unittest.TestCase):
         stdin_cmd = out.index("--from-stdin")
         rerun = out.index("livesync-setup --mode daemon --instance noxys", stdin_cmd)
         self.assertLess(stdin_cmd, rerun)
-        self.assertIn("op item get LiveSync-Noxys", out)
+        self.assertIn("secret-read --item op://Infra/LiveSync-Noxys", out)
+        self.assertNotIn("op item get", out)
+        self.assertNotIn("Private", out)
         # Settings present: no hint for that vault.
         (sb.home / ".config/livesync-cli/noxys").mkdir(parents=True)
         (sb.home / ".config/livesync-cli/noxys/settings.json").write_text("{}")
@@ -222,7 +224,7 @@ class AgentHostSetup(unittest.TestCase):
         name = "my-vault"
         expected = "LiveSync-" + name.capitalize()  # same rule as livesync-settings
         self.assertEqual(expected, "LiveSync-My-vault")
-        self.assertIn("op item get %s " % expected, r.stdout)
+        self.assertIn("secret-read --item op://Infra/%s " % expected, r.stdout)
 
     def test_rejects_unknown_option(self):
         r = Sandbox(self).run("--bogus")
