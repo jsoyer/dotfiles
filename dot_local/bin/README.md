@@ -491,6 +491,15 @@ printf '%s\n' REF1 REF2 | secret-read --batch  # JSON per reference
 secret-read --status                           # backend, Connect, tokens, last journal line
 ```
 
+**`connect-enroll`** — Give fleet hosts a 1Password Connect token (admin, by hand)
+
+Creates a per-host Connect token with `op connect token create` and pipes it into `secret-read --install-token connect` over ssh (never in argv or output), sets `op_connect_host` in the host's `chezmoi.toml`, applies the secret-read config and verifies `connect=ok`. Idempotent. Interactive (admin `op` sign-in), so not part of chezmoi-autoupdate or sysup. Runbook: [docs/SECRETS.md](../../docs/SECRETS.md) section 6.
+
+```bash
+connect-enroll --server <server> --url https://<name>.<tailnet>.ts.net --all --dry-run
+connect-enroll --server <server> --url https://<name>.<tailnet>.ts.net <host> [<host> ...]
+```
+
 ### Maintenance & Recovery
 
 **`cmrollback`** — Interactive commit rollback
