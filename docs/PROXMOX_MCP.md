@@ -94,6 +94,6 @@ Not managed by chezmoi; documented here to rebuild it.
   restart).
 
 Host certificate: `pveproxy` serves a custom `/etc/pve/local/pveproxy-ssl.pem`
-signed by `pve-root-ca` (SAN `REDACTED-HOST`, `REDACTED-HOST.bbhome`, `REDACTED-HOST.bbhome.wf`,
+signed by `pve-root-ca` (SAN: the host short name, its local and public domain names,
 `localhost`, the IPs of every bridge, the Tailscale IP, loopback). It is
 **not renewed automatically** and expires on 2029-03-05.
