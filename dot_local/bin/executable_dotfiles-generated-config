@@ -531,7 +531,7 @@ def generate_ssh(home: Path, platform: str) -> None:
             if identity.returncode:
                 print("1Password not authenticated; SSH configuration unchanged")
                 return
-            content = op_output(["document", "get", "--vault", "Private", "SSH Config"])
+            content = op_output(["document", "get", "--vault", "Private", ".ssh/config"])
             validate_ssh(content)
             # The shared Infra hosts come first, then the personal document.
             publish({target: include_line(infra) + content})
