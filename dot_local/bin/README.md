@@ -978,8 +978,9 @@ one deploy key per repository, `~/.ssh/vault-backup-<n>_ed25519` 0600) then
 `vault-git-backup run` / `--install-timer`: commit only, never a force-push; the
 vault is never written to. A mass deletion (more than 20 tracked files, more than
 10 %, or a whole top-level directory) pauses the backup (exit 4, one alert): the same
-deleted set is accepted automatically after 24 h, restored files resume normal runs, and
-`touch ~/.config/livesync-cli/<n>/allow-deletions` accepts at once (the file is consumed).
+deleted set is accepted automatically after 24 h of continuous observation (every hourly pass), restored files resume normal runs, and
+`touch ~/.config/livesync-cli/<n>/allow-deletions` accepts at once, once the pause alert has been
+raised and for that deleted set only (the file is consumed; a stale one is deleted).
 Other clones of the repository:
 `vault-git-backup --readonly-clone <path>` (Linux; on macOS
 `git -C <path> remote set-url --push origin DISABLED`). On an Obsidian clone,
