@@ -63,6 +63,8 @@ cask "ovh/tap/ovhcloud-cli", trusted: true
 cask "paseo"
 cask "plaud"
 cask "spotify"
+cask "t3-code"
+cask "t3-code-cli"
 cask "zoom"
 mas "Amphetamine", id: 937984704
 mas "FaceScreen", id: 6702028512
