@@ -32,8 +32,10 @@ README = ROOT / "dot_local/bin/README.md"
 BUMP = ROOT / ".github/workflows/livesync-bump.yml"
 VALIDATE = ROOT / ".github/workflows/validate.yml"
 PIN = ROOT / "dot_local/share/livesync-cli/pin.env"
+# The PRD lives in the private notes repo (env DOTFILES_NOTES, default: sibling checkout).
+NOTES = Path(os.environ.get("DOTFILES_NOTES") or ROOT.parent / "dotfiles-notes")
 INVARIANTS = (
-    ROOT / "docs/tasks/infra/feature/2026-12-01_0950-livesync-cli/INVARIANTS.md"
+    NOTES / "docs/tasks/infra/feature/2026-12-01_0950-livesync-cli/INVARIANTS.md"
 )
 
 CHEZMOI = shutil.which("chezmoi")
@@ -912,11 +914,10 @@ class NoHostNames(unittest.TestCase):
     def test_invariant_regex_matches_nothing(self):
         # the invariant's own Verify list, when it can be read
         if not INVARIANTS.exists():
-            if REQUIRE:
-                self.fail(
-                    "PRD INVARIANTS.md is required (CI or LIVESYNC_REQUIRE_CHEZMOI) but absent"
-                )
-            self.skipTest("PRD INVARIANTS.md not in this checkout")
+            self.skipTest(
+                "private PRD INVARIANTS.md not found (set DOTFILES_NOTES to the "
+                "dotfiles-notes checkout; CI has no private repo)"
+            )
         names = "|".join(HOST_NAMES)
         pattern = re.compile(names)
         self.assertIsNone(pattern.search(RUN_TMPL.read_text(encoding="utf-8")))

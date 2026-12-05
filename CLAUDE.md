@@ -92,9 +92,10 @@ Dotfiles repo: no app, dev server, staging or Lighthouse. `.github/workflows/val
 - `staging`: GitHub CI (`validate.yml`) on the PR must be green
 - `production`: merging into `main`, which chezmoi-autoupdate rolls out to the whole fleet. The user merges on GitHub; never auto-merge without asking
 - `pages_to_audit`: none (skip Lighthouse)
-- `session-learnings-path`: `docs/session-learnings.md`
-- `task-file-location`: `docs/tasks/`
-- `knowledge-files`: `docs/session-learnings.md`, `docs/solutions/`
+- `session-learnings-path`: `../dotfiles-notes/docs/session-learnings.md`
+- `task-file-location`: `../dotfiles-notes/docs/tasks/`
+- `knowledge-files`: `../dotfiles-notes/docs/session-learnings.md`, `docs/solutions/`
+- PRDs and session notes live in the private repo jsoyer/dotfiles-notes (checked out next to this repo), so this public repo carries code, tests and generic docs only.
 
 ## Lua Diagnostics Note
 
@@ -112,7 +113,7 @@ Dotfiles repo: no app, dev server, staging or Lighthouse. `.github/workflows/val
 ## Core Principles
 
 - **Simplicity First**: Impact minimal code. No temporary fixes.
-- **Self-Improvement**: Update `docs/session-learnings.md` after corrections.
+- **Self-Improvement**: Update `../dotfiles-notes/docs/session-learnings.md` after corrections.
 - **Autonomous**: Fix bugs without hand-holding. Go fix failing CI.
 
 <!-- rtk-instructions v2 -->

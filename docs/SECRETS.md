@@ -1,7 +1,7 @@
 # Secrets runbook: 1Password vaults, Connect and `secret-read`
 
 How unattended reads of 1Password work on every host, and how to operate them.
-Item and field checklist: [ONEPASSWORD_ITEMS.md](ONEPASSWORD_ITEMS.md). Generated
+Item and field checklist: kept in the private notes repo. Generated
 files (shell secrets, agent-alert, SSH config): [GENERATED_CONFIG.md](GENERATED_CONFIG.md).
 Fleet consumers: [FLEET.md](FLEET.md). Host names below are placeholders
 (`<host>`, `<connect-host>`); the real ones live in each host's chezmoi data.

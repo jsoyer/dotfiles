@@ -2,7 +2,7 @@
 """Repository guard rails for 1Password references (Sprint 5 of onepassword-connect).
 
 Rules, all checked on tracked and untracked-but-not-ignored files (so the guard also
-works before a commit), excluding docs/tasks/ and docs/session-learnings.md:
+works before a commit):
 
 * `Private` vault references only in a small allowlist of personal-desktop files.
 * No reference to the admin vault; the bare word only in a few files.
@@ -24,7 +24,6 @@ import tempfile
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXCLUDES = (":!docs/tasks", ":!docs/session-learnings.md")
 
 ADMIN_VAULT = (
     "Infra" + "-Admin"
@@ -39,7 +38,6 @@ PRIVATE_ALLOW = frozenset(
         "README.md",
         "docs/GENERATED_CONFIG.md",
         "docs/ONBOARDING.md",
-        "docs/ONEPASSWORD_ITEMS.md",
         "docs/SECRETS.md",
         "dot_aictx/agents/dotfiles-engineer.md",
         "dot_config/isync/private_mbsyncrc.tmpl",
@@ -64,7 +62,6 @@ ADMIN_WORD_ALLOW = frozenset(
         "scripts/test_secret_read.py",
         "scripts/test_secret_refs.py",
         "docs/SECRETS.md",
-        "docs/ONEPASSWORD_ITEMS.md",
         "CLAUDE.md",
     )
 )
@@ -127,7 +124,7 @@ def candidate_files(rule):
     cmd = ["git", "-C", REPO, "grep", "--untracked", "-lIE"]
     if rule.ignore_case:
         cmd.append("-i")
-    cmd += ["-e", rule.pattern, "--", "."] + list(EXCLUDES)
+    cmd += ["-e", rule.pattern, "--", "."]
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode not in (0, 1):
         raise RuntimeError("git grep failed (exit %d)" % proc.returncode)
@@ -251,14 +248,6 @@ class TestVaultRules(RuleCase):
         self.assertTrue(found[0].startswith(label + ":"), found)
         self.assertIn(rule.name, found[0])
         self.assertNotIn("Telegram", found[0])
-
-    def test_docs_tasks_are_excluded_from_the_scan(self):
-        for rule in RULES.values():
-            for rel in candidate_files(rule):
-                self.assertFalse(
-                    rel.startswith("docs/tasks/") or rel == "docs/session-learnings.md",
-                    rel,
-                )
 
 
 class TestTokenFormats(RuleCase):
