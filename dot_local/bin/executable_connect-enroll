@@ -147,6 +147,24 @@ def run(cmd):
     return proc.returncode, proc.stdout
 
 
+def ssh_failure(cmd):
+    """Run the status check; on failure, return a short reason instead of the output."""
+    proc = subprocess.run(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    if "token_connect" in parse_status(proc.stdout):
+        return None, proc.stdout
+    err = proc.stderr.lower()
+    if proc.returncode == 255:
+        if "permission denied" in err:
+            return "ssh key refused", ""
+        if "connection refused" in err:
+            return "ssh port closed", ""
+        return "offline or unreachable", ""
+    return "secret-read missing or broken; run chezmoi update there", ""
+
+
 def create_and_install(host, target, server):
     """op token create | ssh install; the token only ever lives in the pipe."""
     op = subprocess.Popen(
@@ -170,10 +188,10 @@ def create_and_install(host, target, server):
 def enroll_host(alias, name, user, args):
     """Return (result line, ok)."""
     target = "%s@%s" % (user, name) if user else name
-    _, out = run(ssh_cmd(target, REMOTE_STATUS))
+    reason, out = ssh_failure(ssh_cmd(target, REMOTE_STATUS))
+    if reason:
+        return "FAILED (%s)" % reason, False
     st = parse_status(out)
-    if "token_connect" not in st:
-        return "FAILED (ssh status)", False
     token_present = st.get("token_connect") == "present"
     if token_present and st.get("connect") == "ok":
         return "already enrolled", True
