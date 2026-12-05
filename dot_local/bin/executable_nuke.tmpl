@@ -68,11 +68,23 @@ rm -rf "${HOME}/.local/share/chezmoi" "${HOME}/.config/chezmoi"
 # 2. Homebrew
 # =============================================================================
 echo -e "${RED}[2/7] Uninstalling Homebrew...${NC}"
+# Never wait for a sudo password: on a non-admin Mac (mac-pro) it can never
+# succeed and nuke would hang. Use the prefix as the user, else `sudo -n`.
+_brew_prefix=""
 if command -v brew &>/dev/null; then
     eval "$(brew shellenv 2>/dev/null)" || true
-    NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)" 2>/dev/null || true
+    _brew_prefix="$(brew --prefix 2>/dev/null || true)"
+    if [[ -n "$_brew_prefix" && -w "$_brew_prefix" ]] || sudo -n true 2>/dev/null; then
+        NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)" </dev/null 2>/dev/null || true
+    else
+        echo -e "${YELLOW}  Homebrew at ${_brew_prefix:-?} needs admin rights to remove: left in place.${NC}"
+    fi
 fi
-sudo rm -rf /opt/homebrew /home/linuxbrew 2>/dev/null || true
+for _p in /opt/homebrew /home/linuxbrew; do
+    [[ -e "$_p" ]] || continue
+    rm -rf "$_p" 2>/dev/null || sudo -n rm -rf "$_p" 2>/dev/null \
+        || echo -e "${YELLOW}  $_p needs admin rights to remove: left in place.${NC}"
+done
 
 # =============================================================================
 # 3. Snap packages (Ubuntu)
