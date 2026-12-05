@@ -172,7 +172,9 @@ jobs:
           python3 scripts/test_vault_reorg.py
 
       - name: Package layer selection and machine isolation
-        run: python3 scripts/test_package_layers.py
+        run: |
+          python3 scripts/test_package_layers.py
+          python3 scripts/test_package_report.py
 
       - name: Package updates never silently leave outdated formulae
         run: |
