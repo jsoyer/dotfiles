@@ -26,7 +26,7 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
 # Prints one line "<state>\x1f<hub>\x1f<error>" (not tab: IFS would merge empty fields) from `paseo hub status --json`.
 hub_state() {
-  paseo hub status --json 2>/dev/null | python3 -c '
+  paseo hub status --json 2>&1 | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
