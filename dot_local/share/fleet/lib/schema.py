@@ -11,6 +11,8 @@ Status vocabulary (spec section 12):
   agent  : "started" "running" "updated" "up-to-date" "degraded" "failed"
            "busy" "skipped" "unsupported"
   master : "offline" "unreachable" "timeout" "held"   (never accepted from an agent)
+  packages verb (Unix agents only): "reported" "failed" "unsupported" -- ``reported`` is accepted
+           for that verb alone (PACKAGES_STATUSES), so AGENT_STATUSES keeps the update vocabulary.
 
 Stdlib only, Python 3.9 compatible.
 """
@@ -25,15 +27,26 @@ AGENT_STATUSES = (
 )
 MASTER_STATUSES = ("offline", "unreachable", "timeout", "held")
 ALL_STATUSES = AGENT_STATUSES + MASTER_STATUSES
-VERBS = ("check", "update", "reboot-status", "reboot", "report")
+VERBS = ("check", "update", "reboot-status", "reboot", "report", "packages")
+# Verbs the Windows agent does not implement (never sent to a ``windows`` host).
+UNIX_ONLY_VERBS = ("packages",)
+PACKAGES_STATUSES = ("reported", "failed", "unsupported")
 FINAL_STATUSES = (
-    "updated", "up-to-date", "degraded", "failed", "busy", "skipped", "unsupported",
+    "updated", "up-to-date", "degraded", "failed", "busy", "skipped", "unsupported", "reported",
 )
 
 MAX_TEXT = 65536
 MAX_CHANGES = 2000
 MAX_PACKAGES = 100000
 SAFE_JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+PACKAGE_REPORT_SCHEMA = "package-report/1"
+MAX_MANAGERS = 64
+MAX_MANAGER_FILES = 200
+MAX_REPORT_ERRORS = 200
+MAX_INSTALLED_COUNT = 10000000
+SAFE_REPORT_HOSTNAME = re.compile(r"[A-Za-z0-9-]{1,63}")
+SAFE_REPORT_FILE = re.compile(r"[A-Za-z0-9._+-]{1,128}")
+SAFE_MANAGER = re.compile(r"[A-Za-z0-9._+-]{1,64}")
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # zero-width, bidi controls, line/paragraph separators, BOM
 _INVISIBLE = re.compile(
@@ -227,16 +240,136 @@ def _changes(val: Any) -> List[Dict[str, str]]:
     return out
 
 
+def _req_bool(obj: Dict[str, Any], key: str) -> bool:
+    val = obj.get(key)
+    if not isinstance(val, bool):
+        raise _Invalid("%s must be a boolean" % key)
+    return val
+
+
+def _file_names(val: Any, key: str) -> List[str]:
+    if not isinstance(val, list) or len(val) > MAX_MANAGER_FILES:
+        raise _Invalid("%s must be a list of file names" % key)
+    out: List[str] = []
+    for name in val:
+        if not isinstance(name, str) or not SAFE_REPORT_FILE.fullmatch(name):
+            raise _Invalid("%s holds an invalid file name" % key)
+        out.append(name)
+    return out
+
+
+def _layer_names(val: Any, key: str) -> List[str]:
+    if not isinstance(val, list) or len(val) > MAX_MANAGER_FILES or not all(isinstance(v, str) for v in val):
+        raise _Invalid("%s must be a list of strings" % key)
+    return [clean_text(v, 128) for v in val]
+
+
+def _manager(name: str, val: Any) -> Dict[str, Any]:
+    key = "managers.%s" % name
+    if not isinstance(val, dict):
+        raise _Invalid("%s must be an object" % key)
+    if "installed" in val:
+        raise _Invalid("%s: the installed package list is never accepted" % key)
+    layers = val.get("layers")
+    if not isinstance(layers, dict):
+        raise _Invalid("%s.layers must be an object" % key)
+    machine = layers.get("machine")
+    if machine is not None and not isinstance(machine, str):
+        raise _Invalid("%s.layers.machine must be a string or null" % key)
+    count = val.get("installed_count")
+    if count is not None and (type(count) is not int or not 0 <= count <= MAX_INSTALLED_COUNT):
+        raise _Invalid("%s.installed_count invalid" % key)
+    host_file = val.get("host_file")
+    if not isinstance(host_file, str):
+        raise _Invalid("%s.host_file must be a string" % key)
+    return {
+        "files": _file_names(val.get("files"), key + ".files"),
+        "layers": {
+            "base": _layer_names(layers.get("base"), key + ".layers.base"),
+            "usage": _layer_names(layers.get("usage"), key + ".layers.usage"),
+            "machine": clean_text(machine, 128) if machine is not None else None,
+        },
+        "host_file": clean_text(host_file, 200),
+        "host_file_exists": _req_bool(val, "host_file_exists"),
+        "exclude_file_exists": _req_bool(val, "exclude_file_exists"),
+        "installed_count": count,
+    }
+
+
+def _report_errors(val: Any) -> List[Dict[str, str]]:
+    if not isinstance(val, list) or len(val) > MAX_REPORT_ERRORS:
+        raise _Invalid("errors must be a list")
+    out: List[Dict[str, str]] = []
+    for item in val:
+        if not isinstance(item, dict) or not isinstance(item.get("manager"), str) \
+                or not isinstance(item.get("error"), str):
+            raise _Invalid("errors item invalid")
+        out.append({"manager": clean_text(item["manager"], 64), "error": clean_text(item["error"], 200)})
+    return out
+
+
+def _package_report(obj: Any) -> Dict[str, Any]:
+    if not isinstance(obj, dict):
+        raise _Invalid("package_report must be an object")
+    if obj.get("schema") != PACKAGE_REPORT_SCHEMA:
+        raise _Invalid("unsupported package_report schema")
+    hostname = obj.get("hostname")
+    if not isinstance(hostname, str) or not SAFE_REPORT_HOSTNAME.fullmatch(hostname):
+        raise _Invalid("package_report hostname invalid")
+    managers = obj.get("managers")
+    if not isinstance(managers, dict) or len(managers) > MAX_MANAGERS:
+        raise _Invalid("managers must be an object of at most %d entries" % MAX_MANAGERS)
+    clean_managers: Dict[str, Any] = {}
+    for name, val in managers.items():
+        if not isinstance(name, str) or not SAFE_MANAGER.fullmatch(name):
+            raise _Invalid("manager name invalid")
+        clean_managers[name] = _manager(name, val)
+    return {
+        "schema": PACKAGE_REPORT_SCHEMA,
+        "hostname": hostname,
+        "registered": _req_bool(obj, "registered"),
+        "machine_profile": _opt_str(obj, "machine_profile", 80),
+        "package_profile": _opt_str(obj, "package_profile", 80),
+        "legacy": _req_bool(obj, "legacy"),
+        "target_kind": _opt_str(obj, "target_kind", 80),
+        "os": _opt_str(obj, "os", 80),
+        "source_branch": _opt_str(obj, "source_branch", 200),
+        "source_commit": _opt_str(obj, "source_commit", 80),
+        "managers": clean_managers,
+        "errors": _report_errors(obj.get("errors")),
+    }
+
+
+def _build_packages(obj: Dict[str, Any], alias: str) -> Dict[str, Any]:
+    status = obj.get("status")
+    if status not in PACKAGES_STATUSES:
+        raise _Invalid("status %r not valid for packages" % (status if isinstance(status, str) else "?"))
+    raw = obj.get("package_report")
+    if status == "reported":
+        report = _package_report(raw)
+    elif raw is None:
+        report = None
+    else:
+        raise _Invalid("package_report only comes with status reported")
+    return {
+        "schema": 1, "host": alias, "verb": "packages", "status": status,
+        "reason": _opt_str(obj, "reason"), "package_report": report,
+        "started": _opt_str(obj, "started", 40), "ended": _opt_str(obj, "ended", 40),
+    }
+
+
 def _build(obj: Dict[str, Any], alias: str, verb: str) -> Dict[str, Any]:
     version = obj.get("schema")
     if type(version) is not int or version != 1:
         raise _Invalid("unsupported schema")
-    status = obj.get("status")
-    if status not in AGENT_STATUSES:
-        raise _Invalid("status %r not an agent status" % (status if isinstance(status, str) else "?"))
     said_verb = obj.get("verb", verb)
     if said_verb not in VERBS or said_verb != verb:
         raise _Invalid("verb does not match the request")
+    if said_verb == "packages":
+        return _build_packages(obj, alias)
+    status = obj.get("status")
+    if status not in AGENT_STATUSES:
+        raise _Invalid("status %r not an agent status" % (status if isinstance(status, str) else "?"))
     packages = obj.get("packages")
     if packages is not None and (type(packages) is not int or not 0 <= packages <= MAX_PACKAGES):
         raise _Invalid("packages must be an integer between 0 and %d, or null" % MAX_PACKAGES)

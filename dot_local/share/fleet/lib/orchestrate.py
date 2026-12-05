@@ -16,6 +16,7 @@ Stdlib only, Python 3.9 compatible. CLI entry: ``orchestrate.py <command> ...``
 """
 
 import argparse
+import json
 import os
 import re
 import shlex
@@ -53,6 +54,11 @@ CANARY_BLOCKING = ("failed", "degraded", "timeout")
 # Kinds with no agent: handled by lib/api_*.py when the host has no ssh_user.
 API_KINDS = ("opnsense", "homeassistant")
 YES = ("y", "yes", "o", "oui")
+# `fleet packages`: kinds whose Unix agent has the verb, the Mac pro that is never targeted.
+PACKAGES_KINDS = ("chezmoi-linux", "chezmoi-macos", "guardian", "proxmox")
+PACKAGES_EXCLUDED = ("jsoyer-macos",)
+PACKAGES_WORKERS = 8
+SAFE_PACKAGES_ALIAS = re.compile(r"[A-Za-z0-9._-]{1,63}")
 
 
 # ---------------------------------------------------------------- transport
@@ -150,6 +156,8 @@ class SshTransport:
     def call(self, alias: str, verb: str, timeout: float = CALL_TIMEOUT) -> Tuple[int, str, str]:
         if verb not in schema.VERBS:
             raise ValueError("not an agent verb: %r" % (verb,))
+        if verb in schema.UNIX_ONLY_VERBS and self.data["hosts"][alias].get("kind") == "windows":
+            raise ValueError("verb %s is Unix-only" % verb)
         argv = [self.ssh] + self.opts + ["-T", "--", self._target(alias), verb]
         try:
             return run_capped(argv, timeout)
@@ -719,6 +727,105 @@ class Orchestrator:
         return rep, rc
 
 
+# ---------------------------------------------------------------- packages
+
+
+def _packages_excluded(alias: str, host: Dict[str, Any]) -> bool:
+    names = (alias, str(host.get("tailnet_name") or ""))
+    return any(n.lower() in PACKAGES_EXCLUDED for n in names)
+
+
+def _safe_packages_alias(alias: str) -> bool:
+    return bool(SAFE_PACKAGES_ALIAS.fullmatch(alias)) and ".." not in alias and "/" not in alias
+
+
+def _write_package_report(run_dir: Path, alias: str, report_obj: Dict[str, Any]) -> None:
+    """``<run_dir>/<alias>.json``, 0600, created exclusively (the alias is already validated)."""
+    run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for d in (run_dir.parent, run_dir):
+        os.chmod(str(d), 0o700)
+    fd = os.open(str(run_dir / (alias + ".json")), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(report_obj, indent=2, sort_keys=True) + "\n")
+
+
+def _packages_one(alias: str, host: Dict[str, Any], master: str, transport: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """-> (outcome, entry). outcome: unsupported | skipped | answered | unreachable."""
+    if _packages_excluded(alias, host):
+        return "excluded", None
+    if not host.get("ssh_user") or host.get("kind") not in PACKAGES_KINDS:
+        return "unsupported", None
+    local = alias == master
+    fn = transport.local_call if local else transport.call
+    try:
+        rc, out, _ = fn(alias, "packages")
+    except (OSError, ValueError):
+        return "unreachable", None
+    if not (out or "").strip():
+        return "unreachable", None
+    entry, why = schema.parse_agent_output(out, alias, "packages")
+    if entry is None:
+        return "answered", schema.failed_entry(alias, "packages", why or "invalid agent output", "")
+    return "answered", entry
+
+
+def run_packages(
+    data: Dict[str, Any], st: "fstate.State", master: str, aliases: Sequence[str], transport: Any,
+    out: Any, err: Any, now: Callable[[], datetime] = fstate.utcnow,
+) -> int:
+    """`fleet packages`: collect the read-only package reports into ``<state>/packages/<UTC>/``.
+
+    No notification, no hold, no lock: this never changes anything on a host. Exit 1 when a host
+    that answered reports ``failed``; an unreachable host is not a failure here.
+    """
+    hosts = data["hosts"]
+    todo = [a for a in aliases if a in hosts]
+    results: Dict[str, Tuple[str, Optional[Dict[str, Any]]]] = {}
+    callable_aliases = []
+    for alias in todo:
+        if not _safe_packages_alias(alias):
+            results[alias] = ("invalid-alias", None)
+        elif _packages_excluded(alias, hosts[alias]) or not hosts[alias].get("ssh_user") \
+                or hosts[alias].get("kind") not in PACKAGES_KINDS:
+            results[alias] = _packages_one(alias, hosts[alias], master, transport)
+        else:
+            callable_aliases.append(alias)
+    if callable_aliases:
+        with ThreadPoolExecutor(max_workers=PACKAGES_WORKERS) as pool:
+            futures = {a: pool.submit(_packages_one, a, hosts[a], master, transport) for a in callable_aliases}
+            for alias, fut in futures.items():
+                results[alias] = fut.result()
+    run_dir = st.root / "packages" / now().strftime("%Y%m%dT%H%M%SZ")
+    rc = 0
+    for alias in todo:
+        outcome, entry = results[alias]
+        label = schema.clean_text(alias, 80)
+        if outcome == "invalid-alias":
+            out.write("%s skipped invalid-alias\n" % label)
+        elif outcome == "excluded":
+            out.write("%s skipped excluded\n" % label)
+        elif outcome in ("unsupported", "unreachable"):
+            out.write("%s %s\n" % (label, outcome))
+        elif entry is None or entry["status"] == "failed":
+            rc = 1
+            reason = schema.clean_text((entry or {}).get("reason") or "", 120)
+            out.write("%s failed%s\n" % (label, (" " + reason) if reason else ""))
+        elif entry["status"] == "unsupported":
+            out.write("%s unsupported %s\n" % (label, schema.clean_text(entry.get("reason") or "", 60)))
+        else:
+            rep = entry["package_report"]
+            try:
+                _write_package_report(run_dir, alias, rep)
+            except OSError as exc:
+                err.write("fleet: cannot write the report of %s (%s)\n" % (label, exc.__class__.__name__))
+                rc = 1
+                continue
+            out.write("%s reported %s %s managers=%d\n" % (
+                label, rep["package_profile"] or "-", "true" if rep["legacy"] else "false",
+                len(rep["managers"])))
+    return rc
+
+
 # ---------------------------------------------------------------- CLI
 
 
@@ -748,6 +855,8 @@ def build_parser() -> argparse.ArgumentParser:
     rb.add_argument("--pending", action="store_true")
     rb.add_argument("--critical", action="store_true")
     rb.add_argument("--dry-run", action="store_true")
+    pk = sub.add_parser("packages", help="collect the read-only package reports (no change, no notification)")
+    targets(pk)
     rp = sub.add_parser("report")
     rp.add_argument("--last", action="store_true")
     rp.add_argument("--run")
@@ -903,7 +1012,7 @@ def main(
     except SystemExit as exc:
         return int(exc.code or 0) if isinstance(exc.code, int) else 2
     if not args.cmd:
-        err.write("usage: fleet up|reboot|report|logs|changes|hold|unhold|holds|reminder|notify-test ...\n")
+        err.write("usage: fleet up|reboot|packages|report|logs|changes|hold|unhold|holds|reminder|notify-test ...\n")
         return 2
     yml = env.get("FLEET_YML") or os.path.join(
         env.get("FLEET_DIR") or os.path.join(env.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "fleet"),
@@ -920,13 +1029,13 @@ def main(
     # Resolve the targets FIRST: an empty/unknown selector stops here, nothing is contacted.
     aliases: List[str] = []
     selector_text = ""
-    if args.cmd in ("up", "reboot", "logs", "hold", "unhold"):
+    if args.cmd in ("up", "reboot", "logs", "hold", "unhold", "packages"):
         given = _tokens(args)
         try:
             if given is None:
-                if args.cmd != "up":
+                if args.cmd not in ("up", "packages"):
                     raise selector.SelectorError("a target is required")
-                aliases = implicit_targets(data, master)
+                aliases = list(data["hosts"]) if args.cmd == "packages" else implicit_targets(data, master)
             else:
                 aliases = selector.resolve(data, given)
                 selector_text = " ".join(given)
@@ -1018,6 +1127,8 @@ def _run_command(args, data, st, master, aliases, selector_text, transport, noti
             return 1
         out.write(report.render_terminal(found[1], data))
         return 0
+    if args.cmd == "packages":
+        return run_packages(data, st, master, aliases, transport, out, err)
     if args.cmd == "logs":
         shown = False
         for alias in aliases:
