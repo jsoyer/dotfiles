@@ -28,12 +28,11 @@
 #
 # Daemon mode (user unit ~/.config/systemd/user/livesync-mirror@.service, copied from the
 # share directory, never `--system`), all refusals (exit 4) coming before any write:
-#   - a work-only folder (Varonis/) in the vault, or a .stfolder (Syncthing) in the vault or
-#     a parent up to $HOME;
+#   - a .stfolder (Syncthing) in the vault or a parent up to $HOME;
 #   - an existing database with an empty vault (the first scan would propagate deletions);
 #   - an empty database with a non-empty vault (notes newer than the remote could be lost).
 # Empty database and empty vault: `fetch --force --write-settings` under the instance lock
-# (the only place a fetch is ever called), the work-only folder guard runs again, then
+# (the only place a fetch is ever called), then
 # linger (loginctl, then sudo -n; both refused: unit enabled anyway, exit 1 and the exact
 # `sudo loginctl enable-linger <user>` line), `enable --now`, is-active check.
 # Without settings.json nothing is fetched nor activated (exit 0).
@@ -62,12 +61,10 @@ STATE="$HOME/.local/state/livesync-cli"
 CONF="$HOME/.config/livesync-cli"
 DATA="$HOME/.local/share/livesync-cli"
 
-# Folders that must never reach a mirrored vault (shared with livesync and vault-git-backup).
-WORK_ONLY_DIRS="Varonis"
 # Workstation profiles never run a daemon (the Obsidian plugin is the only syncer).
 POSTE_PROFILES="mac-personal mac-pro fedora-desktop fedora-atomic toolbox ubuntu-desktop arch-desktop omarchy"
 # Vaults reserved for workstations (U14).
-POSTE_ONLY_VAULTS="varonis"
+POSTE_ONLY_VAULTS="work"
 # Profiles on which this tool installs nothing at all.
 EXCLUDED_PROFILES="mac-pro"
 
@@ -235,14 +232,6 @@ db_is_empty() {
   [ -z "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
 }
 
-work_only_dir() { # prints the first work-only folder present in the vault
-  local d
-  for d in $WORK_ONLY_DIRS; do
-    if [ -e "$1/$d" ] || [ -L "$1/$d" ]; then printf '%s' "$d"; return 0; fi
-  done
-  return 1
-}
-
 syncthing_root() { # prints the directory holding a .stfolder: the vault or a parent up to $HOME
   local d="$1" p
   while :; do
@@ -406,10 +395,6 @@ fi
 
 # daemon guards: refusals (4) before anything is written
 if [ "$MODE" = daemon ]; then
-  if w="$(work_only_dir "$VAULT")"; then
-    warn "dossier de travail $w/ dans le coffre : démon refusé (retirer le dossier du coffre et de la base locale, terminer le sprint 0, spec U16)"
-    exit 4
-  fi
   if w="$(syncthing_root "$VAULT")"; then
     warn "dossier Syncthing (.stfolder dans $w) : deux synchroniseurs, démon refusé"; exit 4
   fi
@@ -591,10 +576,6 @@ bootstrap_fetch() {
       warn "partial database left in $DB: remove it before rerunning: rm -rf '$DB'"
     fi
     die "fetch failed (exit $frc): nothing activated"
-  fi
-  if w="$(work_only_dir "$VAULT")"; then
-    warn "base distante encore porteuse de \`$w/\` : supprimer le coffre et la base locale, terminer le sprint 0"
-    exit 4
   fi
   if vault_is_empty "$VAULT" && ! db_is_empty "$DB"; then
     warn "base distante vide : coffre vide avec une base existante, démon non activé"; exit 4

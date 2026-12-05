@@ -18,14 +18,14 @@
 #       `git init` when there is no .git, adds `origin`, fetches the branch,
 #       points the index at it (`reset --mixed`: the working tree stays intact),
 #       installs the `.obsidian` policy into .git/info/exclude, runs the guards
-#       (work-only directories, secret canary on the whole branch) and writes
+#       (secret canary on the whole branch) and writes
 #       ~/.config/livesync-cli/N/backup.env (0600). Remote: SSH
 #       (git@host:path) or HTTPS without credentials. Deploy key: one per
 #       repository, default ~/.ssh/vault-backup-N_ed25519, mode 0600, outside the vault.
 #   vault-git-backup run [--instance N] [--dry-run]
 #       One backup pass (hourly timer). Exit 0 nothing to do / done, 1 failure
 #       or refused push (alerted), 4 refusal (no backup.env, secret canary,
-#       work-only directory, mass deletion, instance not in daemon mode), 2 usage.
+#       mass deletion, instance not in daemon mode), 2 usage.
 #       Mass deletion pauses the backup (state backup-N.pending, one alert); the same
 #       deleted set, seen by every pass for 24 h, is accepted; <conf>/N/allow-deletions accepts
 #       at once but only for the paused set, and is consumed (a stale one is deleted).
@@ -43,10 +43,6 @@
 # agent-alert; secret values and note contents never reach argv, output or log.
 #
 set -uo pipefail
-
-# Same value as livesync-setup and livesync (--daemon-exec): directories that must
-# never reach GitHub (work-only content).
-WORK_ONLY_DIRS="Varonis"
 
 : "${HOME:?HOME is not set}"
 CONF_ROOT="$HOME/.config/livesync-cli"
@@ -165,25 +161,6 @@ load_instance() { # sets VAULT; refuses (4) a missing instance, a non-daemon mod
 }
 
 # --- guards -------------------------------------------------------------------
-vault_has_work_dir() {
-  local d
-  for d in $WORK_ONLY_DIRS; do
-    [ -e "$VAULT/$d" ] && return 0
-  done
-  return 1
-}
-
-origin_has_work_dir() {
-  local d
-  git_v ls-tree --name-only "origin/$BRANCH" > "$TMPD/toplevel" 2>/dev/null || return 1
-  for d in $WORK_ONLY_DIRS; do
-    grep -qxF -- "$d" "$TMPD/toplevel" && return 0
-  done
-  return 1
-}
-
-WORK_MSG="a work-only directory ($WORK_ONLY_DIRS) is present: work content must never reach GitHub (see the sprint 0 decision U16); nothing was written"
-
 # Builds $CANARY_FILE (0600): the secret values of the instance's settings.json, one per line.
 build_canary() {
   local settings="$CONF_ROOT/$INSTANCE/settings.json"
@@ -364,7 +341,6 @@ cmd_init() {
   load_instance
   [ -n "$(find "$VAULT" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -n 1)" ] \
     || { err "the vault of '$INSTANCE' is empty: bootstrap it first (livesync-setup)"; exit 4; }
-  if vault_has_work_dir; then err "$WORK_MSG"; exit 4; fi
   check_remote_url "$remote" \
     || { err "refusing the remote: only SSH (git@host:path) or HTTPS URLs without credentials are accepted"; exit 4; }
   keycand="${keyopt:-$HOME/.ssh/vault-backup-${INSTANCE}_ed25519}"
@@ -394,7 +370,6 @@ cmd_init() {
     INIT_ADDED_REMOTE=1
   fi
   fetch_origin || init_fail 1 "fetch of '$BRANCH' failed (see $LOGFILE)"
-  if origin_has_work_dir; then init_fail 4 "$WORK_MSG"; fi
   canary_origin_tree
   git_v reset -q --mixed "origin/$BRANCH" || init_fail 1 "cannot point the index at origin/$BRANCH"
   install_exclude
@@ -645,13 +620,11 @@ cmd_run() {
   [ -n "$bemail" ] || bemail="vault-backup@$HOST.local"
   export GIT_AUTHOR_NAME="$bname" GIT_AUTHOR_EMAIL="$bemail" GIT_COMMITTER_NAME="$bname" GIT_COMMITTER_EMAIL="$bemail"
   # 1. local guards (nothing is fetched yet)
-  if vault_has_work_dir; then alert "$WORK_MSG"; exit 4; fi
   build_canary || { alert "the secret canary cannot run for '$INSTANCE'"; exit 4; }
   install_exclude
   # 2. origin
   fetch_origin || { alert "fetch of origin/$BRANCH failed for '$INSTANCE' (see the log)"; exit 1; }
   report_foreign_commits "$bemail"
-  if origin_has_work_dir; then alert "$WORK_MSG"; exit 4; fi
   # 3. HEAD and index = GitHub, the vault is not touched
   git_v reset -q --mixed "origin/$BRANCH" || { alert "cannot point the index at origin/$BRANCH"; exit 1; }
   # 4. policy in the index
