@@ -78,7 +78,7 @@ named `Host` blocks only (no `*`, `?` or `!` patterns, nothing before the first
 because every machine trusts this file. If the item is unreadable or invalid, the previous
 `infra.conf` is kept and a warning goes to stderr; the rest is still generated.
 
-On macOS, the SSH document from `Private/SSH Config` remains the authoritative
+On macOS, the SSH document from `Private/.ssh/config` (1Password document named `.ssh/config`) remains the authoritative
 generated `~/.ssh/config` (after the `infra.conf` include). When 1Password is unavailable or unauthenticated,
 generation skips and leaves the existing file alone. Once authenticated, a
 missing, empty, invalid, or unreadable document is an error and does not replace

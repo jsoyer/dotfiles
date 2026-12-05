@@ -211,6 +211,9 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
         self.assertEqual(
             self.ssh.read_bytes(), ('Include "%s"\n' % infra).encode() + self.document
         )
+        self.assertEqual(
+            self.calls[-1], ["op", "document", "get", "--vault", "Private", ".ssh/config"]
+        )
         backup = next(self.ssh.parent.glob(".config.before-chezmoi-*"))
         self.assertEqual(backup.read_bytes(), self.original[self.ssh])
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
