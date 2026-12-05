@@ -96,8 +96,9 @@ desktop app to fall back to. Give it a read-only `Infra` service account:
    (and `op_connect_host` as in section 5). Then `chezmoi apply`.
 2. Install the service-account token from a workstation, by stdin, never argv:
    `<print-the-token> | ssh <host> secret-read --install-token service-account`
-   (the token is shown once by 1Password at creation; keep it wherever you keep admin
-   credentials, never in `Infra`).
+   (the token is shown once by 1Password at creation; store it in the `Infra-Admin`
+   vault, or `Private` until `Infra-Admin` exists, never in `Infra`: Connect would
+   then serve a token that can read all of `Infra`).
 3. Check: `ssh <host> secret-read --status` shows `cloud=service-account` and
    `token_service_account=present`.
 
