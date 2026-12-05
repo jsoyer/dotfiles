@@ -55,7 +55,7 @@ hosts:
     site: dijon
     kind: chezmoi-linux
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: pi
   # UNCERTAIN: site inferred (master workstation)
   penelope:
     tailnet_name: penelope
@@ -147,7 +147,7 @@ hosts:
     site: nice
     kind: chezmoi-linux
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: pi
     tags: [infra]
   bbh-dij-guardian:
     tailnet_name: bbh-dij-guardian
@@ -164,14 +164,14 @@ hosts:
     critical: false
     ssh_user: jeromesoyer
     tags: [infra]
-  # ssh_user set by fleet bootstrap (sprint 3)
+  # ssh_user set by fleet bootstrap (sprint 3); Raspberry Pi: user pi
   omv-dijon:
     tailnet_name: omv-dijon
     site: dijon
     kind: omv
     critical: false
     tags: [site-router]
-  # ssh_user set by fleet bootstrap (sprint 3)
+  # ssh_user set by fleet bootstrap (sprint 3); Raspberry Pi: user pi
   omv-nice:
     tailnet_name: omv-nice
     site: nice
@@ -179,7 +179,7 @@ hosts:
     critical: false
     tags: [site-router]
     canary: true
-  # ssh_user set by fleet bootstrap (sprint 3)
+  # ssh_user set by fleet bootstrap (sprint 3); Raspberry Pi: user pi
   omv-garage:
     tailnet_name: omv-garage
     site: garage
