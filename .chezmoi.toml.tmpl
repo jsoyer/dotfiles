@@ -138,6 +138,53 @@ encryption = "age"
     override_wm = {{ promptBoolOnce .omarchy "override_wm" "Override OmArchy window manager (Hyprland/etc.)" false }}
 {{- end }}
 
+{{- /* LiveSync CLI: per-machine vault list (data only, never a host list). An existing
+       [data.livesync] table is re-emitted as is (deny, build, push_to, vaults, with a
+       hand-set backup = true or an added vault); only a first generation computes a
+       default, and only the vaults list is ever generated. */}}
+{{- $lsPoste := list "mac-personal" "fedora-desktop" "fedora-atomic" "toolbox" "ubuntu-desktop" "arch-desktop" "omarchy" }}
+{{- $lsExisting := dig "livesync" (dict) . }}
+{{- $lsDeny := eq (toString (dig "livesync" "deny" false .)) "true" }}
+{{- $lsBuild := ne (toString (dig "livesync" "build" true .)) "false" }}
+{{- $lsPushTo := dig "livesync" "push_to" (list) . }}
+{{- $lsVaults := list }}
+{{- if hasKey $lsExisting "vaults" }}
+{{-   $lsVaults = dig "livesync" "vaults" (list) . }}
+{{- else if $lsDeny }}
+{{- else if or (eq $pp "base") (has $mp (list "windows" "alpine" "freebsd" "mac-pro")) (env "CI") }}
+{{- else if promptBoolOnce . "livesync_enable" "Install the LiveSync CLI?" false }}
+{{-   if has $mp $lsPoste }}
+{{-     range $n := list "noxys" "jsoyer" "varonis" }}
+{{-       $lsVaults = append $lsVaults (dict "name" $n "path" "" "mirror" false "backup" false) }}
+{{-     end }}
+{{-   else }}
+{{-     range $n := list "noxys" "jsoyer" }}
+{{-       $lsVaults = append $lsVaults (dict "name" $n "path" "" "mirror" true "backup" false) }}
+{{-     end }}
+{{-   end }}
+{{- end }}
+
+[data.livesync]
+    deny = {{ $lsDeny }}
+    build = {{ $lsBuild }}
+    push_to = {{ $lsPushTo | toJson }}
+{{- if $lsVaults }}
+    vaults = [
+{{- range $v := $lsVaults }}
+{{- if kindIs "map" $v }}
+{{- $known := list "name" "path" "mirror" "backup" }}
+      { {{ $first := true }}
+{{- range $k := $known }}{{ if hasKey $v $k }}{{ if not $first }}, {{ end }}{{ $first = false }}{{ $k }} = {{ index $v $k | toJson }}{{ end }}{{ end }}
+{{- range $k := keys $v | sortAlpha }}{{ if not (has $k $known) }}{{ if not $first }}, {{ end }}{{ $first = false }}{{ if regexMatch "^[A-Za-z0-9_-]+$" $k }}{{ $k }}{{ else }}{{ $k | toJson }}{{ end }} = {{ index $v $k | toJson }}{{ end }}{{ end }} },
+{{- else }}
+      # ignored non-table entry in data.livesync.vaults ({{ kindOf $v }})
+{{- end }}
+{{- end }}
+    ]
+{{- else }}
+    vaults = []
+{{- end }}
+
 {{- $opConfigFile := joinPath .chezmoi.homeDir ".config" "op" "config" }}
 {{- $opReady := false }}
 {{- if and (eq .chezmoi.os "darwin") (lookPath "op") (stat $opConfigFile) }}

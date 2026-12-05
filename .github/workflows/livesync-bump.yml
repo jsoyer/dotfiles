@@ -1,0 +1,104 @@
+name: LiveSync pin bump (proposal)
+
+# Weekly check of the upstream `*-cli` tags. When a newer one exists the workflow
+# proposes ONE pull request (branch livesync/pin-bump) that moves the pin in
+# pin.env and regenerates the runtime lockfile. It never merges: the merge is
+# manual (spec D19). GITHUB_TOKEN pushes do not trigger other workflows, hence the
+# explicit workflow_dispatch of validate.yml on the branch.
+# Needs the repo setting "Allow GitHub Actions to create and approve pull requests".
+# The bot owns the branch livesync/pin-bump: it is recreated from main on every run and
+# pushed with --force-with-lease, which overwrites any human commit added to that branch.
+# Do your own work on another branch. The token comes from the environment only (never
+# echoed, no shell tracing) and reaches git through an env-provided http header for the fetch
+# and the push alone, never through argv or the stored checkout credentials.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: livesync-pin-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Propose the pin bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=vrtmrz/obsidian-livesync
+          pin=dot_local/share/livesync-cli/pin.env
+          branch=livesync/pin-bump
+          tag_re='^[0-9]+\.[0-9]+\.[0-9]+(-patch[0-9]+)?-cli$'
+
+          # Credentials for the two network git calls only (checkout keeps none).
+          git_auth() {
+            local basic
+            basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic" "$@"
+          }
+
+          cur="$(sed -n 's/^LIVESYNC_TAG=//p' "$pin" | head -n 1)"
+          printf '%s\n' "$cur" | grep -Eq "$tag_re" || { echo "bad LIVESYNC_TAG in $pin"; exit 1; }
+          tags="$(gh api "repos/$repo/tags" --paginate --jq '.[].name')"
+
+          # newest release tag: X.Y.Z then patchN (absent = 0); pre-releases never match
+          latest="$({ printf '%s\n' "$tags"; printf '%s\n' "$cur"; } | awk -F'[.-]' -v re="$tag_re" '
+            $0 ~ re { p = 0; if ($4 ~ /^patch/) p = substr($4, 6)
+                      printf "%06d%06d%06d%06d %s\n", $1, $2, $3, p, $0 }' | sort | tail -n 1 | cut -d' ' -f2)"
+          if [ -z "$latest" ] || [ "$latest" = "$cur" ]; then
+            echo "pin $cur is up to date"
+            exit 0
+          fi
+
+          commit="$(gh api "repos/$repo/commits/$latest" --jq .sha)"
+          printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$' || { echo "bad commit for $latest"; exit 1; }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+
+          tmp="$pin.tmp"
+          sed -e "s/^LIVESYNC_TAG=.*/LIVESYNC_TAG=$latest/" -e "s/^LIVESYNC_COMMIT=.*/LIVESYNC_COMMIT=$commit/" "$pin" > "$tmp"
+          mv "$tmp" "$pin"
+          LIVESYNC_SHARE="$PWD/dot_local/share/livesync-cli" bash dot_local/bin/executable_livesync-update --refresh-lock
+
+          git add dot_local/share/livesync-cli
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+            exit 0
+          fi
+          git commit -m "chore(livesync): propose pin $latest"
+          git_auth git fetch origin "$branch:refs/remotes/origin/$branch" 2>/dev/null || true
+          git_auth git push --force-with-lease="$branch" origin "$branch"
+
+          title="chore(livesync): bump the CLI pin to $latest"
+          body="Proposed by the weekly livesync-bump workflow: pin.env now points to $latest ($commit) and the runtime lockfile was regenerated. Review the upstream changes, check validate.yml on this branch, then merge by hand. After the merge verify the canary host before the others."
+          number="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            gh pr create --base main --head "$branch" --title "$title" --body "$body"
+          else
+            gh pr edit "$number" --title "$title" --body "$body"
+          fi
+          gh workflow run validate.yml --ref "$branch"

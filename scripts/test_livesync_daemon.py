@@ -71,6 +71,7 @@ case "$*" in
     elif [ -e "$A" ]; then echo active; else echo inactive; fi
     exit 0 ;;
   *is-active*) [ -e "$A" ]; exit $? ;;
+  *is-enabled*) [ -e "$A" ] || [ -n "${FAKE_ENABLED:-}" ]; exit $? ;;
   *"disable --now"*)
     echo "xdg=${XDG_RUNTIME_DIR:-unset}" >> "$CALLS.xdg"
     [ -n "${FAKE_DISABLE_FAIL:-}" ] && exit 1
@@ -232,6 +233,8 @@ class UnitTemplateTest(unittest.TestCase):
 Description=Self-hosted LiveSync CLI daemon (%i)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 [Service]
 Type=exec
 EnvironmentFile=%h/.config/livesync-cli/%i/instance.env
@@ -257,6 +260,9 @@ WantedBy=default.target
         self.assertIn("UMask=0077", text)
         self.assertIn("NoNewPrivileges=yes", text)
         self.assertIn("RestartPreventExitStatus=4", text)
+        unit_section = text.split("[Service]")[0]
+        self.assertIn("StartLimitIntervalSec=300", unit_section)  # [Unit], not [Service]
+        self.assertIn("StartLimitBurst=5", unit_section)
         self.assertNotIn("--debug", text)
         self.assertIsNone(re.search(r"(?i)password|passphrase|couchdb|TEST-|op://", text))
         self.assertNotIn("--system", text)
@@ -519,7 +525,7 @@ class ActivationTest(DBase):
         alerts = self.box.calls_with("agent-alert")
         self.assertEqual(len(alerts), 1, alerts)
         self.assertIn("--priority high", alerts[0])
-        self.assertNotIn("--category", alerts[0])
+        self.assertIn("--category livesync", alerts[0])
         for s in C.SECRETS:
             self.assertNotIn(s, alerts[0])
 
@@ -820,11 +826,10 @@ class AlertOnExitTest(DBase):
         alerts = self.box.calls_with("agent-alert")
         self.assertEqual(len(alerts), 1)
         a = alerts[0]
-        self.assertTrue(a.startswith("agent-alert --title livesync-cli testhost --priority high "), a)
+        self.assertTrue(a.startswith("agent-alert --category livesync --title livesync-cli testhost --priority high "), a)
         self.assertIn("noxys", a)
         self.assertIn("exit-code", a)
         self.assertIn("4", a)
-        self.assertNotIn("--category", a)
         self.assertTrue((self.box.state / "noxys.alerted").exists())
 
     def test_two_close_failures_alert_once_then_again_after_six_hours(self):
@@ -926,6 +931,69 @@ class UninstallDaemonTest(DBase):
         self.assertTrue((self.box.units / "livesync-incoming.path").exists())
         self.assertTrue(incoming.exists())
         self.assertEqual(self.box.calls_with("livesync-incoming"), [])
+
+
+class DaemonToCliTest(DBase):
+    """D26: switching an instance to --mode cli disables its daemon unit, never its data."""
+
+    UNIT = "systemctl --user disable --now livesync-mirror@noxys.service"
+
+    def switch(self, **extra):
+        self.box.make_instance("noxys", mode="daemon")
+        vault = self.box.vault / "noxys"
+        db = self.box.share / "noxys/db"
+        before = (sorted(p.name for p in vault.iterdir()), sorted(p.name for p in db.iterdir()))
+        self.box.calls.write_text("")
+        rc, out, err = self.box.setup("--instance", "noxys", "--mode", "cli", **extra)
+        after = (sorted(p.name for p in vault.iterdir()), sorted(p.name for p in db.iterdir()))
+        self.assertEqual(before, after, "vault and DB must be untouched")
+        return rc, out, err
+
+    def test_active_unit_is_disabled_with_a_message_and_instance_becomes_cli(self):
+        self.box.set_active(True)
+        rc, out, err = self.switch()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(self.UNIT, self.box.lines())
+        self.assertIn("livesync-mirror@noxys.service", out)
+        self.assertIn("disabled", out)
+        self.assertIn('LIVESYNC_MODE="cli"', (self.box.cfg / "noxys/instance.env").read_text())
+
+    def test_enabled_but_inactive_unit_is_disabled(self):
+        rc, out, err = self.switch(FAKE_ENABLED="1")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(self.UNIT, self.box.lines())
+
+    def test_unit_neither_enabled_nor_active_is_left_alone(self):
+        rc, out, err = self.switch()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("disable", self.box.calls_text())
+
+    def test_other_instances_units_are_not_touched(self):
+        self.box.make_instance("jsoyer", mode="daemon")
+        self.box.set_active(True)
+        rc, _, err = self.switch()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.box.calls_with("jsoyer"), [])
+
+    def test_staying_in_daemon_mode_does_not_disable(self):
+        self.box.make_instance("noxys", mode="daemon")
+        self.box.set_active(True)
+        self.box.calls.write_text("")
+        self.box.setup("--instance", "noxys")  # mode inherited from instance.env
+        self.assertNotIn("disable", self.box.calls_text())
+
+    def test_without_systemctl_the_switch_still_succeeds(self):
+        os.unlink(self.box.tools / "systemctl")
+        rc, out, err = self.switch()
+        self.assertEqual(rc, 0, err)
+
+    def test_dry_run_never_disables(self):
+        self.box.make_instance("jsoyer", mode="daemon")
+        self.box.set_active(True)
+        self.box.calls.write_text("")
+        rc, out, err = self.box.setup("--instance", "jsoyer", "--mode", "cli", "--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("disable", self.box.calls_text())
 
 
 # =================================================================== agentsvc

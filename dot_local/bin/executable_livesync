@@ -117,7 +117,7 @@ alert_on_exit() {
   a="$(command -v agent-alert 2>/dev/null)"
   if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
   if [ -n "$a" ]; then
-    "$a" --title "livesync-cli $host" --priority high "$msg" >/dev/null 2>&1 || true
+    "$a" --category livesync --title "livesync-cli $host" --priority high "$msg" >/dev/null 2>&1 || true
   else
     printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg" >> "$STATE/$INSTANCE.log" 2>/dev/null
   fi

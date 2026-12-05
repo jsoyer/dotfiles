@@ -493,7 +493,7 @@ Nothing below has been done by the code.
 - [x] Master key at `~/.ssh/fleet_ed25519` on both masters (the wrapper's default;
       no `FLEET_SSH_IDENTITY` export needed in any shell or systemd unit).
 - [ ] 1Password: item **`Telegram`** in the vault `Infra` with `bot-token`, `chat-id`,
-      `user-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`
+      `user-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`, `thread-livesync` (optional)
       (the `telegram:` block of `fleet.yml` references `bot-token`, `chat-id`, `thread-fleet`).
 - [ ] Each pull host: token file + `TELEGRAM_*` keys in `pull.conf` (see "Telegram settings of a pull host").
 - [ ] Review the diffs of `fleet-agent.sh` / `fleet-agent.ps1` before merging (the agent is reinstalled as root on every host).

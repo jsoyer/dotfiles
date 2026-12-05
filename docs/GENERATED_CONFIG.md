@@ -40,7 +40,7 @@ the previous files. Backups are not automatically deleted.
 Source: the `Telegram` item in the 1Password `Infra` vault, read once with
 `secret-read --item op://Infra/Telegram`. Fields: `bot-token`,
 `chat-id` (both required) and `thread-fleet`, `thread-agents`,
-`thread-chezmoi`, `thread-media` (optional; a missing thread is omitted).
+`thread-chezmoi`, `thread-media`, `thread-livesync` (optional; a missing thread is omitted).
 
 Target: `~/.config/agent-alert.conf` (0600), refreshed with
 `dotfiles-generated-config alert` (also run by the secrets run-on-change
@@ -88,3 +88,60 @@ files) is left untouched by reset because its ownership cannot be determined.
 Malformed JSON or ownership data stops the operation before settings are
 changed. Preserve the `.aictx-*` sidecars when moving settings if you expect
 reset to reverse aictx's changes.
+
+## LiveSync settings
+
+`livesync-settings render` writes the per-vault settings of the Self-hosted
+LiveSync CLI. It is not run by `dotfiles-generated-config`; the chezmoi script
+`run_onchange_after_livesync-cli.sh` calls it for a vault whose `settings.json`
+is still missing (when `op` is signed in), and you can re-run it by hand.
+
+- **Source:** the 1Password item `op://Infra/LiveSync-<Name>` (`uri`, `user`, `password`,
+  `dbname`, `passphrase`), read with `secret-read --batch` (references on stdin, values on
+  stdout, never on argv), plus the non-secret model
+  `~/.local/share/livesync-cli/settings.base.json`.
+- **Target:** `~/.config/livesync-cli/<vault>/settings.json`, mode 0600, in a 0700
+  directory. The previous file is kept as `settings.json.bak` (0600); a failed write
+  leaves the existing file untouched. No secret value is printed, logged or put on argv.
+- **Vault tweak values:** after composing the settings, `render` (`--from-op` and
+  `--from-stdin`) reads the vault's preferred values from CouchDB
+  (`GET <uri>/<dbname>/_local/obsydian_livesync_milestone`, basic auth, 10 s, no redirect
+  followed, no environment proxy; the URI must be https, http being accepted only for
+  loopback, `*.ts.net` names and `100.64.0.0/10` tailnet addresses, else exit 2) and adopts only these keys when present and valid (type and range
+  checked, else exit 4): `chunkSplitterVersion`, `minimumChunkSize`,
+  `doNotUseFixedRevisionForChunks`, `handleFilenameCaseSensitive`, `pathNormalizationVersion`,
+  `hashAlg`, `customChunkSize`, `useDynamicIterationCount`, `idDerivationVersion`. The server
+  is not trusted for security settings: `encrypt`, `usePathObfuscation`,
+  `encryptInternalMetadata` and `E2EEAlgorithm` are never copied, and a value weaker than (or
+  different from) the local model is refused with exit 4, nothing written. A 404 or a missing
+  `PREFERRED` section only warns (model values kept); a network or authentication error exits
+  1 and leaves the existing file untouched. If a `settings.json` already exists and
+  `usePathObfuscation`, `handleFilenameCaseSensitive`, `pathNormalizationVersion`,
+  `idDerivationVersion`, `useDynamicIterationCount`, `encrypt`, `E2EEAlgorithm`,
+  `encryptInternalMetadata` or `hashAlg` would change (a key absent from the old file counts
+  as protected), nothing is written and the exit code is 4: the local database must be
+  reinitialised (uninstall and reinstall the instance). `--no-remote-tweaks` skips the fetch
+  but not this guard. Recovery when a settings.json written before D27 (it lacks these keys)
+  triggers exit 4: `livesync-uninstall --instance <vault>` (or move
+  `~/.config/livesync-cli/<vault>/settings.json` aside), then
+  `livesync-setup --force --instance <vault>` and `livesync-settings render --instance <vault>
+  --from-op` again; the vault data on the server is untouched.
+- **Fields forced per device:** `deviceAndVaultName=<host>-<vault>-cli`, `isConfigured`
+  and `usePluginSync=false`. There is no user override mechanism: the file is generated,
+  so a hand edit is overwritten by the next `render` (the previous file stays in
+  `settings.json.bak`).
+- **Hosts without a `secret-read` backend** (a CT): read the item elsewhere and pipe it
+  through ssh, the secrets travel on stdin only:
+
+  ```bash
+  python3 ~/.local/bin/secret-read --item op://Infra/LiveSync-Noxys \
+    | ssh <ct> livesync-settings render --instance noxys --from-stdin
+  ```
+
+  then run `livesync-setup --mode daemon --instance noxys` again on the host: the
+  bootstrap and the activation happen on that second pass.
+- **Check:** `livesync-settings check --instance <vault>` prints `settings=`, `uri=`
+  (scheme, host, port only), `dbname=`, `encrypt=`, `passphrase=set|missing`.
+- **Rotation:** change the password or passphrase in the 1Password item, then
+  re-run `render` on every host that carries the vault. Rotating the E2EE passphrase
+  means rebuilding the remote database: do it deliberately, on one host first.

@@ -61,6 +61,7 @@ Read by `dotfiles-generated-config alert` (→ `~/.config/agent-alert.conf`), by
 | `thread-agents` | STRING | no | idem |
 | `thread-chezmoi` | STRING | no | idem |
 | `thread-media` | STRING | no | idem |
+| `thread-livesync` | STRING | no | idem; LiveSync alerts, falls back to the `thread-agents` topic when unset |
 
 `bot-token` must really be a concealed field: a custom field added by hand in
 the app defaults to text.
@@ -98,8 +99,8 @@ Read by `livesync-setup` / `livesync-settings render` (one item per vault).
 | `dbname` | STRING | CouchDB database |
 | `passphrase` | CONCEALED | LiveSync end-to-end encryption passphrase |
 
-Note: until the LiveSync follow-up lands, `livesync-setup --from-op` still reads
-these items from `Private`.
+`livesync-settings render --from-op` reads these items from `Infra` through
+`secret-read --batch`. The `Private` copy of an item is no longer read.
 
 ### Outside the repo
 

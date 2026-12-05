@@ -420,6 +420,38 @@ class AgentAlertMulti(AgentAlert):
         sb.run("agent-alert", "hi")
         self.assertNotIn("message_thread_id", self.sent(sb))
 
+    def test_livesync_topic_chain(self):
+        # livesync: own topic, then the agents topic, then the default, then General.
+        def thread(extra, env=None):
+            sb = self.box(TG_CONF + extra, env=env)
+            r = sb.run("agent-alert", "--category", "livesync", "hi")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return self.sent(sb)
+
+        full = (
+            'ALERT_TELEGRAM_THREAD_LIVESYNC="5"\nALERT_TELEGRAM_THREAD_AGENTS="6"\n'
+            'ALERT_TELEGRAM_THREAD_ID="3"\n'
+        )
+        self.assertIn("message_thread_id=5", thread(full))
+        self.assertIn(
+            "message_thread_id=6",
+            thread('ALERT_TELEGRAM_THREAD_AGENTS="6"\nALERT_TELEGRAM_THREAD_ID="3"\n'),
+        )
+        self.assertIn("message_thread_id=8", thread("", env={"TG_THREAD_LIVESYNC": "8"}))
+        self.assertIn("message_thread_id=9", thread("", env={"TG_THREAD_AGENTS": "9"}))
+        self.assertIn("message_thread_id=3", thread('ALERT_TELEGRAM_THREAD_ID="3"\n'))
+        self.assertNotIn("message_thread_id", thread(""))
+        # An invalid livesync id is ignored with General, not rerouted to agents.
+        sb = self.box(TG_CONF + 'ALERT_TELEGRAM_THREAD_LIVESYNC="abc"\nALERT_TELEGRAM_THREAD_AGENTS="6"\n')
+        r = sb.run("agent-alert", "--category", "livesync", "hi")
+        self.assertIn("invalid telegram topic", r.stderr)
+        self.assertNotIn("message_thread_id", self.sent(sb))
+
+    def test_other_categories_do_not_fall_back_to_agents(self):
+        sb = self.box(TG_CONF + 'ALERT_TELEGRAM_THREAD_AGENTS="6"\n')
+        sb.run("agent-alert", "--category", "media", "hi")
+        self.assertNotIn("message_thread_id", self.sent(sb))
+
     def test_bogus_category_exits_2_and_sends_nothing(self):
         sb = self.box(TG_CONF)
         r = sb.run("agent-alert", "--category", "bogus", "hi")
