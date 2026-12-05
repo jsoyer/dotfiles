@@ -15,7 +15,7 @@ app; `SECRET_READ_BIN`, else `~/.local/bin/secret-read`, else `PATH`):
 - `op://Private/Shell Secrets` (personal fields, only on hosts whose
   `~/.config/secret-read/config` has `OP_CLOUD_MODE=desktop`)
 
-Expected labels, formats and the migration order: [ONEPASSWORD_ITEMS.md](ONEPASSWORD_ITEMS.md).
+Expected labels and formats: see [SECRETS.md](SECRETS.md); the item checklist and migration order are kept in the private notes repo.
 
 Targets:
 

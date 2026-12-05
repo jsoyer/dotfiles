@@ -4,8 +4,8 @@ Update every machine of the tailnet from one command, by phases, with a canary,
 holds, reports and Telegram notifications. Source of truth: the code in
 `dot_local/bin/executable_fleet` (wrapper), `dot_local/share/fleet/lib/*.py`
 (orchestrator, bootstrap, API clients), `dot_local/share/fleet/agent/fleet-agent.sh`
-(agent) and `dot_local/share/fleet/fleet.yml` (inventory). Spec and sprint notes:
-`docs/tasks/infra/feature/2026-10-27_2109-fleet-updates/`.
+(agent) and `dot_local/share/fleet/fleet.yml` (inventory). The spec and sprint notes are
+kept in the internal PRD (private notes repo).
 
 Status of this document: covers Linux hosts, appliances (OMV, PiKVM, Proxmox,
 OPNsense, Home Assistant, guardians) and workstations (Windows, macOS, WSL, pull mode,
@@ -33,7 +33,7 @@ Everywhere: Tailscale up, `python3` (3.9+ is enough, stdlib only), `ssh`, `bash`
 On masters additionally: `tailscale` CLI, `rsync` (state sync to the other master),
 `secret-read` (Telegram settings, API credentials, public keys: all read from the 1Password
 vault `Infra`; one `secret-read --batch` call per run, served from an in-memory cache).
-The expected items and fields are listed in [ONEPASSWORD_ITEMS.md](ONEPASSWORD_ITEMS.md).
+The expected items and fields are described in [SECRETS.md](SECRETS.md).
 
 | Kind | Agent install | Prerequisites on the host |
 |------|---------------|---------------------------|
@@ -505,7 +505,7 @@ Nothing below has been done by the code.
       tailnet domain stays out of this public repo and is filled in on the master from
       `FLEET_TAILNET_SUFFIX`, else Tailscale's `MagicDNSSuffix`. (2026-12-05)
 - [ ] Review and apply the Tailscale ACL draft
-      `docs/tasks/infra/feature/2026-10-27_2109-fleet-updates/tailscale-acl.hujson`.
+      kept in the internal PRD (private notes repo).
 - [ ] Review the sudoers fragments before applying them: the `fleet-agent` reboot line
       in `run_always_install-sudoers-sysup.sh.tmpl` (applied by the next `chezmoi apply`),
       and the fragments `fleet bootstrap` prints for OMV/PiKVM.

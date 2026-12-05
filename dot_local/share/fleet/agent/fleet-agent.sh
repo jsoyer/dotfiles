@@ -25,7 +25,7 @@
 # environment variable, SSH_ORIGINAL_COMMAND never reaches it, and main() refuses
 # it if SSH_CONNECTION / SSH_ORIGINAL_COMMAND is set. It never reaches verb_reboot.
 #
-# Output: exactly one JSON line, schema v1 (docs/tasks/.../spec.md section 12).
+# Output: exactly one JSON line, schema v1 (section 12 of the internal fleet PRD).
 # Exit codes: 0 success, 1 refused, 2 update failed, 3 busy.
 #
 # The process runs as the SSH account; root only comes from exact sudoers
