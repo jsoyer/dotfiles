@@ -74,7 +74,13 @@ case "$ACTION" in
     require_installed
     case "$TOOL" in
       t3)     run_setup t3-setup "$@" ;;
-      paseo)  have paseo-setup; exec sudo "$(command -v paseo-setup)" --user "$(id -un)" "$@" ;;
+      paseo)
+        have paseo-setup
+        sudo "$(command -v paseo-setup)" --user "$(id -un)" "$@" || exit $?
+        # User-level extras (daemon MCP, skills): best effort, never fail the configure.
+        if command -v paseo-hub >/dev/null 2>&1; then
+          paseo-hub daemon-config || printf 'agentctl: warning: paseo daemon-config failed\n' >&2
+        fi ;;
       moshi)  run_setup moshi-setup --no-packages --no-hook "$@" ;;
       herdr)  run_setup herdr-setup "$@" ;;
     esac ;;

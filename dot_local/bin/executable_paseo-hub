@@ -5,12 +5,17 @@
 #   paseo-hub status                         connected <hub> | not connected | error
 #   paseo-hub connect [hub-url] [--api-key-ref op://...] [--permission p ...]
 #   paseo-hub disconnect [--force]
+#   paseo-hub daemon-config                  enable the daemon MCP server (+ inject into agents),
+#                                            reload if the daemon runs, install the Paseo agent
+#                                            skills once; idempotent, failures only warn
 #
 # Hub URL: argument, then $PASEO_HUB_URL, then the chezmoi data key
 # `paseo_hub_url`, then the URL saved by the last successful connect
 # (~/.config/paseo-hub/url, 0600): pass it once, it is remembered.
 # The repo is public: no hub URL is written in it.
 # connect is idempotent: a daemon already connected to that hub is left alone.
+# After a connect each requested permission (default hub.execute) is granted unless
+# already listed, then the permission list is printed.
 # Credentials: an existing `paseo hub login` for that hub, or $PASEO_HUB_API_KEY,
 # or --api-key-ref (read with secret-read). The key is never passed as an argument.
 set -uo pipefail
@@ -51,6 +56,49 @@ save_url() {
   dir="$(dirname "$SAVED_URL")"
   mkdir -p "$dir" && chmod 700 "$dir" || return 0
   ( umask 077; printf '%s\n' "$1" > "$SAVED_URL.new" ) && mv "$SAVED_URL.new" "$SAVED_URL"
+}
+
+# Grant every permission not yet listed by `paseo hub permissions list --json`, then print the list.
+ensure_permissions() {
+  local p listed
+  listed="$(paseo hub permissions list --json 2>/dev/null)" || listed=""
+  for p in "$@"; do
+    if printf '%s' "$listed" | tr -d ' \n' | grep -Fq "\"permission\":\"$p\""; then
+      continue
+    fi
+    paseo hub permissions grant "$p" >/dev/null || printf 'paseo-hub: warning: could not grant %s\n' "$p" >&2
+  done
+  paseo hub permissions list || true
+}
+
+# True when `paseo daemon config get <key>` already reports <value>.
+config_is() {
+  paseo daemon config get "$1" 2>/dev/null | tr -d ' \n' | grep -Fq "\"value\":$2"
+}
+
+warn() { printf 'paseo-hub: warning: %s\n' "$*" >&2; }
+
+# MCP server on, injected into agents, reload when something changed and the daemon runs, skills once.
+cmd_daemon_config() {
+  local key changed=0 skills="$HOME/.agents/skills/paseo"
+  for key in daemon.mcp.enabled daemon.mcp.injectIntoAgents; do
+    config_is "$key" true && continue
+    if paseo daemon config set "$key" true >/dev/null; then changed=1; else warn "could not set $key"; fi
+  done
+  if [[ $changed -eq 1 ]]; then
+    if paseo daemon status --json 2>/dev/null | tr -d ' \n' | grep -Fq '"localDaemon":"running"'; then
+      paseo reload >/dev/null || warn "paseo reload failed"
+    fi
+  fi
+  if [[ -d "$skills" ]]; then
+    return 0
+  fi
+  if command -v npx >/dev/null 2>&1; then
+    npx --yes skills add getpaseo/paseo -g </dev/null || warn "installing the Paseo agent skills failed"
+  else
+    warn "npx not found: skipping the Paseo agent skills (npx skills add getpaseo/paseo -g)"
+  fi
+  return 0
 }
 
 cmd_status() {
@@ -108,6 +156,7 @@ cmd_connect() {
   for p in "${perms[@]}"; do args+=(--permission "$p"); done
   paseo hub connect "$hub" "${args[@]}" || die "paseo hub connect failed (log in first with: paseo hub login $hub, or set PASEO_HUB_API_KEY)"
   save_url "$hub"
+  ensure_permissions "${perms[@]}"
   cmd_status
 }
 
@@ -116,6 +165,7 @@ ACTION="${1:-status}"
 case "$ACTION" in
   status) cmd_status ;;
   connect) cmd_connect "$@" ;;
+  daemon-config) cmd_daemon_config ;;
   disconnect) exec paseo hub disconnect "$@" ;;
   -h|--help|help) usage ;;
   *) usage >&2; die "unknown action: $ACTION" ;;
