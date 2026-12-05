@@ -67,8 +67,19 @@ On Linux, the helper preserves `~/.ssh/config` and adds the managed include for
 unknown-option allowances. A replaced root config or fragment has a private
 `.before-chezmoi-…` sibling backup.
 
-On macOS, the SSH document from `Private/SSH Config` remains the authoritative
-generated `~/.ssh/config`. When 1Password is unavailable or unauthenticated,
+Every platform (servers included, through Connect) also writes the `config`
+text field of the 1Password item `Infra/SSH Hosts` to `~/.ssh/config.d/infra.conf`
+and includes it first: put the host blocks every machine needs there (a
+non-default port, for example). The field is checked against a strict allowlist:
+named `Host` blocks only (no `*`, `?` or `!` patterns, nothing before the first
+`Host`), with `HostName`, `Port`, `User`, `IdentityFile` (under `~/.ssh/`),
+`IdentitiesOnly`, `ProxyJump`, `ServerAliveInterval`, `ServerAliveCountMax` and
+`ConnectTimeout`; `Match`, `Include` and every command-running keyword are refused,
+because every machine trusts this file. If the item is unreadable or invalid, the previous
+`infra.conf` is kept and a warning goes to stderr; the rest is still generated.
+
+On macOS, the SSH document from `Private/.ssh/config` (1Password document named `.ssh/config`) remains the authoritative
+generated `~/.ssh/config` (after the `infra.conf` include). When 1Password is unavailable or unauthenticated,
 generation skips and leaves the existing file alone. Once authenticated, a
 missing, empty, invalid, or unreadable document is an error and does not replace
 the existing config. A successful replacement keeps a private sibling backup.

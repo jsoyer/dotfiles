@@ -27,6 +27,7 @@ loader.exec_module(generated)
 INFRA_SECRETS = "op://Infra/Shell Secrets"
 PRIVATE_SECRETS = "op://Private/Shell Secrets"
 INFRA_TELEGRAM = "op://Infra/Telegram"
+INFRA_SSH_HOSTS = "op://Infra/SSH Hosts"
 
 # Fake secret-read: logs argv, serves $FAKE_DIR/<ref>.json or exits with <ref>.exit.
 FAKE_SECRET_READ = """#!{python}
@@ -165,7 +166,11 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
         generated.generate_ssh(self.home, "linux")
         self.assertTrue(self.ssh.read_bytes().endswith(self.original[self.ssh]))
         fragment = self.home / ".ssh/config.d/chezmoi.conf"
-        self.assertEqual(fragment.read_text(), "IgnoreUnknown UseKeychain\n")
+        infra = self.home / ".ssh/config.d/infra.conf"
+        self.assertEqual(
+            fragment.read_text(),
+            'IgnoreUnknown UseKeychain\nInclude "%s"\n' % infra,
+        )
         parsed = self.real_run(
             ["ssh", "-G", "-F", str(self.ssh), "private"],
             capture_output=True,
@@ -202,10 +207,94 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
 
     def test_macos_publishes_valid_1password_document_and_keeps_a_private_backup(self):
         generated.generate_ssh(self.home, "darwin")
-        self.assertEqual(self.ssh.read_bytes(), self.document)
+        infra = self.home / ".ssh/config.d/infra.conf"
+        self.assertEqual(
+            self.ssh.read_bytes(), ('Include "%s"\n' % infra).encode() + self.document
+        )
+        self.assertEqual(
+            self.calls[-1], ["op", "document", "get", "--vault", "Private", ".ssh/config"]
+        )
         backup = next(self.ssh.parent.glob(".config.before-chezmoi-*"))
         self.assertEqual(backup.read_bytes(), self.original[self.ssh])
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+    def ssh_hosts(self, text):
+        self.serve(
+            INFRA_SSH_HOSTS,
+            json.dumps({"fields": [{"label": "config", "value": text}]}).encode(),
+        )
+
+    def test_shared_infra_hosts_reach_linux_and_macos(self):
+        self.ssh_hosts("Host shared-vps\n  Port 42719\n")
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform=platform):
+                generated.generate_ssh(self.home, platform)
+                infra = self.home / ".ssh/config.d/infra.conf"
+                self.assertEqual(infra.read_text(), "Host shared-vps\n  Port 42719\n")
+                self.assertEqual(infra.stat().st_mode & 0o777, 0o600)
+                parsed = self.real_run(
+                    ["ssh", "-G", "-F", str(self.ssh), "shared-vps"],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(parsed.returncode, 0, parsed.stderr)
+                self.assertIn("port 42719", parsed.stdout)
+
+    def test_unreadable_infra_hosts_keep_the_previous_file_and_the_rest(self):
+        infra = self.home / ".ssh/config.d/infra.conf"
+        infra.parent.mkdir(parents=True, exist_ok=True)
+        infra.write_text("Host kept\n  Port 2222\n")
+        self.fail_with(INFRA_SSH_HOSTS, 3)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            generated.generate_ssh(self.home, "linux")
+        self.assertEqual(infra.read_text(), "Host kept\n  Port 2222\n")
+        self.assertIn("SSH Hosts", stderr.getvalue())
+        self.assertTrue((self.home / ".ssh/config.d/chezmoi.conf").exists())
+
+    def test_invalid_infra_hosts_are_refused(self):
+        self.ssh_hosts("Host bad\nInvalidOption yes\n")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            generated.generate_ssh(self.home, "linux")
+        self.assertFalse((self.home / ".ssh/config.d/infra.conf").exists())
+        self.assertIn("SSH Hosts", stderr.getvalue())
+
+    def test_infra_hosts_allow_only_plain_host_settings(self):
+        refused = (
+            "Host x\n  ProxyCommand nc %h %p\n",
+            "Host x\n  ProxyCommand=nc %h %p\n",
+            "Host x\n  LocalCommand id\n  PermitLocalCommand yes\n",
+            "Host x\n  KnownHostsCommand /bin/true\n",
+            "Match exec \"id\"\n  User y\n",
+            "Match=exec id\n",
+            "Include /tmp/other\n",
+            "Host *\n  Port 2222\n",
+            "Host x*\n  Port 2222\n",
+            "Host !x\n  Port 2222\n",
+            "Port 2222\nHost x\n",
+            "Host x\n  IdentityFile /etc/key\n",
+            "Host x\n  IdentityFile ~/.ssh/../../key\n",
+            "Host x\n  IdentityAgent /tmp/agent\n",
+        )
+        for text in refused:
+            with self.subTest(text=text):
+                infra = self.home / ".ssh/config.d/infra.conf"
+                if infra.exists():
+                    infra.unlink()
+                self.ssh_hosts(text)
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    generated.generate_ssh(self.home, "linux")
+                self.assertFalse(infra.exists())
+                self.assertIn("SSH Hosts", stderr.getvalue())
+
+    def test_infra_hosts_accept_the_allowed_settings(self):
+        self.ssh_hosts(
+            "# shared\nHost vps vps-alias\n  HostName 192.0.2.7\n  Port=42719\n"
+            "  User someone\n  IdentityFile ~/.ssh/id_ed25519\n  ProxyJump bastion\n"
+        )
+        generated.generate_ssh(self.home, "linux")
+        self.assertTrue((self.home / ".ssh/config.d/infra.conf").exists())
 
     def test_invalid_or_empty_ssh_document_preserves_previous_configuration(self):
         for data in (
@@ -229,7 +318,10 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
         ).encode()
         generated.generate_ssh(self.home, "darwin")
         self.assertFalse(marker.exists())
-        self.assertEqual(self.ssh.read_bytes(), self.document)
+        infra = self.home / ".ssh/config.d/infra.conf"
+        self.assertEqual(
+            self.ssh.read_bytes(), ('Include "%s"\n' % infra).encode() + self.document
+        )
 
     def test_read_failures_do_not_leak_output_or_replace_any_secret_file(self):
         self.set_cloud_mode(self.home, "desktop")
