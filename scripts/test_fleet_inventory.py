@@ -402,6 +402,32 @@ class FleetWrapper(unittest.TestCase):
         self.assertNotRegex(log, r" check\s*$")
         self.assertIn("StrictHostKeyChecking=yes", log)
 
+    def _default_key(self):
+        ssh_dir = self.root / ".ssh"
+        ssh_dir.mkdir(exist_ok=True)
+        key = ssh_dir / "fleet_ed25519"
+        key.write_text("fake\n")
+        return key
+
+    def test_default_identity_used_when_present_and_unset(self):
+        self.env.pop("FLEET_SSH_IDENTITY", None)
+        key = self._default_key()
+        self.fleet("check", "alpha")
+        self.assertIn(f"-i {key} -o IdentitiesOnly=yes", self.ssh_log())
+
+    def test_no_identity_when_default_key_absent(self):
+        self.env.pop("FLEET_SSH_IDENTITY", None)
+        self.fleet("check", "alpha")
+        self.assertNotIn("IdentitiesOnly", self.ssh_log())
+
+    def test_explicit_identity_wins_over_default(self):
+        self._default_key()
+        self.env["FLEET_SSH_IDENTITY"] = str(self.root / "other_key")
+        self.fleet("check", "alpha")
+        log = self.ssh_log()
+        self.assertIn(f"-i {self.root / 'other_key'} -o IdentitiesOnly=yes", log)
+        self.assertNotIn("fleet_ed25519", log)
+
     def test_offline_host_gets_no_connection(self):
         self.fleet("ping", "firewall")
         self.assertEqual(self.ssh_log(), "")

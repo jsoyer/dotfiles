@@ -68,8 +68,8 @@ and only if the kind is `opnsense` or `proxmox` (the validator enforces it).
 
    Then set `ssh_user:` for that host in `fleet.yml` and run `fleet check omv-dijon`.
 4. Generate a dedicated ed25519 key per master, store the **public** halves in
-   1Password and point `FLEET_SSH_IDENTITY` at the private key on the master if the
-   default ssh config/agent does not pick it.
+   1Password. The `fleet` wrapper uses `~/.ssh/fleet_ed25519` when it exists and
+   `FLEET_SSH_IDENTITY` is unset; set `FLEET_SSH_IDENTITY` only for another path.
 
 ### What the chezmoi script does (Linux)
 
@@ -490,7 +490,8 @@ Nothing below has been done by the code.
 - [ ] `secret-read` configured on both masters (Connect, or cloud service account for `Infra`),
       non-interactively (timer and `fleet up`).
 - [x] Generate the two master ed25519 key pairs (2026-12-05, comment `fleet-master-<master>`).
-- [ ] Set `FLEET_SSH_IDENTITY` on the masters.
+- [x] Master key at `~/.ssh/fleet_ed25519` on both masters (the wrapper's default;
+      no `FLEET_SSH_IDENTITY` export needed in any shell or systemd unit).
 - [ ] 1Password: item **`Telegram`** in the vault `Infra` with `bot-token`, `chat-id`,
       `user-id`, `thread-fleet`, `thread-agents`, `thread-chezmoi`, `thread-media`
       (the `telegram:` block of `fleet.yml` references `bot-token`, `chat-id`, `thread-fleet`).
