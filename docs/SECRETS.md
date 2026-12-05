@@ -141,6 +141,32 @@ the user, or readable by group/other (`token-perms`).
 **Service-account token**: same command with `service-account`
 (file `service-account-token`), read-only, `Infra` only.
 
+### Enrolling hosts in bulk: connect-enroll
+
+`connect-enroll` (`~/.local/bin/connect-enroll`) runs the manual procedure above on several
+hosts from an admin workstation: it creates one token per host (`op connect token create`,
+`Infra`, read-only) and pipes it straight into `secret-read --install-token connect` over ssh
+(never in argv, env, output or a local file), sets `op_connect_host` under `[data]` of the
+host's `chezmoi.toml` (backup first, never duplicated, an existing value is kept unless
+`--force-url`), runs `chezmoi apply` on the secret-read config and checks that
+`secret-read --status` shows `connect=ok`.
+
+```bash
+op signin                                  # admin sign-in, once (exit 2 if missing)
+connect-enroll --server <connect-server> --url https://<name>.<tailnet>.ts.net[:port] --dry-run --all
+connect-enroll --server <connect-server> --url https://<name>.<tailnet>.ts.net[:port] <host> [<host> ...]
+```
+
+`CONNECT_SERVER` and `CONNECT_URL` replace the flags. `--all` takes every Linux/macOS host of
+`fleet.yml` (Windows and appliances are `skipped (unsupported)`; a host tagged `excluded` or
+`no-connect` is `skipped (excluded)`). It is idempotent: a host with a token and `connect=ok` is
+`already enrolled` (no token created); a host with a token but a missing URL only gets the URL
+step (`url fixed`). One result line per host, exit 1 if any is `FAILED (<step>)`; a failure
+after the token was created says so, and that token must be revoked in 1Password.
+
+It needs an interactive admin 1Password session, so it is deliberately **not** wired into
+chezmoi-autoupdate or sysup: run it by hand, once per new host.
+
 **Revocation or rotation**: revoke the host's token in 1Password (Connect access tokens or
 service-account page), create a new one, reinstall it with the same command, then
 `secret-read --status`. Revoking one host never affects the others because tokens are per
