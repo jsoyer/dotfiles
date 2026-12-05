@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""connect-enroll: give fleet hosts a 1Password Connect token, once, from a workstation.
+
+Interactive by nature (needs an admin 1Password sign-in to create tokens), so it is NOT
+wired into chezmoi-autoupdate or sysup. Run it by hand.
+
+    connect-enroll --server NAME --url https://NAME.TAILNET.ts.net HOST [HOST ...]
+    connect-enroll --all --dry-run
+
+Per host: ssh `secret-read --status` (already enrolled -> skip); otherwise
+`op connect token create` piped straight into `ssh ... secret-read --install-token connect`
+(token never in argv/env, never printed, never stored locally); then the host's
+chezmoi.toml gets `op_connect_host` under [data] (backup first, never duplicated, an
+existing non-empty value is kept unless --force-url); then `chezmoi apply` renders the
+secret-read config and `secret-read --status` must show connect=ok.
+
+Python 3.9, stdlib only (stock macOS).
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+import shlex
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FLEET_DIR = os.environ.get("FLEET_DIR") or os.path.join(os.path.dirname(HERE), "share", "fleet")
+APPLY_TARGET = "~/.config/secret-read/config"
+REMOTE_STATUS = "python3 ~/.local/bin/secret-read --status"
+REMOTE_INSTALL = "python3 ~/.local/bin/secret-read --install-token connect"
+REMOTE_APPLY = "chezmoi apply --no-tty " + APPLY_TARGET
+ENROLLABLE_KINDS = ("chezmoi-linux", "chezmoi-macos", "omv")
+EXCLUDE_TAGS = ("excluded", "no-connect")
+SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
+REVOKE_HINT = ": the token exists on the server, revoke it in 1Password"
+
+# Runs on the host: python3 -c REMOTE_EDIT <url> <force 0|1>. Prints "unchanged" or "updated".
+REMOTE_EDIT = r'''
+import os, re, shutil, sys, time
+url, force = sys.argv[1], sys.argv[2] == "1"
+path = os.path.expanduser("~/.config/chezmoi/chezmoi.toml")
+line = 'op_connect_host = "%s"' % url
+text = open(path).read() if os.path.exists(path) else ""
+lines = text.split("\n") if text else []
+section = None
+data_at = None
+key_at = None
+for i, raw in enumerate(lines):
+    s = raw.strip()
+    m = re.match(r"^\[([^\[\]]+)\]\s*(#.*)?$", s)
+    if m:
+        section = m.group(1).strip()
+        if section == "data" and data_at is None:
+            data_at = i
+        continue
+    if s.startswith("[["):
+        section = "?"
+        continue
+    if section == "data" and key_at is None and re.match(r"^op_connect_host\s*=", s):
+        key_at = i
+if key_at is not None:
+    value = lines[key_at].split("=", 1)[1].split("#")[0].strip().strip("\"'")
+    if value == url or (value and not force):
+        print("unchanged")
+        sys.exit(0)
+if os.path.exists(path):
+    shutil.copy2(path, "%s.bak-enroll-%d" % (path, int(time.time())))
+else:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+if key_at is not None:
+    lines[key_at] = line
+elif data_at is not None:
+    lines.insert(data_at + 1, line)
+else:
+    if lines and lines[-1] != "":
+        lines.append("")
+    lines.extend(["[data]", line])
+out = "\n".join(lines)
+if not out.endswith("\n"):
+    out += "\n"
+tmp = path + ".enroll-tmp"
+with open(tmp, "w") as handle:
+    handle.write(out)
+os.replace(tmp, path)
+print("updated")
+'''
+
+
+def load_secret_read():
+    for name in ("secret-read", "executable_secret-read"):
+        path = os.path.join(HERE, name)
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader("secret_read_validator", path)
+            spec = importlib.util.spec_from_loader("secret_read_validator", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    return None
+
+
+def load_inventory(path):
+    sys.path.insert(0, os.path.join(FLEET_DIR, "lib"))
+    import inventory  # noqa: E402
+    return inventory.load_inventory(path)
+
+
+def select_hosts(data, wanted, use_all):
+    """Return [(alias, tailnet_name, ssh_user, skip_reason_or_None)]."""
+    hosts = data["hosts"]
+    names = list(hosts) if use_all else wanted
+    rows = []
+    for alias in names:
+        host = hosts.get(alias)
+        if host is None:
+            # Not in the inventory: an explicit host is trusted as an ssh target.
+            rows.append((alias, alias, None, None))
+            continue
+        reason = None
+        if host.get("kind") not in ENROLLABLE_KINDS:
+            reason = "unsupported"
+        elif any(t in EXCLUDE_TAGS for t in host.get("tags") or []):
+            reason = "excluded"
+        rows.append((alias, host.get("tailnet_name") or alias, host.get("ssh_user"), reason))
+    return rows
+
+
+def parse_status(text):
+    out = {}
+    for raw in (text or "").splitlines():
+        if "=" in raw:
+            key, _, value = raw.partition("=")
+            out[key.strip()] = value.strip()
+    return out
+
+
+def ssh_cmd(target, remote):
+    return ["ssh"] + list(SSH_OPTS) + [target, remote]
+
+
+def run(cmd):
+    proc = subprocess.run(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    return proc.returncode, proc.stdout
+
+
+def create_and_install(host, target, server):
+    """op token create | ssh install; the token only ever lives in the pipe."""
+    op = subprocess.Popen(
+        ["op", "connect", "token", "create", host, "--server", server, "--vault", "Infra,r"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    ssh = subprocess.Popen(
+        ssh_cmd(target, REMOTE_INSTALL), stdin=op.stdout,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    op.stdout.close()
+    ssh.communicate()
+    op.communicate()
+    if op.returncode != 0:
+        return "token create"
+    if ssh.returncode != 0:
+        return "install token"
+    return None
+
+
+def enroll_host(alias, name, user, args):
+    """Return (result line, ok)."""
+    target = "%s@%s" % (user, name) if user else name
+    _, out = run(ssh_cmd(target, REMOTE_STATUS))
+    st = parse_status(out)
+    if "token_connect" not in st:
+        return "FAILED (ssh status)", False
+    token_present = st.get("token_connect") == "present"
+    if token_present and st.get("connect") == "ok":
+        return "already enrolled", True
+    created = False
+    if not token_present:
+        step = create_and_install(alias, target, args.server)
+        if step == "token create":
+            return "FAILED (token create)", False
+        if step:
+            return "FAILED (%s)%s" % (step, REVOKE_HINT), False
+        created = True
+    tail = REVOKE_HINT if created else ""
+    edit = "python3 -c %s %s %s" % (
+        shlex.quote(REMOTE_EDIT), shlex.quote(args.url), "1" if args.force_url else "0")
+    rc, _ = run(ssh_cmd(target, edit))
+    if rc != 0:
+        return "FAILED (edit chezmoi.toml)" + tail, False
+    rc, _ = run(ssh_cmd(target, REMOTE_APPLY))
+    if rc != 0:
+        return "FAILED (chezmoi apply)" + tail, False
+    _, out = run(ssh_cmd(target, REMOTE_STATUS))
+    st = parse_status(out)
+    if st.get("connect") != "ok" or st.get("token_connect") != "present":
+        return "FAILED (verify status)" + tail, False
+    return ("enrolled" if created else "url fixed"), True
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(prog="connect-enroll", description=__doc__.split("\n\n")[0])
+    p.add_argument("hosts", nargs="*", help="host aliases (or use --all)")
+    p.add_argument("--all", action="store_true", help="every Unix host of the fleet inventory")
+    p.add_argument("--server", default=os.environ.get("CONNECT_SERVER"),
+                   help="Connect server name for `op connect token create` (env CONNECT_SERVER)")
+    p.add_argument("--url", default=os.environ.get("CONNECT_URL"),
+                   help="Connect URL https://<name>.<tailnet>.ts.net[:port] (env CONNECT_URL)")
+    p.add_argument("--force-url", action="store_true", help="overwrite an existing op_connect_host")
+    p.add_argument("--dry-run", action="store_true", help="print the plan, touch nothing")
+    p.add_argument("--inventory", default=os.environ.get("FLEET_YML"),
+                   help="fleet.yml (default: <fleet dir>/fleet.yml)")
+    return p.parse_args(argv)
+
+
+def main(argv):
+    args = parse_args(argv)
+    if bool(args.hosts) == bool(args.all):
+        sys.stderr.write("connect-enroll: give host names or --all (not both)\n")
+        return 2
+    if not args.server:
+        sys.stderr.write("connect-enroll: --server (or CONNECT_SERVER) is required\n")
+        return 2
+    if not args.url:
+        sys.stderr.write("connect-enroll: --url (or CONNECT_URL) is required\n")
+        return 2
+    sr = load_secret_read()
+    if sr is None:
+        sys.stderr.write("connect-enroll: secret-read not found next to this script\n")
+        return 2
+    try:
+        args.url = sr.validate_host(args.url)
+    except sr.BadUrl as exc:
+        sys.stderr.write("connect-enroll: invalid --url: %s\n" % exc)
+        return 2
+    inv_path = args.inventory or os.path.join(FLEET_DIR, "fleet.yml")
+    try:
+        data = load_inventory(inv_path)
+    except Exception as exc:  # InventoryError or missing lib: report, never trace
+        if args.all or os.path.exists(inv_path):
+            sys.stderr.write("connect-enroll: inventory: %s\n" % exc)
+            return 2
+        data = {"hosts": {}}
+    rows = select_hosts(data, args.hosts, args.all)
+    if args.dry_run:
+        print("plan (dry run, nothing touched): server=%s url=%s" % (args.server, args.url))
+        for alias, name, user, reason in rows:
+            if reason:
+                print("%s: skipped (%s)" % (alias, reason))
+            else:
+                print("%s: ssh %s@%s status; if not enrolled: op connect token create | "
+                      "install-token; set op_connect_host; chezmoi apply; verify"
+                      % (alias, user or "<current user>", name))
+        return 0
+    who = subprocess.run(["op", "whoami"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if who.returncode != 0:
+        sys.stderr.write("connect-enroll: not signed in to 1Password. Run: eval $(op signin)\n")
+        return 2
+    failed = False
+    for alias, name, user, reason in rows:
+        if reason:
+            line, ok = "skipped (%s)" % reason, True
+        else:
+            line, ok = enroll_host(alias, name, user, args)
+        print("%s: %s" % (alias, line))
+        failed = failed or not ok
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -64,6 +64,7 @@ jobs:
           python3 scripts/test_agent_alert.py
           python3 scripts/test_secret_read.py
           python3 scripts/test_secret_refs.py
+          python3 scripts/test_connect_enroll.py
           python3 scripts/test_op_backend.py
           python3 scripts/test_pct_tools.py
           python3 scripts/test_paseo_setup.py
