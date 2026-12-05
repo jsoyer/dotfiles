@@ -295,6 +295,10 @@ def compose(base: dict, f: dict, instance: str) -> dict:
         "deviceAndVaultName": "%s-%s-cli" % (short_hostname(), instance),
         "isConfigured": True,
         "usePluginSync": False,
+        # the daemon restores these after its initial replication; both false means
+        # "No sync will occur". One-shot commands suspend sync at boot, so cli mode is unaffected.
+        "liveSync": True,
+        "syncOnStart": True,
     })
     if "path_obfuscation" in f:
         out["usePathObfuscation"] = f["path_obfuscation"]
