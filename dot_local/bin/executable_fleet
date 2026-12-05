@@ -7,6 +7,7 @@
 #   fleet up [-l SEL] [--dry-run] [--critical] [--no-canary]   update by phases
 #   fleet reboot --pending [-l SEL] [--critical]               restart, one confirmation each
 #   fleet report [--last|--run ID]  fleet logs HOST [--run ID]  fleet changes HOST [--since D]
+#   fleet packages [host[,host]...]   collect `package-plan report --json` (read-only, Unix agents)
 #   fleet hold HOST --reason R --until D | unhold HOST | holds
 #   fleet reminder                 notification if no `fleet up` for 14 days (timer; opens no connection)
 #   fleet notify-test [--event summary|stale|not-back|refused|pull|reminder]   send a [TEST] notification
@@ -79,6 +80,7 @@ Commands:
   up        update the fleet by phases (-l selector, --dry-run, --critical, --no-canary)
   reboot    --pending: restart hosts that need it, one confirmation per machine
   report    [--last | --run ID]   logs HOST [--run ID]   changes HOST [--since DATE]
+  packages  [hosts]   collect each Unix agent's package report into ~/.local/state/fleet/packages/ (read-only)
   hold      HOST --reason TEXT --until DATE ; unhold HOST ; holds
   reminder  notification reminder when no `fleet up` ran for 14 days (used by the timer)
   notify-test [--event E]   send a [TEST] notification to every channel (summary|stale|not-back|refused|pull|reminder)
@@ -221,7 +223,7 @@ main() {
   case "$cmd" in
     ping) cmd_ping ${1+"$@"} ;;
     check) cmd_check ${1+"$@"} ;;
-    up|reboot|report|logs|changes|hold|unhold|holds|reminder|notify-test)
+    up|reboot|report|packages|logs|changes|hold|unhold|holds|reminder|notify-test)
       [ -r "$ORCHESTRATE" ] || die "orchestrator library not found: $ORCHESTRATE"
       exec "$FLEET_PYTHON" -I "$ORCHESTRATE" "$cmd" ${1+"$@"} ;;
     bootstrap)
