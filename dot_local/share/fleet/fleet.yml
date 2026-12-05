@@ -243,7 +243,7 @@ hosts:
   # managed by employer). Not the 2013 Mac Pro.
   # UNCERTAIN: site inferred; ssh_user set in sprint 5
   macmini-m6:
-    tailnet_name: jerome-soyers-mac-mini-m6
+    tailnet_name: jerome-soyers-macmini-m6
     site: dijon
     kind: chezmoi-macos
     critical: false
