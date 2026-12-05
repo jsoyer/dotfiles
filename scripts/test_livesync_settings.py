@@ -667,6 +667,15 @@ class RemoteTweaksTest(unittest.TestCase):
             rc, _, err = self.render()
             self.assertEqual(rc, 4, (bad, err))
 
+    def test_daemon_keeps_syncing_after_the_initial_replication(self):
+        # upstream daemon: liveSync and syncOnStart both false -> "No sync will occur"
+        self.serve({})
+        rc, _, err = self.render()
+        self.assertEqual(rc, 0, err)
+        s = self.settings()
+        self.assertIs(s.get("liveSync"), True)
+        self.assertIs(s.get("syncOnStart"), True)
+
     def test_partial_preferred_leaves_other_keys_as_the_model(self):
         self.serve({"hashAlg": "sha1"})
         rc, _, err = self.render()
