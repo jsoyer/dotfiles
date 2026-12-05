@@ -62,14 +62,14 @@ hosts:
     site: dijon
     kind: chezmoi-linux
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: pi
   # UNCERTAIN: site inferred
   looping:
     tailnet_name: looping
     site: dijon
     kind: chezmoi-linux
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: pi
   # UNCERTAIN: site inferred
   docker:
     tailnet_name: docker
