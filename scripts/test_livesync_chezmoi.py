@@ -774,10 +774,14 @@ class RunOnchangeExecution(Render):
         self.assertNotIn("--force", " ".join(sb.calls()))
         self.assertIn("noxys: uninstalled on purpose", r.stdout)
 
-    def test_without_op_no_render(self):
-        sb = Sandbox(self)
+    def test_without_op_still_renders_for_connect_hosts(self):
+        sb = Sandbox(self)  # no `op` on PATH: Connect-only host
         self.run_script(sb)
-        self.assertFalse([c for c in sb.calls() if c.startswith("livesync-settings")])
+        calls = sb.calls()
+        self.assertEqual(
+            len([c for c in calls if c.startswith("livesync-settings render")]), 2, calls
+        )
+        self.assertFalse([c for c in calls if c.startswith("op")], calls)
 
     def test_unattended_autoupdate_never_renders_nor_asks_op(self):
         sb = Sandbox(self, with_op=True)
@@ -802,8 +806,8 @@ class RunOnchangeExecution(Render):
         self.assertEqual(
             len([c for c in calls if c.startswith("livesync-setup")]), 2, calls
         )
-        self.assertIn("noxys: livesync-settings render failed (code 5)", r.stdout)
-        self.assertIn("jsoyer: livesync-settings render failed (code 5)", r.stdout)
+        self.assertIn("noxys: render failed (code 5)", r.stdout)
+        self.assertIn("jsoyer: render failed (code 5)", r.stdout)
 
     def test_render_uses_from_op_without_secret_and_comes_before_setup(self):
         sb = Sandbox(self, with_op=True)
@@ -812,7 +816,7 @@ class RunOnchangeExecution(Render):
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = sb.calls()
         self.assertIn("livesync-settings render --instance noxys --from-op", calls)
-        self.assertIn("op whoami", calls)
+        self.assertNotIn("op whoami", calls)
         self.assertFalse(
             [c for c in calls if c.startswith("op item")], calls
         )  # the script never reads items

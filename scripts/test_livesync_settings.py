@@ -473,6 +473,19 @@ class SettingsTest(unittest.TestCase):
                 self.assertNotIn(frag, out + err, bad)
         self.assertFalse(self.box.settings().exists())
 
+    def test_cleartext_http_only_on_loopback_or_tailnet(self):
+        for ok in ("http://127.0.0.1:5984", "http://localhost:5984", "http://[::1]:5984",
+                   "http://couch.tail1234.ts.net:5984", "http://100.64.0.1", "http://100.127.255.254:5984",
+                   "https://couch.example.invalid"):
+            items = [dict(f, value=ok) if f["label"] == "uri" else f for f in FIELDS]
+            self.assertEqual(self.box.render_stdin(items)[0], 0, ok)
+        for bad in ("http://couch.example.invalid", "http://192.168.1.5", "http://100.128.0.1",
+                    "http://100.63.255.255", "http://evil.ts.net.example.com", "http://10.0.0.1:5984"):
+            items = [dict(f, value=bad) if f["label"] == "uri" else f for f in FIELDS]
+            rc, out, err = self.box.render_stdin(items)
+            self.assertEqual(rc, 2, bad)
+            self.assertIn("https", err)
+
     def test_uri_user_dbname_are_stripped_but_secrets_are_not(self):
         payload = dict(OBJECT, uri="  https://couch.example.invalid:5984  ",
                        user="  " + USER + "\n", dbname=" vault-noxys ",
@@ -728,6 +741,36 @@ class RemoteTweaksTest(unittest.TestCase):
         rc, _, err = self.render()  # same values again
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.settings()["idDerivationVersion"], 1)
+
+    def test_no_remote_tweaks_still_guards_an_existing_pre_d27_file(self):
+        self.serve({})
+        self.assertEqual(self.render()[0], 0)
+        old = self.settings()
+        old.pop("hashAlg")  # a file written before D27 lacks the structural keys
+        self.box.settings().write_text(json.dumps(old))
+        before = self.box.settings().read_text()
+        rc, _, err = self.render("--no-remote-tweaks")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("reinitialised", err)
+        self.assertEqual(self.box.settings().read_text(), before)
+
+    def test_env_proxy_never_sees_the_request(self):
+        class Proxy(_Couch):
+            requests = []
+        Proxy.status, Proxy.body = 200, b"{}"
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.serve({"hashAlg": "xxhash64"})
+        port = srv.server_address[1]
+        rc, _, err = self.box.run(
+            "render", "--instance", "noxys", "--from-stdin", stdin=json.dumps(self.fields), remote=True,
+            http_proxy="http://127.0.0.1:%d" % port, HTTP_PROXY="http://127.0.0.1:%d" % port,
+            no_proxy="", NO_PROXY="")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(Proxy.requests, [])
+        self.assertTrue(self.handler.requests)
 
     def test_flag_skips_the_network_call(self):
         self.serve({"hashAlg": "sha1"})

@@ -105,8 +105,9 @@ is still missing (when `op` is signed in), and you can re-run it by hand.
   leaves the existing file untouched. No secret value is printed, logged or put on argv.
 - **Vault tweak values:** after composing the settings, `render` (`--from-op` and
   `--from-stdin`) reads the vault's preferred values from CouchDB
-  (`GET <uri>/<dbname>/_local/obsydian_livesync_milestone`, basic auth, TLS verified, 10 s,
-  no redirect followed) and adopts only these keys when present and valid (type and range
+  (`GET <uri>/<dbname>/_local/obsydian_livesync_milestone`, basic auth, 10 s, no redirect
+  followed, no environment proxy; the URI must be https, http being accepted only for
+  loopback, `*.ts.net` names and `100.64.0.0/10` tailnet addresses, else exit 2) and adopts only these keys when present and valid (type and range
   checked, else exit 4): `chunkSplitterVersion`, `minimumChunkSize`,
   `doNotUseFixedRevisionForChunks`, `handleFilenameCaseSensitive`, `pathNormalizationVersion`,
   `hashAlg`, `customChunkSize`, `useDynamicIterationCount`, `idDerivationVersion`. The server
@@ -119,7 +120,12 @@ is still missing (when `op` is signed in), and you can re-run it by hand.
   `idDerivationVersion`, `useDynamicIterationCount`, `encrypt`, `E2EEAlgorithm`,
   `encryptInternalMetadata` or `hashAlg` would change (a key absent from the old file counts
   as protected), nothing is written and the exit code is 4: the local database must be
-  reinitialised (uninstall and reinstall the instance). `--no-remote-tweaks` skips the fetch.
+  reinitialised (uninstall and reinstall the instance). `--no-remote-tweaks` skips the fetch
+  but not this guard. Recovery when a settings.json written before D27 (it lacks these keys)
+  triggers exit 4: `livesync-uninstall --instance <vault>` (or move
+  `~/.config/livesync-cli/<vault>/settings.json` aside), then
+  `livesync-setup --force --instance <vault>` and `livesync-settings render --instance <vault>
+  --from-op` again; the vault data on the server is untouched.
 - **Fields forced per device:** `deviceAndVaultName=<host>-<vault>-cli`, `isConfigured`
   and `usePluginSync=false`. There is no user override mechanism: the file is generated,
   so a hand edit is overwritten by the next `render` (the previous file stays in

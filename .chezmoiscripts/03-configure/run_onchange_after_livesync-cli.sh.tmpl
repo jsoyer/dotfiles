@@ -117,7 +117,6 @@ write_update_env() {
 }
 write_update_env {{ ternary "1" "0" $build }} {{ join " " $pushTo | squote }} || note "update.env not written"
 
-op_ready() { command -v op >/dev/null 2>&1 && op whoami </dev/null >/dev/null 2>&1; }
 {{ if $daemonOk }}
 # Same test as livesync-setup: a graphical session or an Obsidian config is a workstation.
 headless() {
@@ -145,12 +144,13 @@ process_vault() {
     if [ -n "${CHEZMOI_AUTOUPDATE:-}" ]; then
       # Unattended run (chezmoi-autoupdate): never prompt 1Password nor render secrets.
       note "$name: unattended run, settings not rendered; render them by hand: livesync-settings render --instance $name --from-op"
-    elif [ -x "$BIN/livesync-settings" ] && op_ready; then
+    elif [ -x "$BIN/livesync-settings" ]; then
+      # No op probe: livesync-settings picks the backend itself (op or Connect).
       "$BIN/livesync-settings" render --instance "$name" --from-op </dev/null
       rc=$?
-      [ "$rc" -eq 0 ] || note "$name: livesync-settings render failed (code $rc)"
+      [ "$rc" -eq 0 ] || note "$name: render failed (code $rc); is a secret backend (op or Connect) reachable?"
     else
-      note "$name: no settings yet (1Password not available); render them, then re-run livesync-setup --instance $name"
+      note "$name: no settings yet (livesync-settings missing); render them, then re-run livesync-setup --instance $name"
     fi
   fi
 {{- if $daemonOk }}

@@ -14,8 +14,8 @@ Usage:
            `secret-read --item`, or an object
            {"uri","user","password","dbname","passphrase"}).
            Then the vault's PREFERRED tweak values are read from CouchDB
-           (<uri>/<dbname>/_local/obsydian_livesync_milestone, basic auth, TLS verified,
-           10 s) and a fixed list of validated chunking/hash keys is adopted over the model
+           (<uri>/<dbname>/_local/obsydian_livesync_milestone, basic auth, no env proxy, no
+           redirect, 10 s; https required, http only on loopback, *.ts.net or 100.64.0.0/10) and a fixed list of validated chunking/hash keys is adopted over the model
            (encrypt, usePathObfuscation, encryptInternalMetadata, E2EEAlgorithm are never
            copied: a weaker or different value is refused, exit 4); --no-remote-tweaks
            skips that. 404 or no PREFERRED section: warning, model kept. Network or
@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import base64
 import fcntl
+import ipaddress
 import json
 import os
 import re
@@ -228,6 +229,24 @@ def check_uri(uri: str) -> None:
         valid = False
     if not valid:
         raise Fail("invalid field: uri (http or https URL without credentials expected)")
+    if parts.scheme == "http" and not _cleartext_ok(parts.hostname or ""):
+        raise Fail("insecure field: uri must be https (http is only accepted for loopback, "
+                   "*.ts.net or a 100.64.0.0/10 tailnet address)", 2)
+
+
+_TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _cleartext_ok(host: str) -> bool:
+    """http is allowed only where the path is local or WireGuard-encrypted (tailnet)."""
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".ts.net"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or (ip.version == 4 and ip in _TAILNET)
 
 
 def load_base(share: str) -> dict:
@@ -272,7 +291,7 @@ def fetch_preferred(fields: dict) -> dict:
     url = "%s/%s/%s" % (fields["uri"].rstrip("/"), quote(fields["dbname"], safe=""), MILESTONE_DOC)
     token = base64.b64encode(("%s:%s" % (fields["user"], fields["password"])).encode("utf-8")).decode("ascii")
     req = urllib.request.Request(url, headers={"Authorization": "Basic " + token, "Accept": "application/json"})
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)  # no env proxy ever sees the Basic header
     try:
         with opener.open(req, timeout=FETCH_TIMEOUT) as resp:
             doc = json.loads(resp.read(1 << 20).decode("utf-8"))
@@ -323,6 +342,8 @@ def select_tweaks(preferred: dict, base: dict) -> dict:
 
 def guard_reinit(final: str, settings: dict) -> None:
     """Refuse (exit 4) a change of a structural key on an existing settings.json."""
+    if os.path.islink(final):
+        return  # never read through a link: publish() refuses it
     try:
         with open(final) as fh:
             old = json.load(fh)
@@ -415,7 +436,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     if not args.no_remote_tweaks:
         settings.update(select_tweaks(fetch_preferred(fields), base))
         validate(fields, settings.get("encrypt") is True)  # encryption still needs its passphrase
-        guard_reinit(os.path.join(p["conf"], "settings.json"), settings)
+    guard_reinit(os.path.join(p["conf"], "settings.json"), settings)
     publish(p, settings)
     print("settings.json written for %s" % args.instance)
     return 0
