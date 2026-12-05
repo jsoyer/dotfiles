@@ -761,9 +761,9 @@ sys.exit(int(os.environ.get("STUB_" + sys.argv[1].upper() + "_RC", "0")))
 
 
 class GenerateSecretsScript(unittest.TestCase):
-    """Render run_onchange_generate-secrets.sh.tmpl in a sandbox source and run it."""
+    """Render run_onchange_after_generate-secrets.sh.tmpl in a sandbox source and run it."""
 
-    TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_generate-secrets.sh.tmpl"
+    TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_after_generate-secrets.sh.tmpl"
     TOOLS = ("bash", "sed", "tail", "tr", "grep", "cat", "env")
 
     @classmethod

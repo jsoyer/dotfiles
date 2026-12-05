@@ -24,7 +24,7 @@ Ready-to-fill templates for `op item create` are in [`onepassword/`](onepassword
 ### `Infra/Shell Secrets`
 
 Read by `dotfiles-generated-config secrets` (chezmoi script
-`run_onchange_generate-secrets`) on every host with `op` or a Connect host.
+`run_onchange_after_generate-secrets`) on every host with `op` or a Connect host.
 Written to `~/.zsh/secrets.zsh` and `~/.bash/secrets.bash`.
 
 | Label | Type | Notes |
@@ -69,7 +69,7 @@ the app defaults to text.
 ### `Infra/Fleet`
 
 Read by the fleet runner on the masters (one `secret-read --batch` per run), by
-the chezmoi script `run_onchange_install-fleet-agent` (agent `authorized_keys`)
+the chezmoi script `run_onchange_after_install-fleet-agent` (agent `authorized_keys`)
 and by `fleet bootstrap`. References are listed in
 `dot_local/share/fleet/fleet.yml`.
 
