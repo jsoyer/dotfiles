@@ -148,8 +148,8 @@
       "scope": "compatibility-shared"
     },
     "Brewfile_personal": {
-      "sha256": "58f5c28bc9884d7cf86c778947917127295ac7972a7bb47b4804db5c1183b9b1",
-      "lines": 454,
+      "sha256": "64d3bade99df502801a1a223c0a5faf3efe77627e6bb9fecf37e865b6eae3977",
+      "lines": 453,
       "scope": "compatibility-shared"
     },
     "Brewfile_pro": {
