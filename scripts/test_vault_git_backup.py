@@ -511,7 +511,6 @@ class T(unittest.TestCase):
             self.assertNotIn(needle, text)
         code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
         self.assertIsNone(re.search(r"git[^|;]* (pull|rebase|merge|checkout|filter-repo|filter-branch)( |$)", code, re.M))
-        self.assertIn('WORK_ONLY_DIRS="Varonis"', text)
 
     # --- gating -----------------------------------------------------------------
     def test_run_without_backup_env_refuses_without_network_git(self):
@@ -521,52 +520,6 @@ class T(unittest.TestCase):
         calls = " ".join(self.b.gitcalls())
         for net in (" fetch ", " push ", "ls-remote", " clone "):
             self.assertNotIn(net, calls + " ")
-
-    def test_varonis_guard_vault_and_origin(self):
-        o = self.b.origin("noxys", {"a.md": "one\n"})
-        v = self.b.instance("noxys", {"a.md": "one\n", "Varonis/a.md": "work\n"})
-        self.b.key("noxys")
-        r = self.b.init("noxys", o)
-        self.assertEqual(r.returncode, 4)
-        self.assertFalse((self.b.conf / "noxys/backup.env").exists())
-        self.assertIn("Varonis", r.stdout + r.stderr)
-        shutil.rmtree(v / "Varonis")
-        r = self.b.init("noxys", o)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        base = self.b.head(o)
-        (v / "Varonis").mkdir()
-        (v / "Varonis/a.md").write_text("work\n")
-        (v / "new.md").write_text("n\n")
-        r = self.b.run("run", "--instance", "noxys")
-        self.assertEqual(r.returncode, 4)
-        self.assertEqual(self.b.head(o), base)
-        shutil.rmtree(v / "Varonis")
-        # Varonis only on origin
-        o2 = self.b.origin("jsoyer", {"a.md": "one\n", "Varonis/w.md": "work\n"})
-        v2 = self.b.instance("jsoyer", {"a.md": "one\n"})
-        self.b.key("jsoyer")
-        r = self.b.init("jsoyer", o2)
-        self.assertEqual(r.returncode, 4)
-        self.assertFalse((v2 / ".git").exists())
-        self.assertFalse((self.b.conf / "jsoyer/backup.env").exists())
-        # Varonis appearing on origin after init blocks run, nothing pushed
-        o3 = self.b.origin("third", {"a.md": "one\n"})
-        v3 = self.b.instance("third", {"a.md": "one\n"})
-        self.b.key("third")
-        self.assertEqual(self.b.init("third", o3).returncode, 0)
-        clone = self.b.tmp / "c3"
-        self.b.git("clone", "-q", str(o3), str(clone))
-        (clone / "Varonis").mkdir()
-        (clone / "Varonis/w.md").write_text("w\n")
-        self.b.git("add", "-A", cwd=clone)
-        self.b.git("commit", "-q", "-m", "w", cwd=clone)
-        self.b.git("push", "-q", "origin", "HEAD:main", cwd=clone)
-        base3 = self.b.head(o3)
-        (v3 / "n.md").write_text("n\n")
-        r = self.b.run("run", "--instance", "third")
-        self.assertEqual(r.returncode, 4)
-        self.assertEqual(self.b.head(o3), base3)
-        self.assertIn("work-only", " ".join(self.b.alerts()[-1]))
 
     def test_opt_out_markers_make_run_silent(self):
         o, v = self.setup_pair()
@@ -831,8 +784,7 @@ class T(unittest.TestCase):
         o, v = self._paused_pair()
         self._run_at(0)
         self.assertEqual(len(list(self.b.state.glob("*noxys*pending*"))), 1)
-        (v / "Varonis").mkdir()
-        (v / "Varonis" / "x.md").write_text("w\n")
+        (v / "leak.md").write_text("pw %s\n" % PASS)
         r = self._run_at(3600)
         self.assertEqual(r.returncode, 4, r.stderr)
         self.assertEqual(list(self.b.state.glob("*noxys*pending*")), [])

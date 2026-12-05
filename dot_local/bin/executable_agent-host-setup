@@ -39,7 +39,7 @@
 #   --paseo    also add npm:@getpaseo/cli (the Paseo server host)
 #   --vendor   run the grok / agy installers when missing
 #   --livesync vault names to mirror on this headless host, e.g. noxys,jsoyer
-#              (each [a-z0-9][a-z0-9-]{0,31}; `varonis` is workstation-only: exit 4;
+#              (each [a-z0-9][a-z0-9-]{0,31}; `work` is workstation-only: exit 4;
 #              a bad name: exit 2, before anything is done)
 #
 # Next: t3-setup | paseo-setup, then (full path: sudo's secure_path
@@ -94,8 +94,8 @@ LIVESYNC_LIST=()
 if [[ -n "$LIVESYNC_NAMES" ]]; then
   IFS=',' read -r -a LIVESYNC_LIST <<< "$LIVESYNC_NAMES"
   for n in "${LIVESYNC_LIST[@]}"; do
-    if [[ "$n" == varonis ]]; then
-      printf 'agent-host-setup: the vault "varonis" is workstation-only, refused on a headless host\n' >&2; exit 4
+    if [[ "$n" == work ]]; then
+      printf 'agent-host-setup: the vault "work" is workstation-only, refused on a headless host\n' >&2; exit 4
     fi
     if [[ ! "$n" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; then
       printf 'agent-host-setup: --livesync: invalid vault name (expected [a-z0-9][a-z0-9-]{0,31})\n' >&2; exit 2

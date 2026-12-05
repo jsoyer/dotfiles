@@ -14,9 +14,9 @@ Fleet consumers: [FLEET.md](FLEET.md). Host names below are placeholders
 | `Infra-Admin` | Human admin credentials (hypervisor, routers, DNS, registrar) | People, on workstations only. Never granted to Connect, a token or a service account; never referenced by this repository. `secret-read` refuses it (exit 2) |
 | `Private` | Personal secrets (personal `Shell Secrets`, mail, GPG) | Desktops with the 1Password app only (`OP_CLOUD_MODE=desktop`) |
 
-Work (Varonis) items never go in `Infra`. `scripts/test_secret_refs.py` (CI) fails when:
+Work items never go in `Infra`. `scripts/test_secret_refs.py` (CI) fails when:
 a file outside a short allowlist references `Private`, the admin vault is referenced
-as `op://...`, an `Infra` reference names a Varonis item, or a Telegram bot token,
+as `op://...`, an `Infra` reference names a work-employer item, or a Telegram bot token,
 Connect token or service-account token appears in a tracked file.
 
 ## 2. `secret-read`

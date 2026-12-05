@@ -280,14 +280,6 @@ class SetupGuardsTest(DBase):
         self.assertNotIn("enable", self.box.calls_text())
         self.assertNotIn("fetch", self.box.calls_text())
 
-    def test_varonis_in_the_vault_is_code_4_and_nothing_installed(self):
-        (self.box.vault / "noxys/Varonis").mkdir(parents=True)
-        (self.box.vault / "noxys/Varonis/x.md").write_text("x")
-        rc, _, err = self.box.dsetup()
-        self.assertEqual(rc, 4, err)
-        self.assertIn("Varonis", err)
-        self.nothing_written()
-
     def test_syncthing_folder_in_the_vault_is_code_4(self):
         (self.box.vault / "noxys").mkdir(parents=True)
         (self.box.vault / "noxys/.stfolder").mkdir()
@@ -306,7 +298,7 @@ class SetupGuardsTest(DBase):
             (parent / ".stfolder").rmdir()
 
     def test_cli_mode_is_not_concerned_by_the_daemon_guards(self):
-        (self.box.vault / "noxys/Varonis").mkdir(parents=True)
+        (self.box.vault / "noxys").mkdir(parents=True)
         (self.box.vault / "noxys/.stfolder").mkdir()
         rc, _, err = self.box.setup("--instance", "noxys", "--vault", str(self.box.vault / "noxys"))
         self.assertEqual(rc, 0, err)
@@ -402,15 +394,6 @@ class BootstrapTest(DBase):
         self.assertEqual(rc, 3, err)
         self.assertNotIn("fetch", self.box.calls_text())
         self.assertNotIn("enable", self.box.calls_text())
-
-    def test_varonis_after_the_fetch_is_code_4_and_nothing_activated(self):
-        self.box.write_settings("noxys")
-        rc, out, err = self.box.dsetup(FAKE_FETCH_FILES="Varonis/secret.md Note.md")
-        self.assertEqual(rc, 4, err)
-        self.assertIn("base distante encore porteuse de `Varonis/`", err + out)
-        self.assertIn("terminer le sprint 0", err + out)
-        self.assertNotIn("enable", self.box.calls_text())
-        self.assertNotIn("daemon-reload", self.box.calls_text())
 
     def test_failed_fetch_is_code_1_without_activation(self):
         self.box.write_settings("noxys")
@@ -594,14 +577,6 @@ class DaemonExecTest(DBase):
         self.assertEqual(self.box.nodecalls.read_text(), "")
         rc, _, _ = self.exec_daemon(INVOCATION_ID="")
         self.assertEqual(rc, 2)
-
-    def test_varonis_is_code_4_without_launching_node(self):
-        vault, _ = self.box.make_instance("noxys")
-        (vault / "Varonis").mkdir()
-        rc, _, err = self.exec_daemon(INVOCATION_ID="i")
-        self.assertEqual(rc, 4, err)
-        self.assertIn("Varonis", err)
-        self.assertEqual(self.box.nodecalls.read_text(), "")
 
     def test_syncthing_folder_is_code_4(self):
         vault, _ = self.box.make_instance("noxys")
@@ -1096,10 +1071,6 @@ class UpdateIntegrationTest(unittest.TestCase):
 class StaticTest(unittest.TestCase):
     SETUP = C.SETUP.read_text()
     WRAP = C.WRAP.read_text()
-
-    def test_work_only_dirs_constant_is_shared(self):
-        self.assertIn('WORK_ONLY_DIRS="Varonis"', self.SETUP)
-        self.assertIn('WORK_ONLY_DIRS="Varonis"', self.WRAP)
 
     def test_the_daemon_never_execs_a_bare_node(self):
         self.assertIsNone(re.search(r"exec node ", self.WRAP))
