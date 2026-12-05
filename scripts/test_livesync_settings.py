@@ -713,6 +713,41 @@ class RemoteTweaksTest(unittest.TestCase):
         self.assertEqual(rc, 4, err)
         self.assertFalse(self.box.settings().exists())
 
+    def fields_with_obfuscation(self, value):
+        base = [e for e in self.fields if e.get("label") != "path_obfuscation"]
+        return base + [{"label": "path_obfuscation", "value": value}]
+
+    def test_declared_path_obfuscation_matches_server_and_is_written(self):
+        # 1Password (trusted) declares the vault obfuscated: the server must agree.
+        self.fields = self.fields_with_obfuscation("true")
+        self.serve({"usePathObfuscation": True})
+        rc, _, err = self.render()
+        self.assertEqual(rc, 0, err)
+        self.assertIs(self.settings()["usePathObfuscation"], True)
+
+    def test_declared_path_obfuscation_still_refuses_a_different_server_value(self):
+        self.fields = self.fields_with_obfuscation("true")
+        self.serve({"usePathObfuscation": False})
+        rc, _, err = self.render()
+        self.assertEqual(rc, 4, err)
+        self.assertIn("usePathObfuscation", err)
+        self.assertFalse(self.box.settings().exists())
+
+    def test_declared_path_obfuscation_without_remote_tweaks_is_still_written(self):
+        self.fields = self.fields_with_obfuscation("TRUE")
+        rc, _, err = self.render("--no-remote-tweaks")
+        self.assertEqual(rc, 0, err)
+        self.assertIs(self.settings()["usePathObfuscation"], True)
+
+    def test_invalid_path_obfuscation_value_is_a_usage_error(self):
+        for value in ("yes", "1", "", 7):
+            self.fields = self.fields_with_obfuscation(value)
+            self.serve({})
+            rc, _, err = self.render()
+            self.assertEqual(rc, 2, (value, err))
+            self.assertIn("path_obfuscation", err)
+            self.assertFalse(self.box.settings().exists())
+
     def test_encryption_model_with_encrypt_true_and_server_encrypt_true_is_fine(self):
         self.serve({"encrypt": True, "encryptInternalMetadata": True, "E2EEAlgorithm": "v2",
                     "usePathObfuscation": False})
