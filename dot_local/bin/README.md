@@ -998,9 +998,8 @@ Other clones of the repository:
 `vault-git-backup --readonly-clone <path>` (Linux; on macOS
 `git -C <path> remote set-url --push origin DISABLED`). On an Obsidian clone,
 copy `data.json` and `workspace*.json` aside before the first `git pull` (the
-`.obsidian` policy only commits what is safe) and put them back afterwards. The
-`Varonis/` folder is a guard: a daemon refuses to start (code 4) while it exists
-in a mirrored vault, and the backup refuses it.
+`.obsidian` policy only commits what is safe) and put them back afterwards. Work notes
+may live in the Jsoyer vault: they are synced and backed up like the rest.
 
 **Hosts without chezmoi (headless, e.g. a CT).**
 

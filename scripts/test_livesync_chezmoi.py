@@ -1006,7 +1006,6 @@ class ReadmeAndCi(unittest.TestCase):
             "--force",
             "vault-git-backup init",
             "--readonly-clone",
-            "Varonis/",
             "Syncthing",
             "linger",
             "chezmoi.toml",

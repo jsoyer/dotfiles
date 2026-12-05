@@ -12,7 +12,7 @@
 #                   lock, run the command, then start the unit again (also on error, INT,
 #                   TERM); exit 2 when the instance has no unit. Without systemctl: no effect.
 #   Reserved to the systemd unit (refused with exit 2 when $INVOCATION_ID is empty):
-#   --daemon-exec   refuse (exit 4) a work-only folder in the vault, a Syncthing folder, or an
+#   --daemon-exec   refuse (exit 4) a Syncthing folder, or an
 #                   existing database with an empty vault; take the instance lock, then exec
 #                   the daemon (the lock keeps the daemon pid)
 #   --alert-on-exit ExecStopPost: one agent-alert per 6 h and instance when $SERVICE_RESULT
@@ -51,8 +51,6 @@ set -u
 umask 077
 
 SELF="livesync"
-# Folders that must never reach a mirrored vault (shared with livesync-setup and vault-git-backup).
-WORK_ONLY_DIRS="Varonis"
 LIB="$HOME/.local/lib/livesync-cli"
 STATE="$HOME/.local/state/livesync-cli"
 CONF="$HOME/.config/livesync-cli"
@@ -278,15 +276,6 @@ db_is_empty() {
   [ -z "$(find "$1" -type f 2>/dev/null | head -n 1)" ]
 }
 
-# prints the first work-only folder present in the vault
-work_only_dir() {
-  local d
-  for d in $WORK_ONLY_DIRS; do
-    if [ -e "$1/$d" ] || [ -L "$1/$d" ]; then printf '%s' "$d"; return 0; fi
-  done
-  return 1
-}
-
 # prints the directory holding a .stfolder: the vault or a parent up to $HOME included
 syncthing_root() {
   local d="$1" p
@@ -317,10 +306,6 @@ daemon_exec() {
   [ -n "$E_VAULT" ] || { warn "no vault in instance.env: refused"; exit 4; }
   case "$E_VAULT" in /*) ;; *) warn "the vault must be an absolute path: refused"; exit 4 ;; esac
   case "$E_INTERVAL" in *[!0-9]*) warn "LIVESYNC_INTERVAL must be a number of seconds: refused"; exit 4 ;; esac
-  if w="$(work_only_dir "$E_VAULT")"; then
-    warn "dossier de travail $w/ dans le coffre : démon refusé (retirer le dossier du coffre et de la base locale, terminer le sprint 0, spec U16)"
-    exit 4
-  fi
   if w="$(syncthing_root "$E_VAULT")"; then
     warn "dossier Syncthing (.stfolder dans $w) : deux synchroniseurs, démon refusé"; exit 4
   fi
