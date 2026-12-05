@@ -37,7 +37,7 @@ The expected items and fields are listed in [ONEPASSWORD_ITEMS.md](ONEPASSWORD_I
 
 | Kind | Agent install | Prerequisites on the host |
 |------|---------------|---------------------------|
-| `chezmoi-linux` | chezmoi (`run_onchange_install-fleet-agent`) | passwordless sudo for the `sysup` commands (`/etc/sudoers.d/sysup`, `run_always_install-sudoers-sysup`), `~/.local/bin/sysup`, `op` signed in at apply time so the master keys are written |
+| `chezmoi-linux` | chezmoi (`run_onchange_after_install-fleet-agent`) | passwordless sudo for the `sysup` commands (`/etc/sudoers.d/sysup`, `run_always_install-sudoers-sysup`), `~/.local/bin/sysup`, `op` signed in at apply time so the master keys are written |
 | `proxmox` (`multibox`) | chezmoi, same as above | same; agent detects `pveversion`; `critical: true` |
 | `guardian` | chezmoi, same as above | same; updated only if the rest of its site is healthy |
 | `omv` | `fleet bootstrap HOST --user U --apply` | first bootstrap needs root or NOPASSWD sudo; `omv-upgrade` present |
@@ -73,7 +73,7 @@ and only if the kind is `opnsense` or `proxmox` (the validator enforces it).
 
 ### What the chezmoi script does (Linux)
 
-`.chezmoiscripts/03-configure/run_onchange_install-fleet-agent.sh.tmpl`: installs the
+`.chezmoiscripts/03-configure/run_onchange_after_install-fleet-agent.sh.tmpl`: installs the
 agent root-owned, enables lingering, and rewrites the `fleet-master-*` lines of
 `~/.ssh/authorized_keys`. See `docs/CHEZMOISCRIPTS.md`. It never fails `chezmoi apply`
 (exit 0 everywhere) but is **not retried** after a deferral (see limitations).
@@ -541,7 +541,7 @@ Nothing below has been done by the code.
   `upgrade` state, to be confirmed on the real box (firmware endpoints are named
   constants). Major releases are never applied. Home Assistant Core failure is
   reported `failed` (not `degraded`) and blocks the OS update.
-- `run_onchange_install-fleet-agent` is not retried after a deferred `exit 0` (sudo
+- `run_onchange_after_install-fleet-agent` is not retried after a deferred `exit 0` (sudo
   needs a password, `op` missing...). Replay with
   `chezmoi state delete-bucket --bucket=scriptState && chezmoi apply` (replays other
   one-shot scripts too).
