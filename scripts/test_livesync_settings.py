@@ -579,9 +579,11 @@ class _Couch(http.server.BaseHTTPRequestHandler):
     status = 200
     body = b"{}"
     requests = []
+    agents = []
 
     def do_GET(self):
         type(self).requests.append((self.path, self.headers.get("Authorization")))
+        type(self).agents.append(self.headers.get("User-Agent"))
         self.send_response(type(self).status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -618,6 +620,16 @@ class RemoteTweaksTest(unittest.TestCase):
 
     def settings(self):
         return json.loads(self.box.settings().read_text())
+
+    def test_requests_send_an_explicit_user_agent(self):
+        # Cloudflare's bot rules block the default "Python-urllib/x" agent (error 1010).
+        _Couch.agents[:] = []
+        self.serve({})
+        rc, _, err = self.render()
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(_Couch.agents, "no request seen")
+        for ua in _Couch.agents:
+            self.assertTrue(ua and ua.startswith("livesync-settings/"), ua)
 
     def test_preferred_values_are_adopted_whitelist_only(self):
         self.serve({"chunkSplitterVersion": "v3-rabin-karp", "hashAlg": "sha1", "customChunkSize": 50,
