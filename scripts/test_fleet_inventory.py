@@ -225,13 +225,13 @@ class ShippedInventory(unittest.TestCase):
     def test_hosts_without_chezmoi_are_tagged_and_keep_their_kind(self):
         hosts = inv.load_inventory(str(FLEET_YML))["hosts"]
         tagged = sorted(a for a, h in hosts.items() if inv.has_no_chezmoi(h))
-        self.assertEqual(tagged, ["REDACTED-HOST", "REDACTED-HOST", "REDACTED-HOST", "REDACTED-HOST",
-                                  "REDACTED-HOST"])
+        self.assertEqual(tagged, ["REDACTED-HOST", "REDACTED-HOST", "REDACTED-HOST", "REDACTED-HOST"])
         self.assertEqual(hosts["REDACTED-HOST"]["kind"], "proxmox")
         self.assertTrue(hosts["REDACTED-HOST"]["critical"])
         self.assertEqual(hosts["REDACTED-HOST"]["kind"], "guardian")
         self.assertIn("infra", hosts["REDACTED-HOST"]["tags"])
-        self.assertIn("no-connect", hosts["REDACTED-HOST"]["tags"])
+        # CI runner runs third-party code: kept out of fleet entirely.
+        self.assertNotIn("REDACTED-HOST", hosts)
 
     def test_guardians_and_bbh_network_are_not_critical(self):
         hosts = inv.load_inventory(str(FLEET_YML))["hosts"]

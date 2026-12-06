@@ -281,11 +281,13 @@ Tagged hosts and their bootstrap (dry run first, then `--apply`; run from a mast
 ```bash
 fleet bootstrap REDACTED-HOST --user jeromesoyer            # proxmox, critical: true kept
 fleet bootstrap REDACTED-HOST --user jeromesoyer       # chezmoi-linux
-fleet bootstrap REDACTED-HOST --user runner               # chezmoi-linux, also no-connect
 fleet bootstrap REDACTED-HOST --user dietpi         # guardian (canary), site health kept
 fleet bootstrap REDACTED-HOST --user dietpi         # guardian, site health kept
 # review the output, then the same command with --apply, and `fleet check HOST`
 ```
+
+`REDACTED-HOST` is not in `fleet.yml` on purpose: it runs third-party CI code, so it gets
+no agent, no sudo rule and no Connect token, and is updated outside fleet.
 
 Prerequisites: the `--user` account exists, is root or has NOPASSWD sudo for the first run
 (check with `ssh HOST sudo -n true`; DietPi's `dietpi` account usually has it; elsewhere add a
