@@ -460,5 +460,79 @@ class BootstrapCauses(appliances.BootstrapBase):
         self.assertEqual(self.calls(), [])
 
 
+class SshCauses(appliances.BootstrapBase):
+    """An ssh that fails on its own (rc 255) is not "program not found on the target"."""
+
+    KH = Path("/nonexistent/known_hosts")
+
+    def resolve(self, rc, out="", err=""):
+        def run(cmd, timeout):
+            return rc, out, err
+        return bootstrap.resolve_remote_paths(run, {}, self.KH, "pi@REDACTED-HOST", ["omv-upgrade"], {})
+
+    def test_rc255_is_an_ssh_failure_with_cause_and_next(self):
+        with self.assertRaises(bootstrap.BootstrapError) as cm:
+            self.resolve(255, "", "Host key verification failed.\n")
+        msg = str(cm.exception)
+        self.assertIn("ssh to pi@REDACTED-HOST failed (rc 255): Host key verification failed.", msg)
+        self.assertIn("Next: reproduce with `ssh -o BatchMode=yes", msg)
+        self.assertIn("pi@REDACTED-HOST true", msg)
+        self.assertNotIn("not found", msg)
+        self.assertNotIn("fleet bootstrap:", msg)
+        self.assertNotIn("\n", msg)
+
+    def test_stderr_cause_is_one_sanitized_capped_line(self):
+        evil = "\x1b[31mdenied\x07 " + "x" * 300 + "\nsecond line SECRET"
+        with self.assertRaises(bootstrap.BootstrapError) as cm:
+            self.resolve(255, "", evil)
+        msg = str(cm.exception)
+        self.assertNotIn("\x1b", msg)
+        self.assertNotIn("\x07", msg)
+        self.assertNotIn("SECRET", msg)
+        self.assertNotIn("\n", msg)
+        self.assertLess(len(msg), 500)
+
+    def test_rc255_without_stderr_still_says_ssh_failed(self):
+        with self.assertRaises(bootstrap.BootstrapError) as cm:
+            self.resolve(255)
+        self.assertIn("ssh to pi@REDACTED-HOST failed (rc 255): no ssh output", str(cm.exception))
+
+    def test_missing_program_keeps_not_found_and_gets_next(self):
+        for rc, out in ((1, ""), (0, ""), (0, "relative/omv-upgrade\n")):
+            with self.assertRaises(bootstrap.BootstrapError, msg=(rc, out)) as cm:
+                self.resolve(rc, out)
+            msg = str(cm.exception)
+            self.assertIn("omv-upgrade not found on the target (command -v)", msg)
+            self.assertIn("Next: install it there, or pass --path omv-upgrade=/abs/path", msg)
+
+    def test_other_nonzero_rc_reports_the_status_and_first_stderr_line(self):
+        with self.assertRaises(bootstrap.BootstrapError) as cm:
+            self.resolve(127, "", "sh: 1: command: not found\nmore")
+        msg = str(cm.exception)
+        self.assertIn("command -v omv-upgrade on the target failed (rc 127): sh: 1: command: not found", msg)
+        self.assertIn("Next:", msg)
+        self.assertNotIn("more", msg)
+
+    def test_found_program_still_resolves(self):
+        self.assertEqual(self.resolve(0, "/usr/sbin/omv-upgrade\n"), {"omv-upgrade": "/usr/sbin/omv-upgrade"})
+
+    def test_verify_step_rc255_is_an_ssh_failure(self):
+        def run(cmd, timeout):
+            return 255, "", "Permission denied (publickey).\n"
+        with self.assertRaises(bootstrap.BootstrapError) as cm:
+            bootstrap.verify_trusted(run, {}, self.KH, "pi@h", ["/usr/sbin/x"])
+        self.assertIn("ssh to pi@h failed (rc 255): Permission denied (publickey).", str(cm.exception))
+
+    def test_main_prints_the_ssh_failure_once_with_a_single_prefix(self):
+        script = self.tmp / "ssh-fail"
+        script.write_text("#!/usr/bin/env bash\necho 'Host key verification failed.' >&2\nexit 255\n")
+        script.chmod(0o755)
+        rc, out, err = self.boot(["omv1", "--user", "pi"], env={"FLEET_SSH": str(script)})
+        self.assertEqual(rc, 2)
+        self.assertIn("fleet bootstrap: ssh to pi@omv1 failed (rc 255): Host key verification failed.", err)
+        self.assertNotIn("fleet bootstrap: fleet bootstrap:", err)
+        self.assertNotIn("not found on the target", err)
+
+
 if __name__ == "__main__":
     unittest.main()
