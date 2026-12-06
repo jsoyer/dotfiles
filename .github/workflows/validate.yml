@@ -87,7 +87,9 @@ jobs:
       - name: Fleet unit tests
         run: |
           python3 -m unittest \
+            scripts/test_fleet_agent.py \
             scripts/test_fleet_inventory.py \
+            scripts/test_fleet_pull.py \
             scripts/test_fleet_selector.py \
             scripts/test_fleet_report.py \
             scripts/test_fleet_windows_contract.py \
