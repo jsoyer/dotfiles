@@ -1,0 +1,5 @@
+# Console keys: public keys of workstations that open an interactive SSH shell on the fleet
+# masters (to run `fleet` there unattended). One per line: <alias> <ssh-ed25519> <base64-blob>.
+# Applied ONLY on the masters by run_onchange_after_install-fleet-console-keys (never removes
+# other authorized_keys lines). Public keys only. See docs/FLEET.md "Console keys".
+REDACTED-HOST ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBCXp5pBdHoxVQNS0T2gyOT7N4swsTpCTpBdZhaCj3Qk
