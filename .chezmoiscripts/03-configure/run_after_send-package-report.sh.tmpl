@@ -17,7 +17,8 @@ if [ -n "$PY" ] && [ -r "$LIB" ]; then
   mkdir -p "$STATE" 2>/dev/null || true
   "$PY" -I "$LIB" send >"$STATE/send.log" 2>&1 </dev/null &
   worker=$!
-  ( sleep "$LIMIT"; kill "$worker" 2>/dev/null; sleep 2; kill -9 "$worker" 2>/dev/null ) >/dev/null 2>&1 &
+  ( sleep "$LIMIT" & nap=$!; trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    wait "$nap"; kill "$worker" 2>/dev/null; sleep 2; kill -9 "$worker" 2>/dev/null ) >/dev/null 2>&1 &
   watchdog=$!
   wait "$worker" 2>/dev/null
   kill "$watchdog" 2>/dev/null

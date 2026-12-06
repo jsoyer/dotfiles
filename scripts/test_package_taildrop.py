@@ -244,8 +244,8 @@ class ReceiveTests(Base):
         rc, log = self.run_cmd("receive")
         self.assertEqual(rc, 0)
         self.assertEqual(list(self.dest.iterdir()) if self.dest.exists() else [], [])
-        self.assertFalse((self.home / "Downloads").exists())  # discarded, not kept
-        self.assertEqual(log.count("discarded"), 5)
+        self.assertEqual(len(list((self.home / "Downloads").iterdir())), 5)  # kept, never deleted
+        self.assertEqual(log.count("invalid report"), 5)
 
     def test_other_files_go_to_downloads_without_overwrite(self):
         down = self.home / "Downloads"
@@ -260,6 +260,48 @@ class ReceiveTests(Base):
         self.drop("photo.jpg", b"third")
         self.run_cmd("receive")
         self.assertEqual((down / "photo-3.jpg").read_bytes(), b"third")
+
+    def test_invalid_report_is_kept_in_downloads_not_deleted(self):
+        self.drop("junk.package-report.json", "{not json")
+        self.run_cmd("receive")
+        self.assertEqual((self.home / "Downloads/junk.package-report.json").read_bytes(), b"{not json")
+        self.assertEqual(list((self.home / ".local/state/fleet/taildrop-staging").iterdir()), [])
+
+    def test_stored_name_comes_from_the_validated_stem(self):
+        self.drop("Laptop.package-report.json", report(hostname="LAPTOP"))
+        self.run_cmd("receive")
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir()), ["laptop.json"])
+
+    def test_failed_copy_removes_partial_and_keeps_source(self):
+        import shutil as sh
+        self.drop("big.bin", b"x" * 10)
+        real = sh.copyfileobj
+
+        def boom(fin, fout, *a):
+            fout.write(b"part")
+            raise OSError("disk full")
+        td.shutil.copyfileobj = boom
+        try:
+            self.run_cmd("receive")
+        finally:
+            td.shutil.copyfileobj = real
+        down = self.home / "Downloads"
+        self.assertEqual(list(down.iterdir()), [])
+        self.assertTrue((self.home / ".local/state/fleet/taildrop-staging/big.bin").exists())
+        self.run_cmd("receive")      # retry succeeds, no -N copies
+        self.assertEqual(sorted(p.name for p in down.iterdir()), ["big.bin"])
+
+    def test_symlinks_are_refused(self):
+        target = self.tmp / "secret.txt"
+        target.write_text("secret")
+        staging = self.home / ".local/state/fleet/taildrop-staging"
+        staging.mkdir(parents=True)
+        (staging / "evil.package-report.json").symlink_to(target)
+        with self.assertRaises(OSError):
+            td._open_regular(staging / "evil.package-report.json")
+        self.run_cmd("receive")
+        self.assertFalse((self.home / "Downloads").exists() and list((self.home / "Downloads").iterdir()))
+        self.assertEqual(target.read_text(), "secret")
 
     def test_downloads_is_created(self):
         self.drop("a.txt", b"x")
@@ -310,6 +352,7 @@ class WrapperScriptTests(unittest.TestCase):
         self.assertIn("WaitForExit", ps)
         self.assertIn("exit 0", ps)
         self.assertRegex(ps, r"(?s)try\s*\{.*\}\s*catch\s*\{")
+        self.assertIn('trap', sh)  # the watchdog's sleep is killed with it
         self.assertNotRegex(ps, r"\$ErrorActionPreference\s*=\s*['\"]Stop")  # or caught by the try
 
 

@@ -55,16 +55,28 @@ def is_tailnet_ip(text: str) -> bool:
     return any(ip.version == net.version and ip in net for net in TAILNET_NETS)
 
 
+def magicdns_suffix(status: Dict[str, Any]) -> str:
+    """The tailnet's MagicDNS suffix from the same status (CurrentTailnet, else the legacy top-level key)."""
+    current = status.get("CurrentTailnet")
+    raw = (current.get("MagicDNSSuffix") if isinstance(current, dict) else None) or status.get("MagicDNSSuffix")
+    return str(raw or "").strip(".").lower()
+
+
 def find_peer(status: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
-    """The tailscale entry whose MagicDNS label is exactly ``name`` (HostName alone is not enough)."""
+    """The tailscale entry whose full MagicDNS name is ``<name>.<this tailnet's suffix>``.
+
+    Label alone is not enough: a node shared in from another tailnet could carry the same label.
+    No suffix in the status, or more than one match, gives None (refused)."""
+    suffix = magicdns_suffix(status)
+    if not suffix:
+        return None
     entries = list((status.get("Peer") or {}).values())
     if isinstance(status.get("Self"), dict):
         entries.append(status["Self"])
-    for entry in entries:
-        dns = str(entry.get("DNSName") or "").rstrip(".")
-        if dns and dns.split(".")[0].lower() == name.lower():
-            return entry
-    return None
+    wanted = ("%s.%s" % (name, suffix)).lower()
+    found = [e for e in entries if isinstance(e, dict)
+             and str(e.get("DNSName") or "").rstrip(".").lower() == wanted]
+    return found[0] if len(found) == 1 else None
 
 
 def peer_address(entry: Dict[str, Any]) -> Optional[str]:
@@ -102,7 +114,7 @@ def pin_one(name: str, peers: Dict[str, Any], kh: Path, run: bootstrap.Runner,
     if entry is not None and not entry.get("Online"):
         return ("known", "") if entries else ("offline", "")
     if entry is None:
-        return ("known", "") if entries else ("failed", "refused: no tailscale peer with this MagicDNS name")
+        return ("known", "") if entries else ("failed", "ambiguous-or-missing: no unique tailscale peer with this MagicDNS name")
     address = peer_address(entry)
     if address is None:
         return "failed", "refused: no tailnet address"
@@ -110,7 +122,10 @@ def pin_one(name: str, peers: Dict[str, Any], kh: Path, run: bootstrap.Runner,
         line = bootstrap.scan_host_key(run, env, address, label=name, timeout=SCAN_TIMEOUT)
     except bootstrap.BootstrapError:
         return ("known", "") if entries else ("failed", "no ed25519 host key answered")
-    _, keytype, blob = line.split(" ")
+    parts = line.split()
+    if len(parts) != 3 or parts[1] != KEYTYPE:
+        return "failed", "bad-scan"
+    keytype, blob = parts[1], parts[2]
     if has_ed:
         return ("known", "") if (keytype, blob) in entries else (
             "mismatch", "scanned key differs from the pinned one, nothing written")

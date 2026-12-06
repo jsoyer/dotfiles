@@ -71,7 +71,8 @@ def peer(label, online=True, ip=None, dns=None):
 
 
 def status(*peers):
-    out = {"Peer": dict(("k%d" % i, p) for i, p in enumerate(peers)), "Self": peer("alpha")}
+    out = {"Peer": dict(("k%d" % i, p) for i, p in enumerate(peers)), "Self": peer("alpha"),
+           "CurrentTailnet": {"MagicDNSSuffix": TAILNET}}
     return out
 
 
@@ -177,6 +178,48 @@ class PinKeysTests(unittest.TestCase):
         self.assertIn("failed", out)
         self.assertEqual(self.scans, [])
         self.assertFalse(self.kh.exists())
+
+    def test_shared_in_node_from_another_tailnet_is_never_pinned(self):
+        other = peer("gamma")
+        other["DNSName"] = "gamma.other-tailnet.ts.net."
+        self.ts = status(peer("alpha"), other)
+        self.scanned[IPS["gamma"]] = self.blob1
+        rc, out, _ = self.go("gamma")
+        self.assertIn("failed", out)
+        self.assertEqual(self.scans, [])
+        self.assertFalse(self.kh.exists())
+
+    def test_ambiguous_peer_is_refused(self):
+        self.ts = status(peer("alpha"), peer("gamma"), peer("gamma", ip="100.64.0.77"))
+        self.scanned[IPS["gamma"]] = self.blob1
+        rc, out, _ = self.go("gamma")
+        self.assertIn("failed", out)
+        self.assertIn("ambiguous", out)
+        self.assertEqual(self.scans, [])
+        self.assertFalse(self.kh.exists())
+
+    def test_missing_magicdns_suffix_is_refused(self):
+        del self.ts["CurrentTailnet"]
+        self.scanned[IPS["gamma"]] = self.blob1
+        rc, out, _ = self.go("gamma")
+        self.assertIn("failed", out)
+        self.assertEqual(self.scans, [])
+
+    def test_malformed_scan_line_is_bad_scan_without_traceback_or_lock_leak(self):
+        orig = pin_keys.bootstrap.scan_host_key
+        self.addCleanup(setattr, pin_keys.bootstrap, "scan_host_key", orig)
+        pin_keys.bootstrap.scan_host_key = lambda *a, **k: "gamma ssh-ed25519"
+        rc, out, err = self.go("gamma")
+        self.assertEqual(rc, 0)
+        self.assertIn("bad-scan", out)
+        self.assertNotIn("Traceback", out + err)
+        self.assertFalse(self.kh.exists())
+        import fcntl
+        fd = os.open(str(self.kh) + ".fleet-lock", os.O_RDWR | os.O_CREAT, 0o600) \
+            if Path(str(self.kh) + ".fleet-lock").exists() else None
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if leaked
+            os.close(fd)
 
     def test_non_tailnet_address_is_never_scanned(self):
         self.ts = status(peer("alpha"), peer("gamma", ip=IPS["outside"]))
