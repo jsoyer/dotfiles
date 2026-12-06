@@ -66,6 +66,18 @@ for config_file in "${HOME}"/.bash/*.bash; do
   [[ -f "${config_file}" ]] && source "${config_file}"
 done
 
+# BEGIN github-token-guard
+# GITHUB_TOKEN / GH_TOKEN must not override the `gh auth login` keyring login for
+# gh and git. Older secrets files (or shells and tmux servers started before the
+# generator stopped exporting it) may still carry the limited read-only PAT that
+# now only feeds HOMEBREW_GITHUB_API_TOKEN: drop it only when it is that same PAT.
+# A different value exported by hand is kept. Fork-free.
+if [[ -n "${HOMEBREW_GITHUB_API_TOKEN:-}" ]]; then
+  [[ "${GITHUB_TOKEN:-}" == "$HOMEBREW_GITHUB_API_TOKEN" ]] && unset GITHUB_TOKEN
+  [[ "${GH_TOKEN:-}" == "$HOMEBREW_GITHUB_API_TOKEN" ]] && unset GH_TOKEN
+fi
+# END github-token-guard
+
 # Toolbox alias (for Linux)
 {{- if eq .chezmoi.os "linux" }}
 alias tbx='/usr/bin/toolbox run zsh'

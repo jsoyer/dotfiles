@@ -52,6 +52,9 @@ jobs:
       - name: Generated configurations preserve previous files
         run: python3 scripts/test_generated_config.py
 
+      - name: GITHUB_TOKEN never overrides the gh keyring login
+        run: python3 scripts/test_github_token_guard.py
+
       - name: omp and herdr use official one-liners
         run: python3 scripts/test_omp_herdr_scope.py
 

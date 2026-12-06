@@ -156,9 +156,10 @@ if [[ -z "${MISE:-}" ]]; then
 fi
 
 # Rate limits for the aqua/github backends. Token is never printed.
-if [[ -z "${GITHUB_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
-    GITHUB_TOKEN="$(gh auth token 2>/dev/null || true)"
-    [[ -n "$GITHUB_TOKEN" ]] && export GITHUB_TOKEN
+# MISE_GITHUB_TOKEN wins over GITHUB_TOKEN in mise; GITHUB_TOKEN is never exported.
+if [[ -z "${MISE_GITHUB_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
+    MISE_GITHUB_TOKEN="$(gh auth token 2>/dev/null || true)"
+    [[ -n "$MISE_GITHUB_TOKEN" ]] && export MISE_GITHUB_TOKEN
 fi
 
 echo "mise: installing tools from ~/.config/mise/config.toml ($MISE)"
