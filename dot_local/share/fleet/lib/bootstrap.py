@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
-"""``fleet bootstrap <host>``: install the fleet agent on an OMV or PiKVM box, outside chezmoi.
+"""``fleet bootstrap <host>``: install the fleet agent outside chezmoi.
+
+Targets: OMV and PiKVM boxes, and Debian-family hosts (Debian, DietPi, Proxmox VE) of kind
+chezmoi-linux, proxmox or guardian that carry ``tags: [no-chezmoi]`` in fleet.yml (the
+"apt" profile). A chezmoi-linux / proxmox / guardian host without that tag is refused: chezmoi
+installs its agent.
 
 What it installs on the target (spec sections 10 and 12):
   * /usr/local/libexec/fleet-agent  root:root 0755
+  * apt profile only: /usr/local/libexec/fleet-apt-upgrade  root:root 0755 (apt update,
+    dist-upgrade, autoremove; takes no argument). It replaces sysup on hosts without chezmoi.
   * authorized_keys lines  ``restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 ...``
     (public keys of the masters, read from 1Password)
   * a sudoers fragment for the ``kind``: the CLOSED list of section 10, nothing else
         omv    omv-upgrade, systemctl reboot
         pikvm  rw, ro, pikvm-update, /usr/local/bin/cloudflared update,
                systemctl restart cloudflared, systemctl reboot
+        apt    /usr/local/libexec/fleet-apt-upgrade, systemctl reboot
     Absolute paths are resolved with ``command -v`` ON THE TARGET, the fragment is
     validated with ``visudo -cf`` (here, and again on the target) and ``:`` ``=`` ``,``
     ``\\`` are escaped as sudoers requires.
@@ -60,6 +68,9 @@ SUDOERS_DEST = "/etc/sudoers.d/fleet-agent"
 FORCED = 'restrict,command="%s"' % AGENT_DEST
 OP_ITEM = "op://Infra/Fleet"
 CLOUDFLARED = "/usr/local/bin/cloudflared"
+APT_HELPER_DEST = "/usr/local/libexec/fleet-apt-upgrade"
+APT_HELPER_STAGE = "/usr/local/libexec/.fleet-apt-upgrade.new"   # dotted name: never live
+APT_HELPER_SOURCE = "fleet-apt-upgrade.sh"                        # next to fleet-agent.sh
 # Same search path as the agent itself, so both resolve to the same absolute path.
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -73,7 +84,12 @@ CLOSED_LIST: Dict[str, List[Tuple[str, Tuple[str, ...]]]] = {
         ("systemctl", ("restart", "cloudflared")),
         ("systemctl", ("reboot",)),
     ],
+    # Hosts tagged no-chezmoi: the helper installed by this bootstrap (fixed path, root-owned,
+    # verified by sha256 before it goes live), no argument allowed.
+    "apt": [(APT_HELPER_DEST, ()), ("systemctl", ("reboot",))],
 }
+# Programs that must exist (resolved and ownership-checked on the target) without being granted.
+REQUIRED_ONLY: Dict[str, List[str]] = {"apt": ["apt-get"]}
 # Non-interactive apt inside omv-upgrade (no extra command). The agent exports DEBIAN_FRONTEND
 # and NEEDRESTART_MODE, but sudo resets the environment: this `env_keep` limited to the
 # omv-upgrade command (together with `!requiretty` for the account) is what lets them through.
@@ -134,6 +150,20 @@ def programs_needed(kind: str) -> List[str]:
         if "/" not in program and program not in seen:
             seen.append(program)
     return seen
+
+
+def profile_for(host: Dict[str, Any]) -> str:
+    """The bootstrap profile of a host (key of CLOSED_LIST), or BootstrapError when it has none."""
+    kind = host.get("kind")
+    if kind in ("omv", "pikvm"):
+        return str(kind)
+    if kind in inv.NO_CHEZMOI_TAG_KINDS:
+        if inv.has_no_chezmoi(host):
+            return "apt"
+        raise BootstrapError("kind %s gets its agent from chezmoi; if this host has no chezmoi, add "
+                             "`%s` to its tags in fleet.yml, then rerun" % (kind, inv.NO_CHEZMOI_TAG))
+    raise BootstrapError("kind %s is not bootstrapped here (opnsense and homeassistant have no "
+                         "agent, only an API; macOS and Windows have their own procedure)" % kind)
 
 
 def render_sudoers(kind: str, user: str, paths: Dict[str, str]) -> str:
@@ -490,14 +520,17 @@ def sha256_hex(data: bytes) -> str:
 
 
 def apply_script(kind: str, masters: Sequence[str], paths: Dict[str, str], agent_sha: str,
-                 sudoers_sha: str) -> str:
+                 sudoers_sha: str, helper_sha: Optional[str] = None) -> str:
     """POSIX sh run ON the target. Stage + verify everything, rename at the very end (nothing
-    live changes before). PiKVM: all inside one rw window, ro restored by trap."""
+    live changes before). PiKVM: all inside one rw window, ro restored by trap. apt profile:
+    the helper (``helper_sha``) is staged, verified and renamed like the agent, before it."""
     for master in masters:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", master):
             raise BootstrapError("unsafe master name")
     if not SHA256.fullmatch(agent_sha or "") or not SHA256.fullmatch(sudoers_sha or ""):
         raise BootstrapError("bad sha256")
+    if (kind == "apt") != bool(helper_sha) or (helper_sha and not SHA256.fullmatch(helper_sha)):
+        raise BootstrapError("bad helper sha256")
     q = shlex.quote
     # first bootstrap needs root or NOPASSWD sudo: `sudo -n` fails fast, never waits for a password
     out = ["#!/bin/sh", "set -eu", 'D="$(cd "$(dirname "$0")" && pwd)"',
@@ -516,6 +549,15 @@ def apply_script(kind: str, masters: Sequence[str], paths: Dict[str, str], agent
         '$SUDO install -o root -g root -m 0755 "$D/fleet-agent" %s' % q(AGENT_STAGE),
         'GOT=$($SUDO sha256sum %s | cut -d" " -f1)' % q(AGENT_STAGE),
         '[ "$GOT" = %s ] || { echo "fleet-bootstrap: agent sha256 mismatch" >&2; exit 1; }' % agent_sha,
+    ]
+    if helper_sha:
+        out += [
+            '$SUDO install -o root -g root -m 0755 "$D/fleet-apt-upgrade" %s' % q(APT_HELPER_STAGE),
+            'GOT=$($SUDO sha256sum %s | cut -d" " -f1)' % q(APT_HELPER_STAGE),
+            '[ "$GOT" = %s ] || { echo "fleet-bootstrap: helper sha256 mismatch" >&2; exit 1; }'
+            % helper_sha,
+        ]
+    out += [
         '$SUDO install -o root -g root -m 0440 "$D/fleet-sudoers" %s' % q(SUDOERS_STAGE),
         'GOT=$($SUDO sha256sum %s | cut -d" " -f1)' % q(SUDOERS_STAGE),
         '[ "$GOT" = %s ] || { echo "fleet-bootstrap: sudoers sha256 mismatch" >&2; exit 1; }' % sudoers_sha,
@@ -531,7 +573,8 @@ def apply_script(kind: str, masters: Sequence[str], paths: Dict[str, str], agent
                    "mv \"$D/ak.tmp\" \"$D/ak.new\"" % master)
     out += ['cat "$D/authorized.lines" >> "$D/ak.new"',
             'cp "$D/ak.new" "$AK.fleet-new" && chmod 600 "$AK.fleet-new"',
-            # --- commit: renames only, at the very end
+            # --- commit: renames only, at the very end (the helper before the rule that grants it)
+            ] + (['$SUDO mv -f %s %s' % (q(APT_HELPER_STAGE), q(APT_HELPER_DEST))] if helper_sha else []) + [
             '$SUDO mv -f %s %s' % (q(AGENT_STAGE), q(AGENT_DEST)),
             '$SUDO mv -f %s %s' % (q(SUDOERS_STAGE), q(SUDOERS_DEST)),
             'mv -f "$AK.fleet-new" "$AK"',
@@ -616,7 +659,7 @@ def main(
     argv: Sequence[str], env: Optional[Dict[str, str]] = None, run: Optional[Runner] = None,
     confirm: Optional[Callable[[str], bool]] = None, op: Optional[Callable[[List[str]], str]] = None,
     out: Any = None, err: Any = None, agent_path: Optional[str] = None,
-    preflight: Optional[Preflight] = None,
+    preflight: Optional[Preflight] = None, helper_path: Optional[str] = None,
 ) -> int:
     """``preflight`` (seam): () -> None when 1Password is usable, else (cause, next command).
 
@@ -639,7 +682,8 @@ def main(
     confirm = confirm or tty_confirm
     workdir = Path(tempfile.mkdtemp(prefix="fleet-bootstrap-"))
     try:
-        return _bootstrap(args, env, run, confirm, op, out, err, workdir, agent_path, preflight, probe)
+        return _bootstrap(args, env, run, confirm, op, out, err, workdir, agent_path, preflight, probe,
+                          helper_path)
     except BootstrapError as exc:
         err.write("fleet bootstrap: %s\n" % exc)
         return 2
@@ -650,7 +694,7 @@ def main(
 def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
                confirm: Callable[[str], bool], op: Callable[[List[str]], str], out: Any, err: Any,
                workdir: Path, agent_path: Optional[str], preflight: Optional[Preflight] = None,
-               probe: Optional[Dict[str, bool]] = None) -> int:
+               probe: Optional[Dict[str, bool]] = None, helper_path: Optional[str] = None) -> int:
     fleet_dir = env.get("FLEET_DIR") or os.path.join(
         env.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "fleet")
     try:
@@ -660,15 +704,18 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
     if args.host not in data["hosts"]:
         raise BootstrapError("unknown host")
     host = data["hosts"][args.host]
-    kind, name = host["kind"], host["tailnet_name"]
-    if kind not in CLOSED_LIST:
-        raise BootstrapError("kind %s is not bootstrapped here (chezmoi installs the agent on Linux "
-                             "kinds; opnsense and homeassistant have no agent, only an API)" % kind)
+    name = host["tailnet_name"]
+    kind = profile_for(host)          # omv | pikvm | apt (no-chezmoi Debian-family host)
     if not inv.SAFE_USER.fullmatch(args.user):
         raise BootstrapError("unsafe --user")
     agent = Path(agent_path or os.path.join(fleet_dir, "agent", "fleet-agent.sh"))
     if not agent.is_file():
         raise BootstrapError("agent script not found: %s" % agent)
+    helper: Optional[Path] = None
+    if kind == "apt":
+        helper = Path(helper_path or str(agent.parent / APT_HELPER_SOURCE))
+        if not helper.is_file():
+            raise BootstrapError("apt helper script not found: %s" % helper)
     target = "%s@%s" % (args.user, name)
     masters = list(data.get("masters") or [])
     # One preflight per run, before any key is read (and, for --apply, before any ssh work).
@@ -684,9 +731,9 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
     known.write_text(host_key + "\n", encoding="utf-8")
     kh = Path(env.get("FLEET_KNOWN_HOSTS") or os.path.expanduser("~/.ssh/known_hosts"))
     pin_known_host(kh, host_key, run, env, write=False)       # refuse early on a key mismatch
-    paths = resolve_remote_paths(run, env, known, target, programs_needed(kind) + ["visudo"],
-                                 _given_paths(args.path))
-    to_check = [paths[n] for n in programs_needed(kind) + ["visudo"]]
+    names = programs_needed(kind) + REQUIRED_ONLY.get(kind, []) + ["visudo"]
+    paths = resolve_remote_paths(run, env, known, target, names, _given_paths(args.path))
+    to_check = [paths[n] for n in names]
     if kind == "pikvm":
         to_check += [paths["rw"], paths["ro"], CLOUDFLARED]
     canonical = verify_trusted(run, env, known, target, to_check)
@@ -703,15 +750,20 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
     for line in key_messages(rows, probe_skipped=bool((probe or {}).get("skipped"))):
         err.write("fleet bootstrap: %s\n" % line)
     agent_sha = sha256_hex(agent.read_bytes())
-    script = apply_script(kind, masters, paths, agent_sha, sha256_hex(fragment.encode("utf-8")))
+    helper_sha = sha256_hex(helper.read_bytes()) if helper is not None else None
+    script = apply_script(kind, masters, paths, agent_sha, sha256_hex(fragment.encode("utf-8")), helper_sha)
     fp = fingerprint(run, env, host_key, workdir)
 
-    _show(out, "host", "%s (%s, %s) -> %s" % (args.host, kind, host["site"], target))
+    _show(out, "host", "%s (%s, %s%s) -> %s" % (args.host, host["kind"], host["site"],
+                                                ", no-chezmoi: apt profile" if kind == "apt" else "", target))
     _show(out, "host key to pin (check the fingerprint)", "%s\n%s" % (host_key, fp))
     _show(out, "sudoers fragment -> %s" % SUDOERS_DEST, fragment)
     _show(out, "visudo -cf", ("OK: " if valid else "INVALID: ") + vmsg)
     _show(out, "authorized_keys lines (forced command)", "\n".join(keys) or "(none)")
     _show(out, "agent sha256 (verified on the target before it goes live)", agent_sha)
+    if helper is not None:
+        _show(out, "apt helper -> %s (sha256 %s, verified on the target)" % (APT_HELPER_DEST, helper_sha),
+              helper.read_text(encoding="utf-8"))
     _show(out, "apply script (runs on the target)", script)
     if kind == "pikvm":
         _show(out, "PiKVM", "everything is applied inside ONE rw window; ro is restored by a trap")
@@ -730,15 +782,20 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
         err.write("fleet bootstrap: not confirmed, nothing applied\n")
         return 1
     return _apply(args, env, run, out, err, workdir, agent, script, fragment, keys, known,
-                  target, host_key, kh)
+                  target, host_key, kh, helper)
 
 
 def _apply(args: argparse.Namespace, env: Dict[str, str], run: Runner, out: Any, err: Any, workdir: Path,
            agent: Path, script: str, fragment: str,
-           keys: List[str], known: Path, target: str, host_key: str, kh: Path) -> int:
+           keys: List[str], known: Path, target: str, host_key: str, kh: Path,
+           helper: Optional[Path] = None) -> int:
     (workdir / "authorized.lines").write_text("\n".join(keys) + "\n", encoding="utf-8")
     (workdir / "apply.sh").write_text(script, encoding="utf-8")
     shutil.copyfile(str(agent), str(workdir / "fleet-agent"))
+    names = ["fleet-agent", "fleet-sudoers", "authorized.lines", "apply.sh"]
+    if helper is not None:
+        shutil.copyfile(str(helper), str(workdir / "fleet-apt-upgrade"))
+        names.insert(1, "fleet-apt-upgrade")
     rc, tmp_out, serr = run(ssh_argv(env, known, target, "mktemp -d"), 30)
     if rc == SSH_FAILED_RC:
         err.write("fleet bootstrap: %s\n" % ssh_failure(target, serr))
@@ -748,7 +805,7 @@ def _apply(args: argparse.Namespace, env: Dict[str, str], run: Runner, out: Any,
             or not remote.rsplit("/", 1)[1].strip(".")):
         err.write("fleet bootstrap: cannot create a temp dir on the target\n")
         return 2
-    files = [str(workdir / n) for n in ("fleet-agent", "fleet-sudoers", "authorized.lines", "apply.sh")]
+    files = [str(workdir / n) for n in names]
     rc, _, serr = run(scp_argv(env, known, files, target, remote), 120)
     if rc != 0:
         err.write("fleet bootstrap: copy failed (%s)\n" % " ".join(serr.split())[:120])

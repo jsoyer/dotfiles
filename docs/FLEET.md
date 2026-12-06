@@ -40,6 +40,7 @@ The expected items and fields are described in [SECRETS.md](SECRETS.md).
 | `chezmoi-linux` | chezmoi (`run_after_install-fleet-agent`) | passwordless sudo for the `sysup` commands (`/etc/sudoers.d/sysup`, `run_always_install-sudoers-sysup`), `~/.local/bin/sysup`, `op` signed in at apply time so the master keys are written |
 | `proxmox` (`REDACTED-HOST`) | chezmoi, same as above | same; agent detects `pveversion`; `critical: true` |
 | `guardian` | chezmoi, same as above | same; updated only if the rest of its site is healthy |
+| `chezmoi-linux` / `proxmox` / `guardian` with `tags: [no-chezmoi]` | `fleet bootstrap HOST --user U --apply` (apt profile, see [Hosts without chezmoi](#hosts-without-chezmoi-tag-no-chezmoi)) | Debian family (Debian, DietPi, Proxmox VE: `apt-get` present); root or NOPASSWD sudo for the first bootstrap; the kind's behaviour (critical, site health, phase 2) is unchanged |
 | `omv` | `fleet bootstrap HOST --user U --apply` | first bootstrap needs root or NOPASSWD sudo; `omv-upgrade` present |
 | `pikvm` | `fleet bootstrap HOST --user U --apply` | root or NOPASSWD sudo for the first bootstrap; `rw`, `ro`, `pikvm-update`; cloudflared at `/usr/local/bin/cloudflared` (optional) |
 | `opnsense` | none (API only) | dedicated API user (see checklist), `critical: true` |
@@ -67,6 +68,8 @@ and only if the kind is `opnsense` or `proxmox` (the validator enforces it).
    ```
 
    Then set `ssh_user:` for that host in `fleet.yml` and run `fleet check REDACTED-HOST`.
+   Linux hosts without chezmoi (tag `no-chezmoi`) are bootstrapped the same way, see
+   [Hosts without chezmoi](#hosts-without-chezmoi-tag-no-chezmoi).
 4. Generate a dedicated ed25519 key per master, store the **public** halves in
    1Password. The `fleet` wrapper uses `~/.ssh/fleet_ed25519` when it exists and
    `FLEET_SSH_IDENTITY` is unset; set `FLEET_SSH_IDENTITY` only for another path.
@@ -109,7 +112,7 @@ Targets are handled one after the other for `ping`/`check`.
 | `check [hosts]` | Calls the agent verb `check` (read-only: pending packages, health, reboot state). Prints `packages=N reboot=yes/no (reason)`. Hosts without `ssh_user` print `unsupported`. Exit 1 on `failed`, `degraded`, `unreachable`. Plain aliases only. |
 | `up` | Update by phases (below). No target = the whole fleet minus the other master. |
 | `reboot --pending` | Restarts only hosts reporting a pending reboot, **one at a time, one confirmation each**. `--pending` is mandatory (without it: exit 2). Waits 15 min (30 for critical hosts) for the host to come back. Skips the current master (restart it by hand), critical hosts without `--critical`, and API hosts. |
-| `packages [hosts]` | Collects the read-only package-layer report of each target (agent verb `packages`, Unix agents only: `chezmoi-linux`, `chezmoi-macos`, `guardian`, `proxmox` with an `ssh_user`; the current master is queried locally). No target = every host. Prints `alias status package_profile legacy managers=N` (`unsupported` for other kinds and for Windows, `unreachable` when there is no answer) and writes `~/.local/state/fleet/packages/<UTC time>/<alias>.json` (directory 0700, files 0600, outside the repository). Never notifies, never holds, takes no run lock. Exit 1 when a host that answered reports `failed`; exit 2 when no target can receive the verb (for example `-l kind=windows`). Windows and the work Mac: run `package-plan report --json` by hand. |
+| `packages [hosts]` | Collects the read-only package-layer report of each target (agent verb `packages`, Unix agents only: `chezmoi-linux`, `chezmoi-macos`, `guardian`, `proxmox` with an `ssh_user` and without the `no-chezmoi` tag; the current master is queried locally). No target = every host. Prints `alias status package_profile legacy managers=N` (`unsupported` for other kinds and for Windows, `unreachable` when there is no answer) and writes `~/.local/state/fleet/packages/<UTC time>/<alias>.json` (directory 0700, files 0600, outside the repository). Never notifies, never holds, takes no run lock. Exit 1 when a host that answered reports `failed`; exit 2 when no target can receive the verb (for example `-l kind=windows`). Windows and the work Mac: run `package-plan report --json` by hand. |
 | `report` | No option: lists the last 20 runs. `--last`: renders the latest run. `--run ID`: renders a given run. |
 | `logs [hosts]` | Raw log of a host from the latest run that has one (or `--run ID`). A target is required. |
 | `changes HOST` | Package changes of a host across runs; `--since` taking `YYYY-MM-DD` or ISO8601. |
@@ -119,7 +122,7 @@ Targets are handled one after the other for `ping`/`check`.
 | `notify-test [--event E]` | Sends a `[TEST]`-prefixed notification, built by the real builder from dummy data, to every configured channel. `E` is `summary` (default), `stale`, `not-back`, `refused`, `pull` or `reminder`. Prints one line per channel (`channel=telegram result=sent`; results are `sent`, `queued` or `bad`); exit 1 if a channel did not deliver. Masters only. |
 | `reminder` | Notification reminder if no `fleet up` ran for 14 days (reads history only, opens no connection). Masters only. Run daily by `fleet-reminder.timer`. |
 | `pin-keys [hosts]` | Records the SSH host key of every host fleet reaches by SSH (`ssh_user` set, not an API-only kind) whose key is not yet in `~/.ssh/known_hosts` (`FLEET_KNOWN_HOSTS` overrides), so `check`/`up` stop failing with "No ED25519 host key is known". Trust on first use over Tailscale: for a peer that Tailscale reports online, `ssh-keyscan -t ed25519` runs against its Tailscale address from `tailscale status --json` (used only if the peer's MagicDNS label equals `tailnet_name` and the address is in the tailnet ranges), and the key is appended under the exact name ssh looks up: `tailnet_name` on port 22, `[tailnet_name]:port` when the ssh config sets another `Port` (read with `ssh -G` for the same `user@tailnet_name` target; a `HostKeyAlias` is pinned as-is, never bracketed; if `ssh -G` fails, port 22 is assumed), and the scan uses that port. Never replaces or removes an entry: a host with any key already known is left alone, and a scanned key that differs from a known ed25519 key is reported `mismatch` (nothing written, exit 1). One line per alias: `pinned`, `known`, `offline`, `mismatch` or `failed <reason>`; addresses and the tailnet domain are never printed. Exit 0 unless a mismatch (1) or a hard error such as Tailscale unavailable (2). Writes under a lock, file mode 0600. `--quiet` hides `known`/`offline`; `--if-master` is a silent no-op off the masters and otherwise always exits 0 (problems go to stderr); the whole run is bounded by a 90 s deadline (`FLEET_PINKEYS_DEADLINE`), with no dependency on GNU `timeout`. Run automatically by `chezmoi-autoupdate` (phase B3) on the masters only, failures logged and never fatal. |
-| `bootstrap HOST` | Install the agent on an `omv` or `pikvm` host outside chezmoi. See below. |
+| `bootstrap HOST` | Install the agent outside chezmoi: `omv`, `pikvm`, and hosts tagged `no-chezmoi`. See below. |
 
 ### `up` details
 
@@ -183,7 +186,9 @@ Replay after a change: `chezmoi apply` (the script re-runs when the key list cha
   terminal; no terminal = declined). Default is a **dry run**.
 - `--path NAME=/abs/path` (repeatable): use this absolute path for a program instead of
   `command -v` on the target.
-- Only `omv` and `pikvm` kinds. Pins the target ed25519 host key (fingerprint shown),
+- Only `omv` and `pikvm` kinds, and `chezmoi-linux` / `proxmox` / `guardian` hosts tagged
+  `no-chezmoi` (apt profile; the same kinds without the tag are refused: chezmoi installs
+  their agent). Pins the target ed25519 host key (fingerprint shown),
   resolves tool paths with a fixed `PATH`, requires every resolved path and parent to
   be root-owned and not group/other-writable, renders and `visudo -cf`-validates the
   sudoers fragment, then stages and verifies sha256 on the target before renaming.
@@ -191,7 +196,12 @@ Replay after a change: `chezmoi apply` (the script re-runs when the key list cha
   `authorized_keys` lines. PiKVM: applied inside one `rw` window, `ro` restored by a trap.
 - Closed sudo lists: `omv`: `omv-upgrade`, `systemctl reboot`. `pikvm`: `rw`, `ro`,
   `pikvm-update`, `/usr/local/bin/cloudflared update`,
-  `systemctl restart cloudflared`, `systemctl reboot`.
+  `systemctl restart cloudflared`, `systemctl reboot`. apt profile:
+  `/usr/local/libexec/fleet-apt-upgrade` (no argument), `systemctl reboot`.
+- First bootstrap privileges: the apply script runs `sudo -n` over a non-interactive ssh, so
+  the `--user` account must be root or have NOPASSWD sudo at that moment. There is no sudo
+  password prompt, even from a terminal (it fails fast with `sudo: a password is required`).
+  Afterwards the account only has the closed list.
 - Refuses when a public key is missing from 1Password, or the fragment is invalid.
 - **1Password preflight.** Before any key is read (and, with `--apply`, before any ssh
   work) bootstrap asks `secret-read --status` which backend would answer, and in a
@@ -233,6 +243,55 @@ Replay after a change: `chezmoi apply` (the script re-runs when the key list cha
 - `--apply` applies nothing unless every master is `ok` (no ssh/scp work, no
   confirmation prompt otherwise); a dry run only warns
   (`fleet bootstrap: WARNING: no usable public key in 1Password for: ...`).
+
+### Hosts without chezmoi (tag `no-chezmoi`)
+
+Some Debian-family hosts of kind `chezmoi-linux`, `proxmox` or `guardian` have no chezmoi, so
+no `sysup`, no `/etc/sudoers.d/sysup` and no agent from `run_after_install-fleet-agent`. Mark
+them in `fleet.yml` with the tag `no-chezmoi` (kept with their other tags; the validator
+accepts it on those three kinds only). The tag:
+
+- lets `fleet bootstrap` install the agent with the **apt profile**: the agent, the masters'
+  `authorized_keys` lines, and a root-owned helper `/usr/local/libexec/fleet-apt-upgrade`
+  (`dot_local/share/fleet/agent/fleet-apt-upgrade.sh`, sha256 verified on the target before it
+  goes live). The helper takes no argument and runs, non-interactively, `apt-get update`,
+  `apt-get dist-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold`,
+  `apt-get autoremove -y` (the same steps as `sysup`'s apt branch; it never reboots). The
+  sudoers fragment `/etc/sudoers.d/fleet-agent` is exactly:
+
+  ```text
+  Defaults:<user> !requiretty
+  <user> ALL=(root) NOPASSWD: /usr/local/libexec/fleet-apt-upgrade ""
+  <user> ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
+  ```
+
+  (`""`: no argument accepted; the `systemctl` path is the one resolved on the target.)
+  `apt-get` must exist on the target (resolved and ownership-checked, never granted).
+- makes the agent's `update` run `sudo -n /usr/local/libexec/fleet-apt-upgrade` when that
+  helper exists, instead of `sysup` (failure reason `apt_upgrade_exit_<rc>`). `check`,
+  `reboot-status`, `reboot` and the Proxmox `vm:` lines are unchanged.
+- takes the host out of the package-layer rollout: `fleet packages` prints `unsupported`
+  for it without calling it (its agent would answer `unsupported package-plan-missing`), and
+  `scripts/package_rollout.py map` classifies it `no-chezmoi` (never `missing-report`), so the
+  "all reports in" gate does not wait for it.
+
+Tagged hosts and their bootstrap (dry run first, then `--apply`; run from a master with
+1Password usable):
+
+```bash
+fleet bootstrap REDACTED-HOST --user jeromesoyer            # proxmox, critical: true kept
+fleet bootstrap REDACTED-HOST --user jeromesoyer       # chezmoi-linux
+fleet bootstrap REDACTED-HOST --user runner               # chezmoi-linux, also no-connect
+fleet bootstrap REDACTED-HOST --user dietpi         # guardian (canary), site health kept
+fleet bootstrap REDACTED-HOST --user dietpi         # guardian, site health kept
+# review the output, then the same command with --apply, and `fleet check HOST`
+```
+
+Prerequisites: the `--user` account exists, is root or has NOPASSWD sudo for the first run
+(check with `ssh HOST sudo -n true`; DietPi's `dietpi` account usually has it; elsewhere add a
+temporary NOPASSWD rule and remove it after the bootstrap), and the master can ssh to it with a key (the bootstrap uses `BatchMode=yes`).
+If a host later gets chezmoi, remove the tag: `sysup` then takes over only after the helper is
+removed (`/usr/local/libexec/fleet-apt-upgrade`), since the agent prefers the helper.
 
 ## Selectors
 
@@ -280,7 +339,7 @@ anything else exits 1 with `fleet-agent: refused` and is logged):
 | Verb | Effect |
 |------|--------|
 | `check` | Read-only: pending packages, health, conflicts, reboot state. Proxmox: includes `vm:` lines when `qm list` is allowed. |
-| `update` | Starts a detached update (`systemd-run --user`, `nohup` fallback) and returns `started` + job id. Kind-specific branches: OMV (`omv-upgrade`), PiKVM (`rw` window, `pikvm-update`, cloudflared with rollback), generic (`sysup`). |
+| `update` | Starts a detached update (`systemd-run --user`, `nohup` fallback) and returns `started` + job id. Kind-specific branches: OMV (`omv-upgrade`), PiKVM (`rw` window, `pikvm-update`, cloudflared with rollback), generic (`sudo -n /usr/local/libexec/fleet-apt-upgrade` when that bootstrap helper exists, otherwise `sysup`). |
 | `reboot-status` | Is a reboot required (needs-restarting, `reboot-required`, newer kernel). |
 | `reboot` | Reboots only if required (exact sudoers command). |
 | `report` | Final or current state of the last update job, from disk. |
@@ -463,7 +522,7 @@ Macs, Windows PCs and hosts without the fleet agent cannot be polled by `fleet p
 | Master state | `~/.local/state/fleet/` (`FLEET_STATE_DIR`, `XDG_STATE_HOME`), 0600/0700: `runs/<id>/{report.json,report.md,run.log,raw/}`, `history-<master>.jsonl` (31 days), `last-success-<master>.json` (never purged), `holds-<master>.json`, `telegram-queue/` |
 | Run id | `YYYYMMDDTHHMMZ-<master>` |
 | Agent on target | `/usr/local/libexec/fleet-agent`; state `~/.local/state/fleet-agent/` (jobs, lock, `cloudflared.old`); logs in journald (`fleet-agent` tag), `/var/log/fleet-agent.log` on macOS |
-| Sudoers | `/etc/sudoers.d/sysup` (chezmoi, Linux), `/etc/sudoers.d/fleet-agent` (bootstrap, OMV/PiKVM) |
+| Sudoers | `/etc/sudoers.d/sysup` (chezmoi, Linux), `/etc/sudoers.d/fleet-agent` (bootstrap: OMV, PiKVM, hosts tagged `no-chezmoi`) |
 | Timer | `~/.config/systemd/user/fleet-reminder.{service,timer}`; optional env file `~/.config/fleet/env` |
 
 Each master writes only its own `*-<master>` files and syncs them to the other by

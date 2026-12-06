@@ -58,6 +58,16 @@ REQUIRED_HOST_FIELDS = ("tailnet_name", "site", "kind", "critical")
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 SAFE_SERVICE = re.compile(r"[A-Za-z0-9_.@:-]+")
 SAFE_USER = re.compile(r"[a-z_][a-z0-9_.-]*")
+# `tags: [no-chezmoi]`: a Linux host of these kinds that has NO chezmoi. Its agent comes from
+# `fleet bootstrap` (apt helper) instead of chezmoi, and it is out of the package-layer rollout.
+NO_CHEZMOI_TAG = "no-chezmoi"
+NO_CHEZMOI_TAG_KINDS = ("chezmoi-linux", "proxmox", "guardian")
+
+
+def has_no_chezmoi(host: Dict[str, Any]) -> bool:
+    """True when the host carries the ``no-chezmoi`` tag (agent installed by `fleet bootstrap`)."""
+    tags = host.get("tags")
+    return isinstance(tags, list) and NO_CHEZMOI_TAG in tags
 
 
 class InventoryError(Exception):
@@ -230,6 +240,10 @@ def validate(data: Dict[str, Any]) -> List[str]:
             vals = host.get(listed)
             if vals is not None and (not isinstance(vals, list) or not all(isinstance(v, str) for v in vals)):
                 errors.append("%s: %s must be a list of strings" % (where, listed))
+        tags = host.get("tags")
+        if isinstance(tags, list) and NO_CHEZMOI_TAG in tags and kind not in NO_CHEZMOI_TAG_KINDS:
+            errors.append("%s: tag %s only applies to kinds %s"
+                          % (where, NO_CHEZMOI_TAG, ", ".join(NO_CHEZMOI_TAG_KINDS)))
         for svc in host.get("critical_services") or []:
             if isinstance(svc, str) and not SAFE_SERVICE.fullmatch(svc):
                 errors.append("%s: unsafe service name %r" % (where, svc))

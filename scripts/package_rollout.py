@@ -566,15 +566,16 @@ def build_hosts(chosen, fleet, registry):
         if alias.casefold() in seen:
             continue
         kind = host.get("kind")
-        if kind in EXPECTED_KINDS:
+        if kind in NO_CHEZMOI_KINDS or inventory.has_no_chezmoi(host):
+            # no chezmoi, so no package layer: never waited for (tag no-chezmoi in fleet.yml)
+            source, hint = "no-chezmoi", ""
+        elif kind in EXPECTED_KINDS:
             source = "missing-report"
             hint = (
                 "fleet packages"
                 if host.get("ssh_user")
                 else "pas d'agent: coller package-plan report --json"
             )
-        elif kind in NO_CHEZMOI_KINDS:
-            source, hint = "no-chezmoi", ""
         else:
             continue
         entry = _registry_entry(registry, alias, host.get("tailnet_name"))

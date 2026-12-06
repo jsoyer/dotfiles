@@ -224,7 +224,7 @@ class AgentAppliance(unittest.TestCase):
         calls = re.findall(r"^\s*(?:\w+=\S+ )*as_root (\S+)", text, re.M)
         self.assertTrue(calls)
         for first in calls:
-            self.assertRegex(first, r'^"\$(cf|cfc|sc|rw|ro|pk|bin)"$|^"\$@"$', first)
+            self.assertRegex(first, r'^"\$(cf|cfc|sc|rw|ro|pk|bin|APT_HELPER)"$|^"\$@"$', first)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can always write the binary")
     def test_pikvm_tunnel_down_without_write_access_asks_for_manual_restore(self):
@@ -282,6 +282,65 @@ class AgentAppliance(unittest.TestCase):
         self.assertIn("sysup", calls)
         self.assertNotIn("reboot", calls)
         self.assertNotIn("--reboot", calls)
+
+    # ---------------------------------------------------------------- no-chezmoi (apt helper)
+    def _apt_helper(self, rc=0):
+        helper = self.sb.root / "fleet-apt-upgrade"
+        self.sb._script(helper, '#!/usr/bin/env bash\n'
+                        'echo "apt-helper args=$#" >> "$STUB_DIR/order.log"\n'
+                        'printf "openssl 3.0.14-1\\nbash 5.2-1\\n" > "$STUB_DIR/rpm.db"\n'
+                        'exit %d\n' % rc)
+        return {"FLEET_AGENT_APT_HELPER": str(helper), "FLEET_AGENT_SYSUP": str(self.sb.root / "no-sysup")}
+
+    def test_no_chezmoi_host_updates_through_the_apt_helper_with_sudo_and_no_argument(self):
+        env = self._apt_helper()
+        final = self.run_update(env)
+        self.assertEqual(final["status"], "updated", final)
+        self.assertEqual(self.sb.read("order.log").splitlines(), ["apt-helper args=0"])
+        self.assertEqual(self.sb.read("sudo.log").splitlines(), ["sudo -n %s" % env["FLEET_AGENT_APT_HELPER"]])
+        self.assertNotIn("sysup", self.sb.read("calls.log"))
+        self.assertNotIn("reboot", self.sb.read("sudo.log"))
+
+    def test_apt_helper_wins_over_sysup_when_both_exist(self):
+        env = self._apt_helper()
+        env.pop("FLEET_AGENT_SYSUP")
+        self.run_update(env)
+        self.assertNotIn("sysup", self.sb.read("calls.log"))
+        self.assertIn("apt-helper", self.sb.read("order.log"))
+
+    def test_apt_helper_failure_reason_names_the_helper(self):
+        final = self.run_update(self._apt_helper(rc=100))
+        self.assertEqual(final["status"], "failed")
+        self.assertEqual(final["reason"], "apt_upgrade_exit_100")
+
+    def test_no_chezmoi_proxmox_uses_the_apt_helper_and_still_lists_vms(self):
+        self._proxmox()
+        env = self._apt_helper()
+        final = self.run_update(env)
+        self.assertEqual(final["status"], "updated", final)
+        self.assertIn("apt-helper", self.sb.read("order.log"))
+        data = self.sb.json_of(self.sb.run("check", dict(env, STUB_DNF_PENDING="0")))
+        self.assertIn("vm: 100 web running", data["log_tail"])
+
+    def test_no_chezmoi_host_answers_packages_unsupported_cleanly(self):
+        proc = self.sb.run("packages", self._apt_helper())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = self.sb.json_of(proc)
+        self.assertEqual((data["status"], data["reason"]), ("unsupported", "package-plan-missing"))
+
+    def test_shipped_apt_helper_refuses_arguments_and_runs_only_the_three_apt_steps(self):
+        helper = ROOT / "dot_local/share/fleet/agent/fleet-apt-upgrade.sh"
+        proc = subprocess.run(["sh", str(helper), "--anything"], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("takes no argument", proc.stderr)
+        code = [ln.strip() for ln in helper.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+        self.assertEqual([ln for ln in code if ln.startswith("apt-get")], [
+            "apt-get update",
+            "apt-get dist-upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold",
+            "apt-get autoremove -y"])
+        self.assertIn("PATH=/usr/sbin:/usr/bin:/sbin:/bin", code)
+        for bad in ("reboot", "eval", "$1", "$@", "$*", "curl", "wget"):
+            self.assertNotIn(bad, "\n".join(code), bad)
 
     def test_agent_verb_whitelist_is_the_six_verbs(self):
         text = ta.AGENT.read_text()
@@ -1164,6 +1223,7 @@ case "$last" in
       pikvm-update) echo /usr/bin/pikvm-update ;;
       systemctl) echo /usr/bin/systemctl ;;
       visudo) echo /usr/sbin/visudo ;;
+      apt-get) [ -z "${FAKE_NO_APT:-}" ] || exit 1; echo /usr/bin/apt-get ;;
       *) exit 1 ;;
     esac ;;
   "mktemp -d") echo "${FAKE_MKTEMP:-/tmp/fleet.Ab12Cd}" ;;
@@ -1209,6 +1269,7 @@ class BootstrapBase(unittest.TestCase):
         agent = self.tmp / "fleet-agent.sh"
         agent.write_text("#!/usr/bin/env bash\necho agent\n")
         self.agent = agent
+        (self.tmp / "fleet-apt-upgrade.sh").write_text("#!/bin/sh\necho helper\n")   # sibling of the agent
         yml = self.tmp / "fleet.yml"
         yml.write_text(
             "masters: [REDACTED-HOST, REDACTED-HOST]\nhosts:\n"
@@ -1217,7 +1278,14 @@ class BootstrapBase(unittest.TestCase):
                           ("REDACTED-HOST", "chezmoi-linux", "false"), ("REDACTED-HOST", "chezmoi-linux", "false")))
             + "  omv1:\n    tailnet_name: omv1\n    site: dijon\n    kind: omv\n    critical: false\n"
             + "  pk:\n    tailnet_name: pk\n    site: dijon\n    kind: pikvm\n    critical: false\n"
-            + "  fw:\n    tailnet_name: fw\n    site: dijon\n    kind: opnsense\n    critical: true\n")
+            + "  fw:\n    tailnet_name: fw\n    site: dijon\n    kind: opnsense\n    critical: true\n"
+            + "  vps:\n    tailnet_name: vps\n    site: cloud\n    kind: chezmoi-linux\n    critical: false\n"
+            + "    tags: [no-connect, no-chezmoi]\n"
+            + "  pve:\n    tailnet_name: pve\n    site: dijon\n    kind: proxmox\n    critical: true\n"
+            + "    tags: [no-chezmoi]\n"
+            + "  guard:\n    tailnet_name: guard\n    site: nice\n    kind: guardian\n    critical: false\n"
+            + "    tags: [infra, no-chezmoi]\n"
+            + "  pve2:\n    tailnet_name: pve2\n    site: dijon\n    kind: proxmox\n    critical: true\n")
         self.env = {
             "FLEET_YML": str(yml), "FLEET_SSH": self.fakes["ssh"], "FLEET_SCP": self.fakes["scp"],
             "FLEET_SSH_KEYSCAN": self.fakes["ssh-keyscan"], "FLEET_SSH_KEYGEN": self.fakes["ssh-keygen"],
@@ -1259,9 +1327,19 @@ class SudoersFragment(unittest.TestCase):
             "/usr/local/bin/cloudflared update", "/usr/bin/systemctl restart cloudflared",
             "/usr/bin/systemctl reboot"])
 
+    APT_PATHS = {"systemctl": "/usr/bin/systemctl"}
+
+    def test_apt_fragment_is_exactly_the_helper_and_reboot(self):
+        text = bootstrap.render_sudoers("apt", "dietpi", self.APT_PATHS)
+        self.assertEqual(bootstrap.granted_commands(text),
+                         ['/usr/local/libexec/fleet-apt-upgrade ""', "/usr/bin/systemctl reboot"])
+        body = "\n".join(ln for ln in text.splitlines() if not ln.startswith("#"))
+        for bad in ("*", "apt-get", "env_keep", "ALL=(ALL", "NOPASSWD: ALL", "sysup", "/bin/sh"):
+            self.assertNotIn(bad, body, bad)
+
     def test_no_argument_commands_get_an_explicit_empty_argument_list(self):
         # sudoers: a command without an argument list allows ANY argument; `""` allows none.
-        for kind, paths in (("omv", self.OMV_PATHS), ("pikvm", self.PIKVM_PATHS)):
+        for kind, paths in (("omv", self.OMV_PATHS), ("pikvm", self.PIKVM_PATHS), ("apt", self.APT_PATHS)):
             lines = [ln for ln in bootstrap.render_sudoers(kind, "fleetsvc", paths).splitlines()
                      if "NOPASSWD:" in ln]
             self.assertEqual(len(lines), len(bootstrap.CLOSED_LIST[kind]), kind)
@@ -1299,7 +1377,7 @@ class SudoersFragment(unittest.TestCase):
     @unittest.skipUnless(bootstrap.find_visudo({}), "visudo not installed")
     def test_real_visudo_accepts_the_rendered_fragments(self):
         visudo = bootstrap.find_visudo({})
-        for kind, paths in (("omv", self.OMV_PATHS), ("pikvm", self.PIKVM_PATHS)):
+        for kind, paths in (("omv", self.OMV_PATHS), ("pikvm", self.PIKVM_PATHS), ("apt", self.APT_PATHS)):
             with tempfile.TemporaryDirectory() as d:
                 ok, msg = bootstrap.validate_fragment(
                     bootstrap.render_sudoers(kind, "fleetsvc", paths), {},
@@ -1745,6 +1823,82 @@ class BootstrapFlow(BootstrapBase):
                 p.write_text(self._script(kind))
                 for shell in ("bash", "sh"):
                     self.assertEqual(subprocess.run([shell, "-n", str(p)]).returncode, 0, (kind, shell))
+
+    # ---------------------------------------------------------------- no-chezmoi hosts (apt profile)
+    def test_no_chezmoi_hosts_of_each_kind_get_the_apt_profile(self):
+        for host in ("vps", "pve", "guard"):
+            rc, out, err = self.boot([host, "--user", "dietpi"])
+            self.assertEqual(rc, 0, (host, err))
+            self.assertIn("no-chezmoi: apt profile", out)
+            self.assertIn('NOPASSWD: /usr/local/libexec/fleet-apt-upgrade ""', out)
+            self.assertIn("NOPASSWD: /usr/bin/systemctl reboot", out)
+            self.assertIn("echo helper", out)                       # helper content shown for review
+            self.assertIn("DRY RUN", out)
+        self.assertNotIn("scp ", "\n".join(self.calls()))
+
+    def test_unmarked_chezmoi_kinds_are_refused_with_the_tag_hint(self):
+        for host in ("REDACTED-HOST", "pve2"):
+            rc, _, err = self.boot([host, "--user", "u"])
+            self.assertEqual(rc, 2, host)
+            self.assertIn("no-chezmoi", err)
+            self.assertIn("chezmoi", err)
+        self.assertEqual(self.calls(), [])                          # refused before any ssh
+
+    def test_apt_profile_requires_apt_get_on_the_target(self):
+        rc, _, err = self.boot(["guard", "--user", "dietpi"], env={"FAKE_NO_APT": "1"})
+        self.assertEqual(rc, 2)
+        self.assertIn("apt-get not found on the target", err)
+
+    def test_apt_profile_checks_apt_get_ownership_but_does_not_grant_it(self):
+        rc, out, err = self.boot(["pve", "--user", "u"])
+        self.assertEqual(rc, 0, err)
+        verify = [c for c in self.calls() if "fleet-verify" in c]
+        self.assertTrue(verify and "/usr/bin/apt-get" in verify[0])
+        self.assertNotIn("NOPASSWD: /usr/bin/apt-get", out)
+
+    def test_apt_profile_apply_copies_stages_and_verifies_the_helper(self):
+        rc, out, err = self.boot(["guard", "--user", "dietpi", "--apply"], confirm=lambda a: True)
+        self.assertEqual(rc, 0, err)
+        scp = next(c for c in self.calls() if c.startswith("scp"))
+        for name in ("fleet-agent", "fleet-apt-upgrade", "fleet-sudoers", "authorized.lines", "apply.sh"):
+            self.assertIn(name, scp)
+        self.assertIn("dietpi@guard", scp)
+
+    def test_apt_apply_script_stages_the_helper_and_renames_it_before_the_sudoers_rule(self):
+        sha = "a" * 64
+        script = bootstrap.apply_script("apt", ["REDACTED-HOST"], {"visudo": "/usr/sbin/visudo"}, sha, "b" * 64, "c" * 64)
+        lines = script.splitlines()
+        stage = next(i for i, ln in enumerate(lines) if ".fleet-apt-upgrade.new" in ln and "install -o root" in ln)
+        check = next(i for i, ln in enumerate(lines) if "helper sha256 mismatch" in ln)
+        go_helper = lines.index("$SUDO mv -f /usr/local/libexec/.fleet-apt-upgrade.new /usr/local/libexec/fleet-apt-upgrade")
+        go_sudoers = lines.index("$SUDO mv -f /etc/sudoers.d/.fleet-agent.new /etc/sudoers.d/fleet-agent")
+        self.assertLess(stage, check)
+        self.assertLess(check, go_helper)
+        self.assertLess(go_helper, go_sudoers)
+        self.assertIn('"$D/fleet-apt-upgrade"', lines[stage])
+        self.assertIn("-m 0755", lines[stage])
+        self.assertIn("c" * 64, lines[check])
+        proc = subprocess.run(["sh", "-n"], input=script, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_apt_apply_script_needs_exactly_one_helper_sha_for_the_apt_profile(self):
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.apply_script("apt", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64)
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.apply_script("omv", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64, "c" * 64)
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.apply_script("apt", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64, "nothex")
+        self.assertNotIn("fleet-apt-upgrade",
+                         bootstrap.apply_script("omv", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64))
+
+    def test_missing_helper_script_is_refused(self):
+        (self.tmp / "fleet-apt-upgrade.sh").unlink()
+        rc, _, err = self.boot(["vps", "--user", "u"])
+        self.assertEqual(rc, 2)
+        self.assertIn("apt helper script not found", err)
+
+    def test_shipped_helper_is_next_to_the_shipped_agent(self):
+        self.assertTrue((ta.AGENT.parent / bootstrap.APT_HELPER_SOURCE).is_file())
 
     def test_fleet_wrapper_exposes_the_bootstrap_verb(self):
         wrapper = ROOT / "dot_local/bin/executable_fleet"
