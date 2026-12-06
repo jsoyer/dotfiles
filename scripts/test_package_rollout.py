@@ -1041,6 +1041,90 @@ class VerifyTests(VerifyFixture):
         self.assertEqual(code, 1)
         self.assertEqual(len(out.splitlines()), 2)
 
+    def test_report_missing_keys_fails_without_traceback(self):
+        row = self.host_row()
+        for missing in (
+            "legacy",
+            "package_profile",
+            "registered",
+            "source_branch",
+            "machine_profile",
+            "managers",
+        ):
+            report = make_report("laptop-a", EXPECTED_LAPTOP, current="personal")
+            del report[missing]
+            candidate = {"report": report, "identity": "laptop-a"}
+            reasons = rollout._verify_host(row, candidate, self.source, rollout.read_registry(self.source))
+            self.assertTrue(reasons, missing)
+        bare = {"report": {}, "identity": "laptop-a"}
+        self.assertTrue(rollout._verify_host(row, bare, self.source, {}))
+
+    def test_none_optional_fields_fail_cleanly(self):
+        self.good_report(source_branch=None, machine_profile=None, package_profile=None)
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL laptop-a", out)
+
+    def test_expect_failure_reason_is_a_fixed_token(self):
+        self.set_hosts([self.host_row(machine_profile="")])
+        self.good_report(machine_profile=None)
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("expect-failed", out)
+        self.assertNotIn("(", out)
+        self.assertIn("unknown machine_profile", err)
+
+    def test_hostname_case_difference_is_ok(self):
+        write_report(
+            self.run_dir,
+            "laptop-a",
+            dict(self.make_good(), hostname="LAPTOP-A"),
+        )
+        self.set_hosts([self.host_row(fleet_alias="LAPTOP-A")])
+        code, out, _ = self.verify()
+        self.assertEqual((code, out), (0, "OK LAPTOP-A\n"))
+
+    def make_good(self):
+        return make_report(
+            "laptop-a",
+            EXPECTED_LAPTOP,
+            machine="Brewfile_laptop-a",
+            registered=True,
+            source_branch="main",
+            current="personal",
+        )
+
+    def test_expect_and_verify_use_the_table_hostname(self):
+        # the machine overlay file name comes from hosts.tsv for both commands
+        write_report(
+            self.run_dir, "laptop-a", dict(self.make_good(), hostname="Other-Name")
+        )
+        code, out, _ = self.verify()
+        self.assertEqual((code, out), (0, "OK laptop-a\n"))
+        self.assertEqual(json.loads(self.expect()[1])["brew"], EXPECTED_LAPTOP)
+
+    def test_report_stem_is_the_alias_even_with_another_hostname(self):
+        shutil.rmtree(str(self.run_dir))
+        write_report(
+            self.reports / "pasted",
+            "laptop-a",
+            dict(self.make_good(), hostname="Somebody-Else"),
+        )
+        code, out, _ = self.verify()
+        self.assertEqual((code, out), (0, "OK laptop-a\n"))
+
+    def test_duplicate_reports_latest_run_wins(self):
+        write_report(
+            self.reports / "20250101T000000Z", "laptop-a", make_report("laptop-a", current="legacy")
+        )
+        self.assertEqual(self.verify()[0], 0)
+        write_report(
+            self.reports / "20270101T000000Z", "laptop-a", make_report("laptop-a", current="legacy")
+        )
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("legacy", out)
+
     def test_missing_table_is_an_error(self):
         (self.tables / "hosts.tsv").unlink()
         code, out, err = self.verify()
@@ -1116,6 +1200,29 @@ class DiffInstalledTests(Fixture):
         missing = str(self.root / "nope.json")
         self.assertEqual(self.run_cli("diff-installed", missing, missing)[0], 2)
 
+    def test_short_and_fully_qualified_hostnames_are_the_same_host(self):
+        code, out, _ = self.diff(
+            installed_report("Laptop-A.example.org", brew=["a", "b"]),
+            installed_report("laptop-a", brew=["a"]),
+        )
+        self.assertEqual((code, out), (1, "brew: b\n"))
+        code, _, _ = self.diff(
+            installed_report("laptop-a", brew=["a"]),
+            installed_report("laptop-b.example.org", brew=["a"]),
+        )
+        self.assertEqual(code, 2)
+
+    def test_non_object_json_exits_2_without_traceback(self):
+        good = self.root / "good.json"
+        good.write_text(json.dumps(installed_report(brew=["a"])), encoding="utf-8")
+        for content in ('["a"]', '"text"', "3", "null"):
+            bad = self.root / "bad.json"
+            bad.write_text(content, encoding="utf-8")
+            for args in ((str(bad), str(good)), (str(good), str(bad))):
+                code, out, err = self.run_cli("diff-installed", *args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertNotIn("Traceback", err)
+
     def test_package_report_wrapper_is_accepted(self):
         report = installed_report(brew=["a", "b"])
         code, out, _ = self.diff({"package_report": report}, installed_report(brew=["a"]))
@@ -1164,6 +1271,17 @@ class RunbookTests(unittest.TestCase):
                     block.lstrip().startswith("# manuel sur l'hôte"), block[:80]
                 )
 
+    def test_runbook_lists_every_verify_reason(self):
+        source = (ROOT / "scripts/package_rollout.py").read_text(encoding="utf-8")
+        start = source.index("def _verify_host")
+        body = source[start : source.index("def cmd_verify")]
+        reasons = set(re.findall(r'"([a-z]+(?:-[a-z]+)+)"', body))
+        reasons |= {"unregistered-report"}
+        self.assertTrue(reasons)
+        for reason in reasons:
+            self.assertIn("`%s`" % reason, self.text)
+        self.assertNotIn("add dot_private/", self.text)
+
     def test_runbook_covers_the_required_sections(self):
         for needle in (
             "pkg/rollout-wave-0",
@@ -1176,10 +1294,13 @@ class RunbookTests(unittest.TestCase):
             "G3",
             "G4",
             "G5",
-            "git pull --rebase",
+            "git -- pull --rebase",
             "switch main",
             "--register",
             "check --require-validated",
+            "fetch origin",
+            "pull --rebase origin pkg/rollout-wave-<N>",
+            "--table-dir <hors dépôt>",
         ):
             self.assertIn(needle, self.text)
         for placeholder in ("<hôte>", "<usage>", "<hors dépôt>"):
