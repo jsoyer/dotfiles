@@ -736,6 +736,13 @@ def _packages_excluded(alias: str, host: Dict[str, Any]) -> bool:
     return any(n.lower() in PACKAGES_EXCLUDED for n in names)
 
 
+def _packages_capable(host: Dict[str, Any]) -> bool:
+    """The host's agent can have package-plan: an ssh_user, a Unix agent kind, and chezmoi
+    (a ``no-chezmoi`` host has no package-plan; it is reported ``unsupported`` without a call)."""
+    return bool(host.get("ssh_user")) and host.get("kind") in PACKAGES_KINDS \
+        and not inv.has_no_chezmoi(host)
+
+
 def _safe_packages_alias(alias: str) -> bool:
     return bool(SAFE_PACKAGES_ALIAS.fullmatch(alias)) and ".." not in alias and "/" not in alias
 
@@ -778,7 +785,7 @@ def _packages_one(alias: str, host: Dict[str, Any], master: str, transport: Any)
     """-> (outcome, entry). outcome: unsupported | skipped | answered | unreachable."""
     if _packages_excluded(alias, host):
         return "excluded", None
-    if not host.get("ssh_user") or host.get("kind") not in PACKAGES_KINDS:
+    if not _packages_capable(host):
         return "unsupported", None
     local = alias == master
     fn = transport.local_call if local else transport.call
@@ -811,8 +818,7 @@ def run_packages(
     for alias in todo:
         if not _safe_packages_alias(alias):
             results[alias] = ("invalid-alias", None)
-        elif _packages_excluded(alias, hosts[alias]) or not hosts[alias].get("ssh_user") \
-                or hosts[alias].get("kind") not in PACKAGES_KINDS:
+        elif _packages_excluded(alias, hosts[alias]) or not _packages_capable(hosts[alias]):
             results[alias] = _packages_one(alias, hosts[alias], master, transport)
         else:
             callable_aliases.append(alias)
