@@ -79,7 +79,8 @@ function Test-DotfilesRanBeforeGuard {
     # Byte-exact content without the guard line (Latin-1 maps bytes 1:1).
     $latin1 = [Text.Encoding]::GetEncoding(28591)
     $text = $latin1.GetString([IO.File]::ReadAllBytes($DotfilesGuardScript))
-    $text = [regex]::Replace($text, '(?m)^\. ''[^''\r\n]*/\.chezmoitemplates/script-guard\.ps1''; [^\r\n]*(\r?\n|$)', '')
+    $raw = $text
+    $text = [regex]::Replace($text, '(?m)^\. ''[^''\r\n]*[\\/]\.chezmoitemplates[\\/]script-guard\.ps1''; [^\r\n]*(\r?\n|$)', '')
     $sha = [Security.Cryptography.SHA256]::Create()
     $hash = -join ($sha.ComputeHash($latin1.GetBytes($text)) | ForEach-Object { $_.ToString('x2') })
     # The running apply holds the state file lock: read a copy. chezmoi writes
@@ -107,7 +108,7 @@ function Test-DotfilesRanBeforeGuard {
         $target = ($env:CHEZMOI_DEST_DIR -replace '\\', '/').TrimEnd('/') + '/' + $dir + $base
         $entry = [string](& $chezmoi state get --persistent-state $copy --bucket=entryState "--key=$target" 2>$null)
         $rc = $LASTEXITCODE
-        Write-DotfilesGuardDebug "entryState key=$target hash=$hash rc=$rc value=$entry"
+        Write-DotfilesGuardDebug "entryState key=$target hash=$hash rc=$rc value=$entry stripped=$($raw.Length - $text.Length) of $($raw.Length) chars: $($text -replace "`r", '\r' -replace "`n", '\n')"
         return ($rc -eq 0 -and $entry.Contains("""contentsSHA256"": ""$hash"""))
     } finally {
         Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
