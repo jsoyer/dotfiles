@@ -363,6 +363,19 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
         self.assertNotIn("export GITHUB_TOKEN=", text)
         self.assertIn("export HOMEBREW_GITHUB_API_TOKEN=synthetic-token", text)
 
+    def test_existing_github_token_export_is_rewritten_away(self):
+        for path, line in (
+            (self.zsh, b"export GITHUB_TOKEN='old-pat'\nexport OLD_ZSH=previous\n"),
+            (self.bash, b"export GITHUB_TOKEN='old-pat'\nexport OLD_BASH=previous\n"),
+        ):
+            path.write_bytes(line)
+        generated.generate_secrets(self.home)
+        for path in (self.zsh, self.bash):
+            text = path.read_text()
+            self.assertNotIn("export GITHUB_TOKEN=", text)
+            self.assertNotIn("old-pat", text)
+            self.assertIn("export HOMEBREW_GITHUB_API_TOKEN=synthetic-token", text)
+
     def test_infra_success_and_private_failure_keeps_personal_and_fails(self):
         self.set_cloud_mode(self.home, "desktop")
         personal = self.home / ".zsh/secrets-personal.zsh"

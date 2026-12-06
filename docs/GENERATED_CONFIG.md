@@ -35,6 +35,16 @@ named `.secrets.zsh.before-chezmoi-…` or `.secrets.bash.before-chezmoi-…` is
 retained. Failed reads, invalid item data, and failed writes leave or restore
 the previous files. Backups are not automatically deleted.
 
+`GITHUB_TOKEN` is deliberately not exported: gh and git's `gh auth git-credential`
+helper prefer it over the `gh auth login` keyring login, and the limited
+read-only PAT from 1Password then causes HTTP 403 on push. The PAT is exported
+only as `HOMEBREW_GITHUB_API_TOKEN`. `~/.zshrc` and `~/.bashrc` unset
+`GITHUB_TOKEN` / `GH_TOKEN` after the secrets load when (and only when) the
+value equals that PAT, which covers a stale secrets file or a shell started
+before the change; a different token exported by hand is kept. The mise install
+script passes `gh auth token` as `MISE_GITHUB_TOKEN` (mise prefers it over
+`GITHUB_TOKEN`). `cmhealth` and `mcp-health` warn when gh has no keyring login.
+
 ## agent-alert configuration
 
 Source: the `Telegram` item in the 1Password `Infra` vault, read once with
