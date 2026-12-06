@@ -44,6 +44,7 @@ API_KINDS = orchestrate.API_KINDS
 TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 SCAN_TIMEOUT = 8
 DEADLINE = 90.0   # seconds for the whole run (FLEET_PINKEYS_DEADLINE overrides)
+TAILSCALE_STATUS_CAP = 8 * 1024 * 1024   # bytes of local `tailscale status --json` kept (66 KB on a 20-host tailnet; agent output stays at OUT_CAP)
 KEYTYPE = "ssh-ed25519"
 
 
@@ -176,6 +177,9 @@ def _main(argv: Sequence[str], env: Optional[Dict[str, str]], run: Optional[boot
         budget = DEADLINE
     end = time.monotonic() + budget
     real = run or (lambda cmd, timeout: orchestrate.run_capped(cmd, timeout, env=env))
+    # `tailscale status --json` is local and trusted but large (>64 KiB on a big tailnet): own cap
+    status_run = run or (lambda cmd, timeout: orchestrate.run_capped(
+        cmd, timeout, env=env, out_cap=TAILSCALE_STATUS_CAP))
 
     def run(cmd: List[str], timeout: float) -> Tuple[int, str, str]:  # every external call is bounded
         return real(cmd, max(1.0, min(timeout, end - time.monotonic())))
@@ -204,7 +208,8 @@ def _main(argv: Sequence[str], env: Optional[Dict[str, str]], run: Optional[boot
             out.write("%-22s skipped      not reached by ssh (no ssh_user or API-only kind)\n" % alias)
     if not targets:
         return 0
-    rc, raw, _ = run([env.get("FLEET_TAILSCALE", "tailscale"), "status", "--json"], 20)
+    rc, raw, _ = status_run([env.get("FLEET_TAILSCALE", "tailscale"), "status", "--json"],
+                            max(1.0, min(20, end - time.monotonic())))
     try:
         peers = json.loads(raw) if rc == 0 else None
     except ValueError:
