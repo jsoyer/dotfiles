@@ -556,9 +556,215 @@ class AgentHostSetup(unittest.TestCase):
         for n in names:
             self.assertIn(n, owned)
 
+    # --- Canary round 1: what the user's shell resolves, not the script's PATH ---
+    def _interactive_path(self, sb, native_claude_first=False, npm_ok=False):
+        """A broken npm claude AND a working native one, ordered by ~/.bashrc."""
+        npm = sb.home / ".npm-global/bin"
+        loc = sb.home / ".local/bin"
+        for d, rc in ((npm, 0 if npm_ok else 1), (loc, 0)):
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / "claude"
+            f.write_text('#!/bin/sh\necho "claude-%s $*" >> "%s"\nexit %d\n' % (d.parent.name, sb.log, rc))
+            f.chmod(0o755)
+        order = "$HOME/.local/bin:$HOME/.npm-global/bin" if native_claude_first \
+            else "$HOME/.npm-global/bin:$HOME/.local/bin"
+        # Hand-written block (the script adds none), then the user's own PATH line.
+        sb.bashrc.write_text('export PATH="$HOME/.local/share/mise/shims:$PATH"\n'
+                             'export MISE_DATA_DIR="$HOME/.local/share/mise"\n'
+                             'export PATH="%s:$PATH"\n' % order)
+
+    def test_first_interactive_copy_broken_keeps_mise_copy(self):
+        native = {c: True for c in self.MISE_OF}
+        del native["claude"]
+        sb = self._one_channel_sandbox(native)
+        self._interactive_path(sb)          # ~/.npm-global/bin before ~/.local/bin
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertNotIn("mise uninstall --all npm:@anthropic-ai/claude-code", sb.log.read_text())
+        self.assertIn('"npm:@anthropic-ai/claude-code"', sb.config.read_text())
+        self.assertIn("npm:@anthropic-ai/claude-code", sb.installed.read_text())
+        self.assertIn(str(sb.home / ".npm-global/bin/claude"), r.stderr)   # names the culprit
+        self.assertIn("install-ai --only claude", r.stderr)
+        # The other CLIs still migrate.
+        self.assertIn("mise uninstall --all npm:@openai/codex", sb.log.read_text())
+
+    def test_first_interactive_copy_working_migrates(self):
+        native = {c: True for c in self.MISE_OF}
+        del native["claude"]
+        sb = self._one_channel_sandbox(native)
+        self._interactive_path(sb, native_claude_first=True)
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("mise uninstall --all npm:@anthropic-ai/claude-code", sb.log.read_text())
+
+    def test_working_first_copy_wins_even_if_a_later_one_is_broken(self):
+        # The probe is the shell's FIRST non-mise hit, nothing else.
+        native = {c: True for c in self.MISE_OF}
+        del native["claude"]
+        sb = self._one_channel_sandbox(native)
+        self._interactive_path(sb, npm_ok=True)
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("claude-.npm-global --version", sb.log.read_text())
+
     def test_rejects_unknown_option(self):
         r = Sandbox(self).run("--bogus")
         self.assertNotEqual(r.returncode, 0)
+
+
+@unittest.skipIf(os.geteuid() == 0, "the sandbox is per user")
+class InstallAiChannels(unittest.TestCase):
+    """install-ai: old channels (npm, mise) count as missing; status names the failing path."""
+    SCRIPT = ROOT / "dot_local/bin/executable_install-ai"
+    TOOLS = ("bash sh sed grep awk cat cut head tail tr dirname mkdir rm mv cp chmod mktemp rmdir "
+             "uname readlink env printf ls id sort timeout").split()
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="installai-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.home = self.tmp / "home"
+        self.bin = self.tmp / "bin"
+        self.home.mkdir()
+        self.bin.mkdir()
+        for t in self.TOOLS:
+            found = shutil.which(t)
+            if found:
+                os.symlink(found, str(self.bin / t))
+        self.log = self.tmp / "calls.log"
+        self.log.write_text("")
+        self.npm_pkg = self.home / ".npm-global/lib/node_modules/@anthropic-ai/claude-code/bin"
+        self.local = self.home / ".local/bin"
+        self.shims = self.home / ".local/share/mise/shims"
+        self.env = {"HOME": str(self.home), "LANG": "C"}
+        self.extra_env = {}
+
+    def script(self, path, body):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+        return path
+
+    def exe(self, path, rc=0, out="1.0.0"):
+        return self.script(path, 'echo "%s $*" >> "%s"\n[ "$1" = --version ] && echo %s\nexit %d\n'
+                           % (path.name, self.log, out, rc))
+
+    def broken_npm_claude(self):
+        real = self.exe(self.npm_pkg / "claude.exe", rc=1)
+        link = self.home / ".npm-global/bin/claude"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(str(real), str(link))
+        # npm stub: `ls -g` finds the package, `uninstall -g` removes the link; both logged.
+        self.script(self.bin / "npm",
+                    'echo "npm $*" >> "%s"\ncase "$1" in\n  ls) [ -e "%s" ] ;;\n'
+                    '  uninstall) rm -f "%s" ;;\nesac\n' % (self.log, link, link))
+        return link
+
+    def curl_installs(self, name, rc=0):
+        """curl stub: the "installer" it pipes to bash drops a working <name>."""
+        target = self.local / name
+        if rc:   # a failing installer drops nothing
+            self.script(self.bin / "curl", 'echo "curl $*" >> "%s"\necho "exit %d"\n' % (self.log, rc))
+            return
+        self.script(self.bin / "curl",
+                    'echo "curl $*" >> "%s"\ncat <<\'EOT\'\nmkdir -p "%s"\n'
+                    'printf \'#!/bin/sh\\necho 9.9.9\\n\' > "%s"\nchmod +x "%s"\nexit %d\nEOT\n'
+                    % (self.log, self.local, target, target, rc))
+
+    def run_ai(self, *args, path_dirs=()):
+        dirs = [str(d) for d in path_dirs] + [str(self.bin)]
+        env = dict(self.env, PATH=":".join(dirs), **self.extra_env)
+        return subprocess.run(["bash", str(self.SCRIPT), *args], env=env,
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+
+    def interactive(self):   # ~/.npm-global/bin BEFORE ~/.local/bin, mise shims first
+        return [self.shims, self.home / ".npm-global/bin", self.local]
+
+    def status_line(self, r, name):
+        return next(l for l in r.stdout.splitlines() if l.split()[:1] == [name])
+
+    # 1. broken npm claude ahead of a working native one
+    def test_npm_claude_is_removed_once_native_answers(self):
+        link = self.broken_npm_claude()
+        self.exe(self.local / "claude", out="2.1.335")
+        r = self.run_ai("--only", "claude", path_dirs=self.interactive())
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        log = self.log.read_text()
+        self.assertIn("npm uninstall -g @anthropic-ai/claude-code", log)
+        self.assertNotIn("curl", log)            # native is there: nothing to install
+        self.assertFalse(link.exists() or link.is_symlink())
+
+    def test_npm_claude_is_kept_while_native_fails_version(self):
+        link = self.broken_npm_claude()
+        self.exe(self.local / "claude", rc=1)
+        self.run_ai("--only", "claude", path_dirs=self.interactive())
+        self.assertNotIn("npm uninstall", self.log.read_text())
+        self.assertTrue(link.is_symlink())
+
+    def test_only_npm_claude_installs_native_then_removes_npm(self):
+        link = self.broken_npm_claude()
+        self.curl_installs("claude")
+        r = self.run_ai("--only", "claude", path_dirs=self.interactive())
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        log = self.log.read_text()
+        self.assertIn("curl", log)
+        self.assertLess(log.index("curl"), log.index("npm uninstall"))
+        self.assertFalse(link.is_symlink())
+
+    def test_failed_native_install_never_removes_the_only_claude(self):
+        link = self.broken_npm_claude()
+        self.curl_installs("claude", rc=1)
+        r = self.run_ai("--only", "claude", path_dirs=self.interactive())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("npm uninstall", self.log.read_text())
+        self.assertTrue(link.is_symlink())
+
+    # 2. mise copies are "missing": the native installer must run
+    def test_mise_only_pi_and_omp_run_the_native_installer(self):
+        for cli in ("pi", "omp"):
+            for custom in (False, True):
+                with self.subTest(cli=cli, custom_mise_data_dir=custom):
+                    self.log.write_text("")
+                    shutil.rmtree(str(self.local), True)
+                    data = self.tmp / "custom-mise"
+                    shims = data / "shims" if custom else self.shims
+                    self.exe(shims / cli, out="1.8.0")
+                    self.extra_env = {"MISE_DATA_DIR": str(data)} if custom else {}
+                    self.curl_installs(cli)
+                    r = self.run_ai("--only", cli, path_dirs=[shims, self.local])
+                    self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                    self.assertNotIn("already installed", r.stdout)
+                    self.assertIn("curl", self.log.read_text())
+                    self.assertTrue((self.local / cli).exists())
+
+    def test_mise_install_dir_copy_counts_as_missing_for_every_owned_cli(self):
+        install = self.home / ".local/share/mise/installs/node/22/bin"
+        for cli in ("claude", "codex", "copilot"):
+            self.exe(install / cli, out="1.0.0")
+        r = self.run_ai("--status", path_dirs=[install])
+        for cli in ("claude", "codex"):
+            self.assertIn("missing", self.status_line(r, cli))
+        self.assertIn("missing", self.status_line(r, "copilot-cli"))
+
+    # 4. the table names the failing copy instead of saying "missing"
+    def test_status_names_the_failing_first_copy_when_another_works(self):
+        self.broken_npm_claude()
+        self.exe(self.local / "claude", out="2.1.335")
+        r = self.run_ai("--status", path_dirs=self.interactive())
+        line = self.status_line(r, "claude")
+        self.assertNotIn("missing", line)
+        self.assertIn("2.1.335", line)
+        self.assertIn(str(self.home / ".npm-global/bin/claude"), line)
+
+    def test_status_says_missing_with_the_path_when_only_an_old_copy_exists(self):
+        self.broken_npm_claude()
+        line = self.status_line(self.run_ai("--status", path_dirs=self.interactive()), "claude")
+        self.assertIn("missing", line)
+        self.assertIn(str(self.home / ".npm-global/bin/claude"), line)
+
+    def test_status_healthy_copy_unchanged(self):
+        self.exe(self.local / "claude", out="2.1.335")
+        line = self.status_line(self.run_ai("--status", path_dirs=[self.local]), "claude")
+        self.assertEqual(line.split(None, 1)[1].strip(), "2.1.335")
 
 
 class InstallAiListOwned(unittest.TestCase):
