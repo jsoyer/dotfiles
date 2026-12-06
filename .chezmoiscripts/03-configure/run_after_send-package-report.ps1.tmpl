@@ -1,0 +1,27 @@
+{{- if and (eq .chezmoi.os "windows") (ne (index . "machine_profile" | default "") "mac-pro") -}}
+#Requires -Version 5.1
+# Sends this PC's package-report/1 to a fleet master over Taildrop when it changed
+# (lib/package_taildrop.py send; no-op without tailscale/package-plan/fleet.yml).
+# HARD RULE: never fails or blocks chezmoi apply: everything is inside try/catch, the python run
+# is killed after $limit seconds, the script always exits 0.
+$ErrorActionPreference = 'SilentlyContinue'
+try {
+    $lib = Join-Path $HOME '.local/share/fleet/lib/package_taildrop.py'
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if ($python -and (Test-Path -LiteralPath $lib)) {
+        $state = Join-Path $HOME '.local/state/package-report'
+        [IO.Directory]::CreateDirectory($state) | Out-Null
+        $limit = 150
+        $proc = Start-Process -FilePath $python.Source -ArgumentList @('-I', ('"' + $lib + '"'), 'send') `
+            -NoNewWindow -PassThru `
+            -RedirectStandardOutput (Join-Path $state 'send.out.log') `
+            -RedirectStandardError (Join-Path $state 'send.log')
+        if (-not $proc.WaitForExit($limit * 1000)) {
+            try { $proc.Kill() } catch { }
+        }
+    }
+} catch {
+    # logged nowhere on purpose: retried on the next apply
+}
+exit 0
+{{- end -}}

@@ -93,7 +93,8 @@ jobs:
             scripts/test_fleet_windows_contract.py \
             scripts/test_fleet_orchestrate.py \
             scripts/test_fleet_appliances.py \
-            scripts/test_fleet_pin_keys.py < /dev/null
+            scripts/test_fleet_pin_keys.py \
+            scripts/test_package_taildrop.py < /dev/null
 
       - name: Validate templates
         run: |
