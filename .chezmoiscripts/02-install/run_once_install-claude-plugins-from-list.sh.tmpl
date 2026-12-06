@@ -1,6 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if and (ne .chezmoi.os "windows") (lookPath "claude") -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_install-claude-plugins-from-list.sh'
 # Install Claude Code plugins from Pluginfile
 # Runs once on new machines. Prompts before installing.
 

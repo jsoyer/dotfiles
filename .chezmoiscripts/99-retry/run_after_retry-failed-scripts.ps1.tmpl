@@ -1,0 +1,126 @@
+{{- if eq .chezmoi.os "windows" -}}
+#Requires -Version 5.1
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_after_retry-failed-scripts.ps1' $PSCommandPath
+# =============================================================================
+# Windows twin of run_after_retry-failed-scripts.sh: rerun the run_once_/
+# run_onchange_ .ps1 scripts that failed on an earlier apply (recorded by the
+# script guard). Skips a record made during this apply (same chezmoi process);
+# drops one whose script left the source or whose current rendering is not the
+# exact content that failed. Same schedule and bounds as the sh runner:
+# first retry on the next apply, then once per DOTFILES_RETRY_INTERVAL (6 h),
+# given up after DOTFILES_RETRY_MAX_AGE (14 days); stdin from an empty file,
+# output through files, at most DOTFILES_RETRY_TIMEOUT seconds per script
+# (900, process tree killed),
+# no new retry once DOTFILES_RETRY_BUDGET seconds (1800) are used.
+# Never fails the apply (guard).
+# =============================================================================
+$ErrorActionPreference = 'Continue'
+if (-not (Test-Path -LiteralPath $DotfilesGuardDir)) { exit 0 }
+$sourceDir = '{{ .chezmoi.sourceDir }}'
+$source = Join-Path $sourceDir '.chezmoiscripts'
+$chezmoi = if ($env:CHEZMOI_EXECUTABLE) { $env:CHEZMOI_EXECUTABLE } else { 'chezmoi' }
+$config = if ($env:CHEZMOI_CONFIG_FILE) { $env:CHEZMOI_CONFIG_FILE } else { '{{ .chezmoi.configFile }}' }
+function Get-Setting([string]$Value, [long]$Default) {
+    if ($Value -match '^\d+$') { return [long]$Value }
+    return $Default
+}
+$limit = Get-Setting $env:DOTFILES_RETRY_TIMEOUT 900
+$budget = Get-Setting $env:DOTFILES_RETRY_BUDGET 1800
+$interval = Get-Setting $env:DOTFILES_RETRY_INTERVAL 21600
+$maxAge = Get-Setting $env:DOTFILES_RETRY_MAX_AGE 1209600
+function Get-Now { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+$start = Get-Now
+$self = Get-DotfilesApplyId
+$exe = (Get-Process -Id $PID).Path
+
+function Remove-Record([string]$Path, [string]$Name, [string]$Why) {
+    Remove-Item -LiteralPath $Path, "$Path.apply", "$Path.retry" -Force -ErrorAction SilentlyContinue
+    Write-Host "retry: $Name $Why, dropped"
+}
+
+function Stop-Tree($Process) {
+    try { $Process.Kill($true) } catch {
+        # Windows PowerShell 5.1 (.NET Framework): no Kill(entireProcessTree).
+        & taskkill.exe /T /F /PID $Process.Id 2>$null | Out-Null
+    }
+}
+
+foreach ($f in @(Get-ChildItem -LiteralPath $DotfilesGuardDir -File | Where-Object { $_.Name -like 'run_*.ps1' })) {
+    $name = $f.Name
+    $marker = "$($f.FullName).apply"
+    $recorded = ''
+    if (Test-Path -LiteralPath $marker) { $recorded = ([string](Get-Content -LiteralPath $marker -Raw)).Trim() }
+    if ($self -and $recorded -eq $self) { continue }
+    $inSource = Get-ChildItem -LiteralPath $source -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq "$name.tmpl" -or $_.Name -eq $name } | Select-Object -First 1
+    if (-not $inSource) { Remove-Record $f.FullName $name 'is no longer in the source'; continue }
+    $scheduleFile = "$($f.FullName).retry"
+    $now = Get-Now
+    $first = $now
+    $last = 0
+    if (Test-Path -LiteralPath $scheduleFile) {
+        $parts = ([string](Get-Content -LiteralPath $scheduleFile -Raw)).Trim() -split '\s+'
+        if ($parts.Count -eq 2 -and $parts[0] -match '^\d+$' -and $parts[1] -match '^\d+$') {
+            $first = [long]$parts[0]
+            $last = [long]$parts[1]
+        }
+    }
+    if ($now - $first -ge $maxAge) {
+        [Console]::Error.WriteLine("Warning: retry: $name kept failing for $([math]::Floor(($now - $first) / 86400)) days, no longer retried; fix it (a new version reruns it) or delete $($f.FullName)")
+        continue
+    }
+    if ($last -gt 0 -and $now - $last -lt $interval) { continue }
+    if ($now - $start -ge $budget) {
+        Write-Host "retry: time budget of ${budget}s used, $name left for the next apply"
+        continue
+    }
+    $base = Join-Path ([IO.Path]::GetTempPath()) ('dotfiles-retry-' + [guid]::NewGuid().ToString('N'))
+    $tmp = "$base.ps1"
+    $stdin = "$base.in"
+    $out = "$base.out"
+    $err = "$base.err"
+    try {
+        # Only the exact content that failed, and only while it is still current.
+        if ($inSource.Name -like '*.tmpl') {
+            & $chezmoi execute-template --source $sourceDir --config $config --file --output $tmp $inSource.FullName 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmp)) {
+                [Console]::Error.WriteLine("Warning: retry: cannot render $name, left for the next apply")
+                continue
+            }
+        } else {
+            Copy-Item -LiteralPath $inSource.FullName -Destination $tmp -Force -ErrorAction Stop
+        }
+        $nowBytes = [IO.File]::ReadAllBytes($tmp)
+        if (-not ([Text.Encoding]::UTF8.GetString($nowBytes).Trim())) { Remove-Record $f.FullName $name 'no longer applies to this host'; continue }
+        $thenBytes = [IO.File]::ReadAllBytes($f.FullName)
+        if ([Convert]::ToBase64String($nowBytes) -ne [Convert]::ToBase64String($thenBytes)) {
+            Remove-Record $f.FullName $name 'changed since it failed (chezmoi runs the new version)'
+            continue
+        }
+        Set-Content -LiteralPath $scheduleFile -Value "$first $now"
+        Set-Content -LiteralPath $stdin -Value ''
+        Write-Host "retry: running $name again (it failed on an earlier apply)"
+        $env:DOTFILES_GUARD_RETRY = '1'
+        # Output through files: chezmoi waits for EOF on the script's output,
+        # so a leftover descendant must never hold chezmoi's pipe.
+        $p = Start-Process -FilePath $exe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', "`"$tmp`"") `
+            -NoNewWindow -PassThru -RedirectStandardInput $stdin -RedirectStandardOutput $out -RedirectStandardError $err
+        if (-not $p.WaitForExit([int]($limit * 1000))) {
+            Stop-Tree $p
+            # Killed before its guard could record it: keep the record.
+            if (-not (Test-Path -LiteralPath $f.FullName)) { Copy-Item -LiteralPath $tmp -Destination $f.FullName -Force }
+            [Console]::Error.WriteLine("Warning: retry: $name timed out after ${limit}s, retried later")
+        } elseif (-not (Test-Path -LiteralPath $f.FullName)) {
+            Remove-Item -LiteralPath $scheduleFile -Force -ErrorAction SilentlyContinue
+        }
+        try { [Console]::Out.Write([IO.File]::ReadAllText($out)) } catch { }
+        try { [Console]::Error.Write([IO.File]::ReadAllText($err)) } catch { }
+    } catch {
+        [Console]::Error.WriteLine("Warning: retry: could not rerun $name, left for the next apply")
+    } finally {
+        Remove-Item Env:\DOTFILES_GUARD_RETRY -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmp, $stdin, $out, $err -Force -ErrorAction SilentlyContinue
+    }
+}
+exit 0
+{{- end -}}

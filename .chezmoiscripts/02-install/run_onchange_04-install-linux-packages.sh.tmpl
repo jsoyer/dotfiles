@@ -23,6 +23,7 @@
 {{- $isArchServer    := eq $mp "arch-server" -}}
 {{- $isArch          := or $isArchDesktop $isArchServer $isOmArchy -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_04-install-linux-packages.sh'
 # =============================================================================
 # Linux Packages Installation - apt, dnf, rpm-ostree
 # =============================================================================
@@ -582,7 +583,8 @@ fi
 if ! command -v yay &>/dev/null; then
     echo "Installing yay (AUR helper)..."
     _yay_tmp="$(mktemp -d)"
-    trap 'rm -rf "$_yay_tmp"' EXIT
+    # shellcheck disable=SC2016 # expanded when the script exits
+    guard_on_exit 'rm -rf "$_yay_tmp"'
     git clone https://aur.archlinux.org/yay.git "$_yay_tmp/yay"
     (cd "$_yay_tmp/yay" && makepkg -si --noconfirm) || _pkgfail "aur: yay (AUR helper build)"
 fi

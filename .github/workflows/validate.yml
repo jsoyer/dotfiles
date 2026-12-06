@@ -49,6 +49,9 @@ jobs:
       - name: Chezmoi consistency guards
         run: python3 scripts/test_chezmoi_consistency.py
 
+      - name: Chezmoi scripts never block an apply
+        run: python3 scripts/test_chezmoi_scripts_nonblocking.py
+
       - name: Generated configurations preserve previous files
         run: python3 scripts/test_generated_config.py
 
@@ -374,6 +377,26 @@ jobs:
           }
       - name: Test package layers and native Scoop wrapper
         run: python scripts/test_package_layers.py
+      # Stock /bin/bash 3.2 and /bin/sh, no setsid (the runner's job-control
+      # process-group path), as on the fleet's Macs.
+      - name: Chezmoi scripts never block an apply (macOS bash 3.2, no setsid)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          py="$(command -v python3)"
+          export PATH="/bin:/usr/bin:$PATH"
+          test "$(command -v bash)" = /bin/bash
+          /bin/bash -c '[ "${BASH_VERSINFO[0]}" = 3 ]'
+          if command -v setsid; then echo "::error::setsid on PATH"; exit 1; fi
+          "$py" scripts/test_chezmoi_scripts_nonblocking.py -v
+      # PowerShell guard and runner, chezmoi's default .ps1 interpreter
+      # (Windows PowerShell 5.1): retries, process-tree kill on timeout.
+      - name: Chezmoi scripts never block an apply (Windows PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/test_chezmoi_scripts_nonblocking.py -v
       - name: Test generated SSH configuration and shell secrets
         if: runner.os != 'Windows'
         run: python3 scripts/test_generated_config.py

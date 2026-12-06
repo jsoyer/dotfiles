@@ -2,6 +2,7 @@
 {{- $skip := list "windows" "toolbox" -}}
 {{- if and (eq .chezmoi.os "linux") (not (has $mp $skip)) -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_always_repair-tmpfiles-tmp.sh'
 # Repare /etc/tmpfiles.d/tmp.conf quand il MASQUE la regle d'expiration de
 # /var/tmp.
 #
@@ -57,7 +58,7 @@ command -v sudo >/dev/null 2>&1 || {
 
 TMP="$(mktemp)"
 cleanup() { [ -n "${TMP:-}" ] && [ -f "$TMP" ] && command rm -f -- "$TMP"; }
-trap cleanup EXIT
+guard_on_exit cleanup
 
 cat > "$TMP" <<'EOF'
 # Surcharge locale de /usr/lib/tmpfiles.d/tmp.conf.

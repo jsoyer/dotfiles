@@ -1,5 +1,6 @@
 {{- if eq .chezmoi.os "linux" -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_always_cleanup-stale-caches.sh'
 # =============================================================================
 # Cleanup stale shell caches when binaries have moved (brew → native)
 # Runs on every chezmoi apply — fast (only stat checks, no forks)

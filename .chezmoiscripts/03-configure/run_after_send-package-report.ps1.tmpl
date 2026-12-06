@@ -4,6 +4,7 @@
 # (lib/package_taildrop.py send; no-op without tailscale/package-plan/fleet.yml).
 # HARD RULE: never fails or blocks chezmoi apply: everything is inside try/catch, the python run
 # is killed after $limit seconds, the script always exits 0.
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_after_send-package-report.ps1' $PSCommandPath
 $ErrorActionPreference = 'SilentlyContinue'
 try {
     $lib = Join-Path $HOME '.local/share/fleet/lib/package_taildrop.py'

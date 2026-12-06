@@ -2,6 +2,7 @@
 {{- $mp := index . "machine_profile" -}}
 {{- if and (eq .chezmoi.os "linux") (eq $mp "ubuntu-desktop") -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_10-cleanup-duplicate-flatpaks.sh'
 # =============================================================================
 # One-time cleanup: remove flatpaks that duplicate snap-managed apps
 # (snap is the chosen manager for these on ubuntu-desktop — 2026-08-23)

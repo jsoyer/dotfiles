@@ -18,8 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".chezmoiscripts/03-configure"
 CONSUMERS = {
-    "generate-secrets": "run_always_after_generate-secrets.sh.tmpl",
-    "install-fleet-agent": "run_always_after_install-fleet-agent.sh.tmpl",
+    "generate-secrets": "run_after_generate-secrets.sh.tmpl",
+    "install-fleet-agent": "run_after_install-fleet-agent.sh.tmpl",
 }
 SECRET_TOKEN = "ops_SUPERSECRETTOKENVALUE123"
 MARKER_RE = re.compile(r"^# .*secret backend state: ([0-9a-f]{64})$", re.M)
@@ -29,11 +29,15 @@ class ScriptOrdering(unittest.TestCase):
     def test_consumers_run_after_files(self):
         for name, fname in CONSUMERS.items():
             self.assertTrue((SCRIPTS / fname).is_file(), name)
+            # run_after_ runs after the targets; run_always_after_ is a plain
+            # run_ script (no always_ attribute) and runs before them.
+            self.assertTrue(fname.startswith("run_after_"), name)
+            self.assertFalse((SCRIPTS / f"run_always_after_{name}.sh.tmpl").exists(), name)
             self.assertFalse((SCRIPTS / f"run_onchange_{name}.sh.tmpl").exists(), name)
 
     def test_no_stale_references_to_old_names(self):
         out = subprocess.run(
-            ["git", "grep", "-nE", r"run_onchange_(generate-secrets|install-fleet-agent)|run_onchange_after_install-fleet-agent",
+            ["git", "grep", "-nE", r"run_(onchange|always_after)_(generate-secrets|install-fleet-agent)|run_onchange_after_install-fleet-agent",
              "--", ".", ":!docs/tasks", ":!docs/archive", ":!scripts/test_secret_backend_state.py"],
             cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(out.stdout, "")

@@ -97,7 +97,7 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 | `run_once_configure-linux.sh` | Once | Linux Desktop | Install and configure desktop-specific tools (BTRFS snapshots, hypervisor, etc.) |
 | `run_onchange_generate-ssh-config.sh` | Manifest change | macOS, Linux | Generate SSH config from template, read keys from 1Password |
 | `run_onchange_configure-mail.sh` | Manifest change | macOS, Linux | Configure isync (mbsync), msmtp, neomutt using 1Password integration |
-| `run_always_after_install-fleet-agent.sh.tmpl` | Every apply (silent fast path when done) | Linux with sudo | Install the fleet-updates agent and the masters' forced-command SSH keys (see below) |
+| `run_after_install-fleet-agent.sh.tmpl` | Every apply (silent fast path when done) | Linux with sudo | Install the fleet-updates agent and the masters' forced-command SSH keys (see below) |
 | `run_onchange_after_install-fleet-console-keys.sh.tmpl` | Key list or lib change | Linux, masters only (runtime hostname check) | Add the console public keys of `dot_local/share/fleet/console-keys` to `~/.ssh/authorized_keys` (additive, `from=` Tailscale ranges, no forced command); see FLEET.md "Console keys" |
 | `run_always_install-sudoers-sysup.sh.tmpl` | Every apply | Linux | Install `/etc/sudoers.d/sysup` (exact `sysup` commands + `systemctl reboot` used by the fleet agent); validated with `visudo -cf`, retried every apply |
 | `run_onchange_after_install-mise-tools.sh.tmpl` | Config change (hash of `dot_config/mise/config.toml.tmpl`) | All Linux and macOS | `mise install`. Global languages (node, python, go, rust, ruby, java) only on `mac-pro` and Intel Macs; personal Apple Silicon Macs (Homebrew) and Linux desktops (dnf/pacman/apt) get an empty `[tools]`, as do Debian / RPi, which receive mise itself only (no languages; standalone sha256-verified binary for `uname -m` when mise is absent), and the script runs `mise prune --yes` (non-fatal) to drop leftover toolchains |
@@ -105,11 +105,11 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 
 **Key functionality:**
 
-**Fleet agent (`run_always_after_install-fleet-agent.sh.tmpl`):**
+**Fleet agent (`run_after_install-fleet-agent.sh.tmpl`):**
 - **Gating**: renders only on Linux when `.chezmoitemplates/can-sudo` is true; otherwise the script is empty
 - **Installs**: `/usr/local/libexec/fleet-agent` (`root:root 0755`, content embedded from `dot_local/share/fleet/agent/fleet-agent.sh`, SELinux label restored), then `loginctl enable-linger` for the user (detached updates survive the SSH session)
 - **Keys**: if `secret-read` (and `python3`) is available, reads `op://Infra/Fleet/public-key-<master>` for `diabolo` and `penelope` and writes one `restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 ... fleet-master-<master>` line each into `~/.ssh/authorized_keys` (atomic write, symlink target preserved). A master removed from the script loses its line; an unreadable key keeps the existing line
-- **Reruns**: `run_always`, self-healing. Fast path first, with no sudo and no secret read: if the installed agent is `root:root 0755` and identical to the embedded copy, and `authorized_keys` already has the forced-command line of every master (and none for a removed master), it exits silently. Otherwise it retries only what is missing
+- **Reruns**: `run_after_` (every apply, after the targets, so the secret-read config is already written), self-healing. Fast path first, with no sudo and no secret read: if the installed agent is `root:root 0755` and identical to the embedded copy, and `authorized_keys` already has the forced-command line of every master (and none for a removed master), it exits silently. Otherwise it retries only what is missing
 - **Deferral**: if sudo needs a password and there is no terminal, `secret-read`/`python3` is missing or a key cannot be read (each `secret-read` call is bounded by `timeout 20`), it prints one short line on stderr and exits 0 (never fails or blocks `chezmoi apply`/`update`/autoupdate). The next apply retries; no state to reset
 - **Not covered**: OMV and PiKVM use `fleet bootstrap`. See [FLEET.md](FLEET.md)
 
@@ -138,7 +138,7 @@ Runs on manifest changes or when triggered by chezmoi update flow.
 
 | Script | Trigger | OS | Purpose |
 |--------|---------|-----|---------|
-| `run_onchange_update-homebrew.sh` | Script/filter/wrapper hash change | macOS | Upgrade via `breww`: bottles, then source builds for all remaining outdated formulae; casks (`--greedy` on mac-personal). Remaining outdated packages and failed steps return non-zero. |
+| `run_onchange_update-homebrew.sh` | Script/filter/wrapper hash change | macOS | Upgrade via `breww`: bottles, then source builds for all remaining outdated formulae; casks (`--greedy` on mac-personal). Remaining outdated packages and failed steps exit non-zero: the guard turns that into one warning and a retry at the next apply (never a blocked apply). |
 | `run_onchange_update-linux.sh` | Package manifest change | Linux (non-atomic) | Run `apt update && apt upgrade` or `dnf upgrade` or `pacman -Syu` |
 | `run_onchange_update-appstore.sh` | Once | macOS | Enable automatic app updates via Mac App Store CLI |
 | `run_onchange_update-windows.ps1` | Scoop manifest change | Windows | Run `scoop update` and upgrade installed packages |
@@ -152,6 +152,15 @@ Runs every apply to maintain system health.
 | Script | Trigger | OS | Purpose |
 |--------|---------|-----|---------|
 | `run_always_maintenance-container.sh` | Always | Fedora Atomic + Toolbox | Enable auto-updates, manage container resources, cleanup old images |
+
+---
+
+### 99-retry (Retry failed scripts, runs last)
+
+| Script | Trigger | OS | Purpose |
+|--------|---------|-----|---------|
+| `run_after_retry-failed-scripts.sh` | Every apply (after the files) | macOS, Linux, FreeBSD | Rerun each `run_once_`/`run_onchange_` script that failed on an earlier apply (see [Never block an apply](#never-block-an-apply)) |
+| `run_after_retry-failed-scripts.ps1` | Every apply (after the files) | Windows | Same, for the PowerShell scripts |
 
 ---
 
@@ -237,6 +246,8 @@ Chezmoi executes scripts in alphabetical order within each stage directory. The 
 04-update/*.sh      → Manifest-based updates
    ↓
 05-maintenance/*.sh → Maintenance tasks
+   ↓
+99-retry/*          → Retry the scripts that failed on an earlier apply
 ```
 
 Each stage completes before the next begins. Trigger conditions (`run_once_*` vs `run_onchange_*`) are checked per-script.
@@ -270,9 +281,77 @@ Each package list is simple, one per line, with comment lines starting with `#`.
 
 ---
 
-## Error Handling
+## Never block an apply
 
-Scripts use `set -euo pipefail` (shell) for fail-fast behavior:
+**Rule:** no script may fail or block `chezmoi apply`, `chezmoi update` or
+chezmoi-autoupdate. A non-zero exit aborts the whole apply and the later
+scripts never run. A failure prints one short warning line on stderr, exits 0,
+and is retried at a later apply.
+
+**Mechanism:** every script sources the script guard as the line right after
+its shebang (checked by `scripts/test_chezmoi_scripts_nonblocking.py`):
+
+```bash
+#!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_name.sh'
+```
+
+(`[ -r ... ] &&`: an unreadable guard leaves the script unguarded instead of
+aborting it, since `.` of a missing file kills sh/dash.)
+
+```powershell
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_onchange_name.ps1' $PSCommandPath
+```
+
+- The guard (`.chezmoitemplates/script-guard.sh`, POSIX sh; `script-guard.ps1`)
+  is sourced at run time, not rendered, so changing it reruns no script.
+- An EXIT trap turns any non-zero exit (`exit N`, `set -e`, `set -u`, a PowerShell
+  terminating error) into `Warning: <name> failed (exit N), retried on the next
+  apply` and exit 0. `exit 1` in a script therefore means "failed, retry later".
+  INT/TERM keep their status (130/143): Ctrl-C still stops the apply (the
+  script is recorded for retry as well). In PowerShell a bare `exit N` (N > 0)
+  bypasses the trap: use `Exit-DotfilesScript N 'reason'` or `throw`.
+- Retry: chezmoi records a `run_once_`/`run_onchange_` script that exits 0 as
+  done, so on failure the guard copies the rendered script to
+  `${XDG_STATE_HOME:-~/.local/state}/dotfiles/pending-scripts/` (Windows:
+  `%LOCALAPPDATA%\dotfiles\pending-scripts`). `99-retry/run_after_retry-failed-scripts`
+  reruns each copy at the end of every later apply until it succeeds (a copy
+  made during the same apply waits for the next one; the copy of a script
+  removed from the source is dropped). Only the exact content that failed is
+  retried: the runner renders the current template and drops the copy when it
+  differs (chezmoi runs a changed script itself) or is empty on this host.
+  - Bounds: each retry reads no stdin (`/dev/null`) and has no controlling
+    terminal (`setsid`; elsewhere its own process group, killed at once if it
+    stops on a terminal read); it lasts at most `DOTFILES_RETRY_TIMEOUT`
+    seconds (default 900), after which its whole process group (or, on
+    Windows, process tree) is killed. Its output goes through files, copied out
+    when it ends: chezmoi waits for EOF on a script's output, so a leftover
+    descendant (ignoring TERM, or no process group: dash without `setsid` has
+    no job control) can never hang the apply. No new retry starts once
+    `DOTFILES_RETRY_BUDGET` seconds (default 1800) are used in one apply:
+    the rest stay pending.
+  - Schedule: first retry on the next apply, then at most once per
+    `DOTFILES_RETRY_INTERVAL` seconds (default 6 h); after
+    `DOTFILES_RETRY_MAX_AGE` seconds of failures (default 14 days) it is only
+    reported, once per apply. A new version run by chezmoi starts a fresh
+    schedule (`<name>.retry` holds the first and last attempt times).
+  - The pending dir and its parent are `0700`, copies and state files `0600`
+    (umask 077). Every-apply scripts (`run_`, `run_always_`, `run_after_`) get no copy:
+  chezmoi reruns them anyway.
+- Upgrade path: the script minus its guard line is looked up where chezmoi
+  itself decides (a copy of `chezmoistate.boltdb`, since the apply holds its
+  lock): `run_once_` in `scriptState` (key = content hash), `run_onchange_` in
+  `entryState` (key = target path `<dest>/.chezmoiscripts/<dir>/<name without
+  run_/onchange_/after_>`, field `contentsSHA256`). When it already ran, the
+  guard skips the body, so adding the guard reruns nothing (no surprise
+  upgrades or bundles fleet-wide).
+- A guarded script must not set its own `trap ... EXIT/INT/TERM` (register
+  cleanups with `guard_on_exit 'rm -f "$TMP"'`, run on success and failure)
+  nor `exec` another program (`exec >log` redirections are fine).
+- Under chezmoi-autoupdate the update scripts skip upgrades: a retried
+  `update-*` script exits 0 on that path and its retry is cleared.
+
+Scripts still use `set -euo pipefail` for fail-fast behavior inside the script:
 - `-e` — Exit on first error
 - `-u` — Error on undefined variables
 - `-o pipefail` — Fail if any command in pipeline fails
@@ -322,7 +401,7 @@ To add a new script:
 1. Create `NX-description/run_once_or_onchange_name.sh.tmpl` in appropriate stage
 2. Add platform detection using Go templates
 3. Include manifest checksums for manifest-driven reruns
-4. Use `set -euo pipefail` for error handling
+4. Put the guard line right after the shebang (see [Never block an apply](#never-block-an-apply)), then `set -euo pipefail`; use `guard_on_exit` instead of `trap ... EXIT`
 5. Add emoji prefixes to echo statements
 6. Test on target profile: `chezmoi apply --diff` then `chezmoi apply`
 

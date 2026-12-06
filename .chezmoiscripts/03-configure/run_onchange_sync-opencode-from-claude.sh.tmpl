@@ -1,5 +1,6 @@
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_sync-opencode-from-claude.sh'
 # Keep OpenCode MCP servers aligned with Claude settings
 # settings hash: {{ include ".chezmoitemplates/claude-settings.json" | sha256sum }}
 

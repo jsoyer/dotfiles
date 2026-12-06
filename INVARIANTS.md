@@ -47,9 +47,9 @@ Chemins relatifs à la racine du dépôt dotfiles.
 - **Fix:** corriger la résolution dans `selector.py` ; ne jamais retomber sur « tous les hôtes ».
 
 ## Agent installé non modifiable
-- **Owner:** `.chezmoiscripts/03-configure/run_always_after_install-fleet-agent.sh.tmpl`
+- **Owner:** `.chezmoiscripts/03-configure/run_after_install-fleet-agent.sh.tmpl`
 - **Preconditions:** sudo disponible (gate `can-sudo`).
 - **Postconditions:** `/usr/local/libexec/fleet-agent` root:root 0755 ; seul chemin référencé par `command=`.
 - **Invariants:** aucune `authorized_keys` fleet sans `restrict,command="/usr/local/libexec/fleet-agent"`.
-- **Verify:** `f=.chezmoiscripts/03-configure/run_always_after_install-fleet-agent.sh.tmpl; test ! -f $f || grep -q 'restrict,command="/usr/local/libexec/fleet-agent"' $f`
+- **Verify:** `f=.chezmoiscripts/03-configure/run_after_install-fleet-agent.sh.tmpl; test ! -f $f || grep -q 'restrict,command="/usr/local/libexec/fleet-agent"' $f`
 - **Fix:** rétablir l'option `restrict,command=` et le chemin d'installation.
