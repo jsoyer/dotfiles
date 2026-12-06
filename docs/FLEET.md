@@ -93,6 +93,7 @@ fleet hold   HOST ... --reason TEXT --until DATE
 fleet unhold HOST ...
 fleet holds
 fleet reminder
+fleet pin-keys [HOST ...] [--quiet] [--if-master]
 fleet bootstrap HOST --user U [--apply] [--path NAME=/abs/path]
 fleet help | -h | --help
 ```
@@ -115,6 +116,7 @@ Targets are handled one after the other for `ping`/`check`.
 | `holds` | List active holds. |
 | `notify-test [--event E]` | Sends a `[TEST]`-prefixed notification, built by the real builder from dummy data, to every configured channel. `E` is `summary` (default), `stale`, `not-back`, `refused`, `pull` or `reminder`. Prints one line per channel (`channel=telegram result=sent`; results are `sent`, `queued` or `bad`); exit 1 if a channel did not deliver. Masters only. |
 | `reminder` | Notification reminder if no `fleet up` ran for 14 days (reads history only, opens no connection). Masters only. Run daily by `fleet-reminder.timer`. |
+| `pin-keys [hosts]` | Records the SSH host key of every host fleet reaches by SSH (`ssh_user` set, not an API-only kind) whose key is not yet in `~/.ssh/known_hosts` (`FLEET_KNOWN_HOSTS` overrides), so `check`/`up` stop failing with "No ED25519 host key is known". Trust on first use over Tailscale: for a peer that Tailscale reports online, `ssh-keyscan -t ed25519` runs against its Tailscale address from `tailscale status --json` (used only if the peer's MagicDNS label equals `tailnet_name` and the address is in the tailnet ranges), and the key is appended under `tailnet_name`, the exact name ssh uses (fleet never passes a port). Never replaces or removes an entry: a host with any key already known is left alone, and a scanned key that differs from a known ed25519 key is reported `mismatch` (nothing written, exit 1). One line per alias: `pinned`, `known`, `offline`, `mismatch` or `failed <reason>`; addresses and the tailnet domain are never printed. Exit 0 unless a mismatch (1) or a hard error such as Tailscale unavailable (2). Writes under a lock, file mode 0600. `--quiet` hides `known`/`offline`; `--if-master` is a silent no-op off the masters and otherwise always exits 0 (problems go to stderr); the whole run is bounded by a 90 s deadline (`FLEET_PINKEYS_DEADLINE`), with no dependency on GNU `timeout`. Run automatically by `chezmoi-autoupdate` (phase B3) on the masters only, failures logged and never fatal. |
 | `bootstrap HOST` | Install the agent on an `omv` or `pikvm` host outside chezmoi. See below. |
 
 ### `up` details
@@ -381,6 +383,16 @@ as stale. A job that exceeds 120 min is stopped (`taskkill /T`) and reported as 
 reason `timeout` (`timeout` itself is a master-only status). Test overrides
 (`FLEET_AGENT_TEST`, `FLEET_AGENT_STATE_DIR`, `FLEET_AGENT_CONF_DIR`) are honoured only with
 `FLEET_AGENT_TEST=1` and a path under `%TEMP%`.
+
+## Package reports over Taildrop
+
+Macs, Windows PCs and hosts without the fleet agent cannot be polled by `fleet packages`, so they push their report (`package-plan report --json`: no secrets, never an `installed` list) to a master with `tailscale file cp`.
+
+- Sender (every non-master machine, `lib/package_taildrop.py send`, run by `.chezmoiscripts/03-configure/run_after_send-package-report.{sh,ps1}.tmpl` after every `chezmoi apply`/`update`, hence also after chezmoi-autoupdate): sends `<hostname>.package-report.json` only when the report differs from the last successfully sent one (`~/.local/state/package-report/last-sent.sha256`, written after the send, so a failure retries on the next run), to the first reachable master (the `master_priority` master of the machine's own site first). Silent when `tailscale`, `package-plan` or `fleet.yml` is absent, on masters, and on the work MacBook (profile `mac-pro`). Log of the latest run: `~/.local/state/package-report/send.log`.
+- Receiver (masters only, `fleet package-receive`, chezmoi-autoupdate phase B4): `tailscale file get` into `~/.local/state/fleet/taildrop-staging` (0700). A `*.package-report.json` file is accepted only if it is at most 64 KiB, passes the fleet schema (the validator of `package_rollout.py`) and its `hostname` equals the file stem (case-insensitive); it is written 0600 to `~/.local/state/fleet/packages/taildrop/<hostname>.json` (latest wins). Invalid reports are logged and discarded. Any other received file is moved to `~/Downloads` (created if needed, never overwritten: `name-2.ext`, `name-3.ext`). Received content is never executed or sourced.
+- Threat model: any device of the tailnet can send, or overwrite, a host's report (latest wins). Reports are only data: size-capped, validated, stored under a name taken from the validated file stem and never executed. `pin-keys` trusts the tailnet (trust on first use over WireGuard, MagicDNS name and suffix must match one peer) and never replaces a known key.
+- Never fatal: both sides always exit 0, every external call is bounded (Python deadline `FLEET_TAILDROP_DEADLINE`, default 120 s, plus a watchdog in the shell / `WaitForExit` in the PowerShell wrapper; no GNU `timeout`), failures are logged locally (no Telegram/ntfy) and retried on the next run.
+- `scripts/package_rollout.py --reports ~/.local/state/fleet/packages/*` includes the Taildrop reports; the newest report per host wins (Taildrop files are ranked by mtime).
 
 ## Where things live
 
