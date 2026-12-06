@@ -1,5 +1,6 @@
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_sync-aictx.sh'
 # aictx cache is deployed directly by chezmoi to ~/.aictx/
 # Symlinks wired automatically via aictx apply
 
