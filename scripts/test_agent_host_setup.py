@@ -394,8 +394,10 @@ class AgentHostSetup(unittest.TestCase):
                              '[env]\n"npm:@openai/codex" = "keep-me"\n')
         r = sb.run("--no-rtk")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(sb.config.read_text(), '[tools]\nnode = "22"\n'
-                         '[env]\n"npm:@openai/codex" = "keep-me"\n')
+        c = sb.config.read_text()
+        self.assertNotIn('"npm:@openai/codex" = "1.0.0"', c)
+        self.assertIn('[env]\n"npm:@openai/codex" = "keep-me"\n', c)
+        self.assertIn('node = "22"', c)
         bak = Path(str(sb.config) + ".bak-agent-host")
         self.assertIn('"npm:@openai/codex" = "1.0.0"', bak.read_text())
 

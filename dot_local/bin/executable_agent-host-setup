@@ -394,28 +394,70 @@ else
   fi
 fi
 
-log "mise install (can take a few minutes)..."
-run mise install -y
-
 # --- 5b. migrate mise copies of owned CLIs ----------------------------------------
+# Runs before `mise install` so an old host never reinstalls an owned mise copy
+# first, and an offline `mise install` failing cannot skip the migration.
+# Never leave a host with neither copy, nor a mise shim shadowing the native one.
+MIGRATION_WHY=()
+PIN_LEFTOVER=()
+
 # PATH without the mise shims: the native binary must answer on its own.
 native_answers() {
-  local bin="$1" shims="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims" p clean="" IFS=:
+  local bin="$1" shims="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims" p clean="" to="" IFS=:
+  # Bound the probe where coreutils' timeout exists (not on a bare macOS).
+  if have timeout; then to="timeout"; elif have gtimeout; then to="gtimeout"; fi
   for p in $PATH; do [[ "$p" == "$shims" ]] || clean="${clean:+$clean:}$p"; done
-  ( PATH="$clean"; command -v "$bin" >/dev/null 2>&1 && "$bin" --version >/dev/null 2>&1 )
+  ( PATH="$clean"; command -v "$bin" >/dev/null 2>&1 || exit 1
+    if [[ -n "$to" ]]; then "$to" 20 "$bin" --version >/dev/null 2>&1
+    else "$bin" --version >/dev/null 2>&1; fi )
 }
 
-drop_pin() {  # remove a tool's line from the active mise config
+# pin_filter drop|has TOOL FILE: act on TOOL's line, only inside [tools]
+# (quoted, single-quoted or bare key). drop prints the file without it.
+pin_filter() {
+  awk -v mode="$1" -v t="$2" -v sq="'" '
+    BEGIN { dq = "\""; n = split(dq t dq "|" sq t sq "|" t, keys, "|") }
+    { l = $0; sub(/^[ \t]+/, "", l)
+      if (l ~ /^\[/) tools = (l ~ /^\[tools\][ \t]*(#.*)?$/)
+      hit = 0
+      if (tools) for (i = 1; i <= n; i++) {
+        k = keys[i]
+        if (substr(l, 1, length(k)) == k && substr(l, length(k) + 1) ~ /^[ \t]*=/) hit = 1
+      }
+      if (mode == "has") { if (hit) { found = 1; exit } } else if (!hit) print }
+    END { if (mode == "has") exit !found }' "$3"
+}
+
+drop_pin() {  # remove a tool's line from the active mise config (backup first)
   local tool="$1" f="$ACTIVE_CONFIG" tmp
   [[ -f "$f" ]] || return 0
+  pin_filter has "$tool" "$f" || return 0
+  cp -p "$f" "${f}.bak-agent-host"
   tmp="$(mktemp)"
-  grep -vF -- "\"${tool}\" =" "$f" > "$tmp" || true
-  cat "$tmp" > "$f"
+  if pin_filter drop "$tool" "$f" > "$tmp"; then
+    cat "$tmp" > "$f"
+  else
+    warn "could not drop ${tool} from ${f} (backup: ${f}.bak-agent-host)"
+    command rm -f "$tmp"; return 1
+  fi
   command rm -f "$tmp"
 }
 
+migration_failed() {  # cli reason
+  MIGRATION_FAILED+=("$1"); MIGRATION_WHY+=("$2")
+}
+
+cli_failed() {
+  local x
+  (( ${#MIGRATION_FAILED[@]} > 0 )) || return 1
+  for x in "${MIGRATION_FAILED[@]}"; do [[ "$x" == "$1" ]] && return 0; done
+  return 1
+}
+
+is_installed() { printf '%s\n' "$installed" | awk -v t="$1" '$1 == t { f = 1 } END { exit !f }'; }
+
 migrate_owned() {
-  local owned installed cli spec tool bin
+  local owned installed cli spec tool bin pkg f files
   [[ -n "$INSTALL_AI" ]] || return 0
   owned="$("$INSTALL_AI" --list-owned 2>/dev/null)" || { warn "install-ai --list-owned failed: nothing migrated."; return 0; }
   installed="$(mise ls --installed 2>/dev/null || true)"
@@ -424,20 +466,45 @@ migrate_owned() {
     for spec in "${MISE_OWNED[@]}"; do
       [[ "${spec%%|*}" == "$cli" ]] || continue
       tool="${spec#*|}"; bin="${tool#*|}"; tool="${tool%%|*}"
-      printf '%s\n' "$installed" | awk -v t="$tool" '$1 == t { f = 1 } END { exit !f }' || continue
-      if native_answers "$bin"; then
-        log "${cli}: native copy answers --version; removing the mise copy ${tool}"
-        drop_pin "$tool"
-        mise uninstall --all "$tool" || warn "${cli}: mise uninstall ${tool} failed."
-      else
-        MIGRATION_FAILED+=("$cli")
+      # Installed, or pinned in the file we may edit (the next mise install would fetch it).
+      is_installed "$tool" || { [[ -f "$ACTIVE_CONFIG" ]] && pin_filter has "$tool" "$ACTIVE_CONFIG"; } || continue
+      if ! native_answers "$bin"; then
+        migration_failed "$cli" "native copy missing or not answering --version; the mise copy is kept"
+        continue
       fi
+      log "${cli}: native copy answers --version; removing the mise copy ${tool}"
+      # Uninstall first: drop the pin only once the mise copy is really gone.
+      if is_installed "$tool" && ! mise uninstall --all "$tool"; then
+        migration_failed "$cli" "mise uninstall --all ${tool} failed; the pin and the mise copy are kept"
+        continue
+      fi
+      drop_pin "$tool" || migration_failed "$cli" "could not remove the ${tool} pin from ${ACTIVE_CONFIG}"
+      mise reshim >/dev/null 2>&1 || warn "${cli}: mise reshim failed (stale shims? run: mise reshim)."
     done
   done <<EOT
 $owned
 EOT
+  # Pins left behind (e.g. in the chezmoi-managed config.toml we must not edit)
+  # would make `mise install` bring the old copy back.
+  files="$ACTIVE_CONFIG"
+  [[ "$MISE_CONFIG" == "$ACTIVE_CONFIG" ]] || files="$files|$MISE_CONFIG"
+  local IFS='|'
+  for f in $files; do
+    [[ -f "$f" ]] || continue
+    for spec in "${MISE_OWNED[@]}"; do
+      cli="${spec%%|*}"; pkg="${spec#*|}"; pkg="${pkg%%|*}"
+      cli_failed "$cli" && continue
+      pin_filter has "$pkg" "$f" || continue
+      warn "${f} still pins ${pkg} (${cli} is owned by install-ai)."
+      PIN_LEFTOVER+=("${f}|${pkg}")
+    done
+  done
 }
 if (( ! DRY_RUN )); then migrate_owned; fi
+
+log "mise install (can take a few minutes)..."
+run mise install -y
+
 
 # --- 6. vendor CLIs ------------------------------------------------------------
 for v in "${VENDOR[@]}"; do
@@ -504,11 +571,18 @@ if (( ${#LIVESYNC_LIST[@]} > 0 )); then
 fi
 
 if (( ${#MIGRATION_FAILED[@]} > 0 )); then
+  i=0
   for cli in "${MIGRATION_FAILED[@]}"; do
-    printf '%s[agent-host] ERROR:%s %s: native copy missing or not answering --version; the mise copy is kept. Next: install-ai --only %s, then re-run agent-host-setup.\n' "$c_r" "$c_0" "$cli" "$cli" >&2
+    printf '%s[agent-host] ERROR:%s %s: %s. Next: install-ai --only %s, then re-run agent-host-setup (if mise itself failed, run that mise command by hand first).\n' "$c_r" "$c_0" "$cli" "${MIGRATION_WHY[$i]}" "$cli" >&2
+    i=$((i + 1))
   done
-  exit 1
 fi
+if (( ${#PIN_LEFTOVER[@]} > 0 )); then
+  for entry in "${PIN_LEFTOVER[@]}"; do
+    printf '%s[agent-host] ERROR:%s %s still pins %s (owned by install-ai). Next: remove the pin from the chezmoi source (config.toml.tmpl) or that file, then re-run agent-host-setup.\n' "$c_r" "$c_0" "${entry%%|*}" "${entry#*|}" >&2
+  done
+fi
+if (( ${#MIGRATION_FAILED[@]} + ${#PIN_LEFTOVER[@]} > 0 )); then exit 1; fi
 
 (( DRY_RUN )) && exit 0
 echo
