@@ -11,18 +11,22 @@ migrate`. Les blocs de commandes qui écrivent (`--write`) portent le commentair
 
 Conventions : `<hôte>` est le nom court de la machine, `<usage>` l'un de `base`,
 `personal`, `professional`, `server`, `<hors dépôt>` un dossier hors du dépôt (par
-exemple sous `~/.local/state/package-rollout/`). Les captures (`avant.json`,
+exemple sous `~/.local/state/package-rollout/`). Les tables `hosts.tsv` et
+`manifests.tsv` viennent du checkout des notes privées, jamais du dépôt public : elles
+sont passées en `--table-dir <hors dépôt>/rollout`. Les commandes
+`python3 scripts/package_rollout.py ...` se lancent depuis la source chezmoi
+(`cd "$(chezmoi source-path)"`). Les captures (`avant.json`,
 `après.json`) contiennent des listes de paquets : elles ne sont jamais commitées.
 
 ## 1. Prérequis
 
 - [ ] **G3 franchie** : tables `hosts.tsv` et `manifests.tsv` du dossier `rollout/` du
       PRD relues et validées par Jérôme, puis
-      `python3 scripts/package_rollout.py check --table-dir <dossier rollout> --require-validated`
+      `python3 scripts/package_rollout.py check --table-dir <hors dépôt>/rollout --require-validated`
       (`check --require-validated`) sort en 0.
 - [ ] L'usage de l'hôte vient de `hosts.tsv` (colonne `proposed_usage`, ligne
       `validated=yes`). Contrôle des fichiers attendus :
-      `python3 scripts/package_rollout.py expect --host <hôte> --table-dir <dossier rollout>`.
+      `python3 scripts/package_rollout.py expect --host <hôte> --table-dir <hors dépôt>/rollout`.
 - [ ] L'hôte est à jour sur `main` : `chezmoi git -- switch main` puis `chezmoi update`,
       arbre propre (`chezmoi git -- status`).
 - [ ] Un hôte du parc fleet ne passe en `base` qu'avec la note `base-ok` dans
@@ -34,7 +38,7 @@ exemple sous `~/.local/state/package-rollout/`). Les captures (`avant.json`,
 
 - Une branche par vague, `pkg/rollout-wave-<N>` (le canari est la vague 0), créée dans
   la source chezmoi de chaque hôte de la vague.
-- `git pull --rebase` avant chaque commit ; jamais de force-push ; jamais de
+- `chezmoi git -- pull --rebase` avant chaque commit ; jamais de force-push ; jamais de
   déplacement d'un tag déjà poussé.
 - Une pull request par vague ; seul Jérôme fusionne sur `main` ; jamais de push direct
   sur `main`.
@@ -50,6 +54,11 @@ de paquet installé tolérée.
 Sur l'hôte, préparation (aucune écriture dans le dépôt) :
 
 ```bash
+chezmoi git -- fetch origin
+# la branche existe déjà sur origin (2e hôte de la vague ou suivant) :
+chezmoi git -- switch pkg/rollout-wave-0
+chezmoi git -- pull --rebase origin pkg/rollout-wave-0
+# sinon (premier hôte de la vague) :
 chezmoi git -- switch -c pkg/rollout-wave-0
 package-plan report --json --installed > <hors dépôt>/avant.json
 package-plan migrate --to <usage>
@@ -87,7 +96,8 @@ arrière (section 7), analyse, puis nouvelle tentative.
 Commit et PR (seulement les fichiers listés par `migrate`) :
 
 ```bash
-chezmoi git -- add dot_private/
+chezmoi git -- add <fichiers listés par migrate>
+chezmoi git -- pull --rebase
 chezmoi git -- commit -m "chore(packages): migrate <hôte> to <usage>"
 chezmoi git -- push -u origin pkg/rollout-wave-0
 ```
@@ -99,15 +109,27 @@ Ouvrir la PR (une par vague) ; Jérôme la fusionne.
 - [ ] Sur l'hôte : `chezmoi git -- switch main && chezmoi update`.
 - [ ] Nouveau rapport : `fleet packages` (ou `package-plan report --json` collé et
       ingéré par `package_rollout.py ingest`).
-- [ ] `python3 scripts/package_rollout.py verify --reports <rapports> --table-dir <dossier rollout>`
+- [ ] `python3 scripts/package_rollout.py verify --reports <rapports> --table-dir <hors dépôt>/rollout`
       affiche `OK <hôte>` pour le canari.
 - [ ] **G4** : canari migré sans perte de paquet installé (sortie de `verify` et résultat
       de `diff-installed` consignés avec leur date dans `progress.json`).
 
 ## 4. Vagues suivantes
 
-Même flux que le canari (branche `pkg/rollout-wave-<N>`, `git pull --rebase` avant
-chaque commit, une PR par vague, aperçu relu, `diff-installed` par hôte).
+Même flux que le canari (branche `pkg/rollout-wave-<N>`, `chezmoi git -- pull --rebase`
+avant chaque commit, une PR par vague, aperçu relu, `diff-installed` par hôte).
+
+Sur chaque hôte de la vague, la branche est d'abord récupérée, puis créée ou rejointe :
+
+```bash
+chezmoi git -- fetch origin
+# la branche existe sur origin :
+chezmoi git -- switch pkg/rollout-wave-<N>
+chezmoi git -- pull --rebase origin pkg/rollout-wave-<N>
+# sinon (premier hôte de la vague) :
+chezmoi git -- switch -c pkg/rollout-wave-<N>
+```
+
 Proposition d'ordre :
 
 1. **Vague 1** : serveurs Linux, Raspberry Pi, OMV.
@@ -136,7 +158,7 @@ Un hôte sans agent (Mac, Windows) fournit son rapport par collage ou Taildrop ;
 - [ ] Tous les hôtes à migrer de `hosts.tsv` (`source` = `fleet` ou `manual`,
       `proposed_usage` différent de `exclude`) sont enregistrés, non `legacy`, revenus
       sur `main`.
-- [ ] `python3 scripts/package_rollout.py verify --reports <rapports> --table-dir <dossier rollout>`
+- [ ] `python3 scripts/package_rollout.py verify --reports <rapports> --table-dir <hors dépôt>/rollout`
       affiche uniquement des lignes `OK` (sortie 0). `verify` signale aussi
       `unregistered-report` pour tout rapport d'un hôte non enregistré dont l'usage
       n'est pas `exclude`.
@@ -144,7 +166,8 @@ Un hôte sans agent (Mac, Windows) fournit son rapport par collage ou Taildrop ;
 - [ ] **G5** consignée avec preuves datées dans `progress.json`.
 
 Codes de `verify` : `not-validated`, `missing-report`, `legacy`, `profile-mismatch`,
-`unregistered-report`, `wrong-branch`, `files-differ`.
+`unregistered-report`, `wrong-branch`, `files-differ`, `expect-failed` (les fichiers
+attendus ne se calculent pas ; le détail est sur la sortie d'erreur).
 
 ## 7. Retour arrière d'un hôte
 
@@ -155,6 +178,12 @@ Codes de `verify` : `not-validated`, `missing-report`, `legacy`, `profile-mismat
    vague.
 4. `chezmoi apply`, puis ouvrir un nouveau shell (`exec $SHELL`).
 5. Contrôler : `package-plan preview` et un nouveau `report` (profil `legacy` rétabli).
+
+Si la PR de la vague est déjà fusionnée : ne jamais revert directement sur `main` ni
+forcer un push. Créer une nouvelle branche `pkg/rollback-<hôte>` depuis `main`
+(`chezmoi git -- switch -c pkg/rollback-<hôte>`), y restaurer les fichiers et retirer
+l'entrée de l'hôte de `dot_private/package-machines.json`, puis ouvrir une nouvelle PR
+que Jérôme fusionne.
 
 ## 8. Interdits
 

@@ -940,6 +940,10 @@ def cmd_expect(args, out, err):
     return 0
 
 
+# Details of `expect-failed` reasons, printed to stderr (the reason token stays fixed).
+_LAST_DETAIL = []
+
+
 def _verify_host(row, candidate, source, registry):
     """-> list of failure reasons (empty = OK) for one host to verify."""
     if row["validated"] != "yes":
@@ -947,26 +951,33 @@ def _verify_host(row, candidate, source, registry):
     if candidate is None:
         return ["missing-report"]
     report, reasons = candidate["report"], []
-    if report["legacy"] or report["package_profile"] == "legacy":
+    profile = report.get("package_profile")
+    if report.get("legacy") or profile == "legacy":
         reasons.append("legacy")
-    elif report["package_profile"] != row["proposed_usage"]:
+    elif profile != row["proposed_usage"]:
         reasons.append("profile-mismatch")
-    if not report["registered"]:
+    if not report.get("registered"):
         reasons.append("unregistered-report")
-    if report["source_branch"] != "main":
+    if report.get("source_branch") != "main":
         reasons.append("wrong-branch")
+    managers = report.get("managers")
+    if not isinstance(managers, dict):
+        reasons.append("files-differ")
+        return reasons
     try:
+        # Same hostname source as `expect`: the hosts.tsv row (the machine overlay
+        # file is named after it), never the report's own hostname.
         expected = expected_files(
-            source,
-            row,
-            registry,
-            fallback_profile=report["machine_profile"],
-            hostname=report["hostname"],
+            source, row, registry, fallback_profile=report.get("machine_profile")
         )
     except RolloutError as error:
-        reasons.append("expect-failed (%s)" % error)
+        reasons.append("expect-failed")
+        _LAST_DETAIL.append(str(error))
     else:
-        actual = {name: info["files"] for name, info in report["managers"].items()}
+        actual = {
+            name: info.get("files") if isinstance(info, dict) else None
+            for name, info in managers.items()
+        }
         if actual != expected:
             reasons.append("files-differ")
     return reasons
@@ -986,8 +997,11 @@ def cmd_verify(args, out, err):
             continue
         key = _host_key_of(row)
         checked.add(key)
+        del _LAST_DETAIL[:]
         reasons = _verify_host(row, chosen.get(key), source, registry)
         label = row["fleet_alias"] or row["hostname"]
+        for detail in _LAST_DETAIL:
+            err.write("package_rollout: %s: expect-failed: %s\n" % (label, detail))
         if reasons:
             out.write("FAIL %s %s\n" % (label, ",".join(reasons)))
         else:
@@ -1010,7 +1024,11 @@ def _load_capture(path):
     if isinstance(data, dict) and isinstance(data.get("package_report"), dict):
         data = data["package_report"]
     managers = data.get("managers") if isinstance(data, dict) else None
-    if not isinstance(managers, dict) or not isinstance(data.get("hostname"), str):
+    if (
+        not isinstance(data, dict)
+        or not isinstance(managers, dict)
+        or not isinstance(data.get("hostname"), str)
+    ):
         raise UsageError("%s: not a package report" % path)
     captured = {}
     for name, info in managers.items():
@@ -1023,6 +1041,10 @@ def _load_capture(path):
     return data["hostname"], captured
 
 
+def _short_host(name):
+    return name.split(".", 1)[0].casefold()
+
+
 def cmd_diff_installed(args, out, err):
     host_before, before = _load_capture(args.before)
     host_after, after = _load_capture(args.after)
@@ -1030,7 +1052,7 @@ def cmd_diff_installed(args, out, err):
         raise UsageError(
             "a report without `installed` (capture with `package-plan report --json --installed`)"
         )
-    if host_before.casefold() != host_after.casefold():
+    if _short_host(host_before) != _short_host(host_after):
         raise UsageError("captures of different hosts: %s, %s" % (host_before, host_after))
     uncaptured = sorted(set(before) - set(after))
     if uncaptured:
