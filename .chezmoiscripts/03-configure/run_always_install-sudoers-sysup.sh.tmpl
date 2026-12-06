@@ -1,5 +1,6 @@
 {{- if eq .chezmoi.os "linux" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_always_install-sudoers-sysup.sh'
 # Installe /etc/sudoers.d/sysup pour que `sysup` tourne sans mot de passe.
 #
 # Pourquoi un script et pas un fichier gere directement : chezmoi gere $HOME,
@@ -19,7 +20,7 @@ RULE_USER="{{ .chezmoi.username }}"
 
 TMP="$(mktemp)"
 cleanup() { [ -n "${TMP:-}" ] && [ -f "$TMP" ] && command rm -f -- "$TMP"; }
-trap cleanup EXIT
+guard_on_exit cleanup
 
 cat > "$TMP" <<EOF
 # Genere par chezmoi
@@ -88,7 +89,9 @@ if [ -z "$VISUDO" ]; then
 fi
 
 # Un sudoers invalide peut casser sudo entierement : on valide AVANT de poser.
-# Ici l'echec est un VRAI probleme (regle malformee), on le remonte bruyamment.
+# Ici l'echec est un VRAI probleme (regle malformee) : visudo l'explique, et le
+# script guard le signale (exit 1 -> une ligne d'avertissement, exit 0, l'apply
+# continue ; ce run_always_ retente au prochain apply).
 if ! "$VISUDO" -c -f "$TMP" >/dev/null 2>&1; then
     echo "sudoers-sysup: regle invalide, installation annulee" >&2
     "$VISUDO" -c -f "$TMP" >&2 || true
