@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -828,6 +829,361 @@ class CheckTests(ReportsFixture):
             "hosts.tsv", "note", "REDACTED-HOST", "version 100.2 et 1000 lignes", key=1
         )
         self.assertEqual(self.check()[0], 0)
+
+
+EXPECTED_LAPTOP = [
+    "Brewfile_macos",
+    "Brewfile_package_tools",
+    "Brewfile_usage_personal",
+    "Brewfile_laptop-a",
+]
+
+
+class VerifyFixture(Fixture):
+    """hosts.tsv written by hand: laptop-a validated for `personal`, reports in a run dir."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_dir = self.reports / "20260101T000000Z"
+        self.set_hosts([self.host_row()])
+        self.good_report()
+
+    def host_row(self, **override):
+        row = {
+            "hostname": "laptop-a",
+            "fleet_alias": "laptop-a",
+            "source": "fleet",
+            "machine_profile": "mac-personal",
+            "current_profile": "legacy",
+            "proposed_usage": "personal",
+            "validated": "yes",
+            "note": "",
+        }
+        row.update(override)
+        return row
+
+    def set_hosts(self, rows):
+        self.tables.mkdir(parents=True, exist_ok=True)
+        (self.tables / "hosts.tsv").write_text(
+            rollout.render_table(rollout.HOST_COLUMNS, rows), encoding="utf-8"
+        )
+
+    def good_report(self, name="laptop-a", **extra):
+        fields = dict(
+            registered=True,
+            source_branch="main",
+            current="personal",
+            profile="mac-personal",
+        )
+        fields.update(extra)
+        report = make_report(name, EXPECTED_LAPTOP, machine="Brewfile_laptop-a", **fields)
+        return write_report(self.run_dir, name, report)
+
+    def verify(self):
+        return self.run_cli(
+            "verify",
+            "--reports",
+            str(self.reports),
+            "--table-dir",
+            str(self.tables),
+            "--source",
+            str(self.source),
+            "--fleet",
+            str(self.fleet),
+        )
+
+    def expect(self, host="laptop-a"):
+        return self.run_cli(
+            "expect",
+            "--host",
+            host,
+            "--table-dir",
+            str(self.tables),
+            "--source",
+            str(self.source),
+        )
+
+
+class ExpectTests(VerifyFixture):
+    def test_expected_files_use_the_validated_usage(self):
+        code, out, _ = self.expect()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"brew": EXPECTED_LAPTOP})
+        self.assertEqual(out, json.dumps(json.loads(out), indent=2, sort_keys=True) + "\n")
+
+    def test_usage_changes_the_expected_files(self):
+        self.set_hosts([self.host_row(proposed_usage="base")])
+        files = json.loads(self.expect()[1])["brew"]
+        self.assertEqual(files, ["Brewfile_macos", "Brewfile_package_tools", "Brewfile_laptop-a"])
+
+    def test_unknown_not_validated_or_excluded_host_is_refused(self):
+        self.assertEqual(self.expect("nobody")[0], 1)
+        self.set_hosts([self.host_row(validated="no")])
+        code, out, err = self.expect()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("not validated", err)
+        self.set_hosts([self.host_row(proposed_usage="exclude")])
+        self.assertEqual(self.expect()[0], 1)
+        self.set_hosts([self.host_row(proposed_usage="")])
+        self.assertEqual(self.expect()[0], 1)
+
+    def test_machine_profile_falls_back_to_registry(self):
+        self.set_hosts(
+            [self.host_row(hostname="RegMac", fleet_alias="", machine_profile="")]
+        )
+        files = json.loads(self.expect("RegMac")[1])["brew"]
+        self.assertEqual(files[:3], EXPECTED_LAPTOP[:3])
+        self.assertIn("Brewfile_RegMac", files)
+
+
+class VerifyTests(VerifyFixture):
+    def test_conforming_host_is_ok(self):
+        code, out, _ = self.verify()
+        self.assertEqual((code, out), (0, "OK laptop-a\n"))
+
+    def test_legacy_host_fails(self):
+        self.good_report(current="legacy")
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL laptop-a", out)
+        self.assertIn("legacy", out)
+
+    def test_unregistered_host_fails(self):
+        self.good_report(registered=False)
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("unregistered-report", out)
+
+    def test_wrong_branch_fails(self):
+        for branch in ("pkg/rollout-wave-0", None):
+            self.good_report(source_branch=branch)
+            code, out, _ = self.verify()
+            self.assertEqual(code, 1)
+            self.assertIn("wrong-branch", out)
+
+    def test_profile_mismatch_fails(self):
+        self.good_report(current="base")
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("profile-mismatch", out)
+
+    def test_files_read_differ_from_expected(self):
+        write_report(
+            self.run_dir,
+            "laptop-a",
+            make_report(
+                "laptop-a",
+                EXPECTED_LAPTOP[:-1],
+                profile="mac-personal",
+                current="personal",
+                registered=True,
+                source_branch="main",
+            ),
+        )
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("files-differ", out)
+
+    def test_not_validated_row_fails(self):
+        self.set_hosts([self.host_row(validated="no")])
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "FAIL laptop-a not-validated\n")
+
+    def test_missing_report_fails(self):
+        self.set_hosts(
+            [self.host_row(), self.host_row(hostname="mini-m6", fleet_alias="mini-m6")]
+        )
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("OK laptop-a", out)
+        self.assertIn("FAIL mini-m6 missing-report", out)
+
+    def test_excluded_and_unreported_sources_are_skipped(self):
+        self.set_hosts(
+            [
+                self.host_row(),
+                self.host_row(hostname="win-box", fleet_alias="win-box", proposed_usage="exclude"),
+                self.host_row(hostname="gone-host", fleet_alias="gone-host", source="missing-report"),
+                self.host_row(hostname="ha-test", fleet_alias="ha-test", source="no-chezmoi"),
+            ]
+        )
+        code, out, _ = self.verify()
+        self.assertEqual((code, out), (0, "OK laptop-a\n"))
+
+    def test_unregistered_report_of_unlisted_host_fails(self):
+        write_report(
+            self.run_dir, "stranger", make_report("stranger", registered=False)
+        )
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL stranger unregistered-report", out)
+
+    def test_unregistered_report_of_excluded_host_is_tolerated(self):
+        self.set_hosts(
+            [
+                self.host_row(),
+                self.host_row(hostname="win-box", fleet_alias="win-box", proposed_usage="exclude"),
+            ]
+        )
+        write_report(self.run_dir, "win-box", make_report("win-box", registered=False))
+        code, out, _ = self.verify()
+        self.assertEqual((code, out), (0, "OK laptop-a\n"))
+
+    def test_one_line_per_host_and_exit_1_on_any_fail(self):
+        self.set_hosts(
+            [
+                self.host_row(),
+                self.host_row(hostname="mini-m6", fleet_alias="mini-m6", validated="no"),
+            ]
+        )
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(out.splitlines()), 2)
+
+    def test_missing_table_is_an_error(self):
+        (self.tables / "hosts.tsv").unlink()
+        code, out, err = self.verify()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("hosts.tsv", err)
+
+
+def installed_report(hostname="laptop-a", **managers):
+    report = make_report(hostname)
+    report["managers"] = {
+        name: dict(report["managers"]["brew"], installed=list(items))
+        for name, items in managers.items()
+    }
+    return report
+
+
+class DiffInstalledTests(Fixture):
+    def diff(self, before, after):
+        paths = []
+        for name, report in (("avant", before), ("apres", after)):
+            path = self.root / (name + ".json")
+            path.write_text(json.dumps(report), encoding="utf-8")
+            paths.append(str(path))
+        return self.run_cli("diff-installed", *paths)
+
+    def test_loss_exits_1_and_names_each_identity(self):
+        code, out, _ = self.diff(
+            installed_report(brew=["a", "b", "c"]), installed_report(brew=["a"])
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines(), ["brew: b", "brew: c"])
+
+    def test_loss_names_the_manager(self):
+        code, out, _ = self.diff(
+            installed_report(brew=["a"], flatpak=["f1", "f2"]),
+            installed_report(brew=["a"], flatpak=["f2"]),
+        )
+        self.assertEqual((code, out), (1, "flatpak: f1\n"))
+
+    def test_additions_only_are_counted_not_listed(self):
+        code, out, err = self.diff(
+            installed_report(brew=["a"]), installed_report(brew=["a", "x", "y"])
+        )
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("2", err)
+
+    def test_identical_captures_pass(self):
+        code, out, _ = self.diff(installed_report(brew=["a"]), installed_report(brew=["a"]))
+        self.assertEqual((code, out), (0, ""))
+
+    def test_reports_without_installed_exit_2(self):
+        plain = make_report("laptop-a")
+        for before, after in (
+            (plain, plain),
+            (plain, installed_report(brew=["a"])),
+            (installed_report(brew=["a"]), plain),
+        ):
+            code, out, err = self.diff(before, after)
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("installed", err)
+
+    def test_after_missing_a_manager_capture_exits_2(self):
+        code, _, _ = self.diff(
+            installed_report(brew=["a"], flatpak=["f"]), installed_report(brew=["a"])
+        )
+        self.assertEqual(code, 2)
+
+    def test_other_host_or_unreadable_file_exits_2(self):
+        code, _, _ = self.diff(
+            installed_report("laptop-a", brew=["a"]), installed_report("mini-m6", brew=["a"])
+        )
+        self.assertEqual(code, 2)
+        missing = str(self.root / "nope.json")
+        self.assertEqual(self.run_cli("diff-installed", missing, missing)[0], 2)
+
+    def test_package_report_wrapper_is_accepted(self):
+        report = installed_report(brew=["a", "b"])
+        code, out, _ = self.diff({"package_report": report}, installed_report(brew=["a"]))
+        self.assertEqual((code, out), (1, "brew: b\n"))
+
+
+class NoWriteTests(VerifyFixture):
+    def test_new_subcommands_write_nothing(self):
+        other = self.root / "other"
+        other.mkdir()
+        (other / "avant.json").write_text(
+            json.dumps(installed_report(brew=["a", "b"])), encoding="utf-8"
+        )
+        (other / "apres.json").write_text(
+            json.dumps(installed_report(brew=["a"])), encoding="utf-8"
+        )
+        watched = (self.source, self.tables, self.reports)
+        before = [fingerprint(d) for d in watched]
+        runs = (
+            self.expect(),
+            self.verify(),
+            self.run_cli("diff-installed", str(other / "avant.json"), str(other / "apres.json")),
+        )
+        self.assertEqual([r[0] for r in runs], [0, 0, 1])
+        self.assertEqual(before, [fingerprint(d) for d in watched])
+        self.assertEqual(sorted(p.name for p in self.tables.iterdir()), ["hosts.tsv"])
+
+
+RUNBOOK = ROOT / "docs/PACKAGE_ROLLOUT.md"
+
+
+class RunbookTests(unittest.TestCase):
+    def setUp(self):
+        self.text = RUNBOOK.read_text(encoding="utf-8")
+
+    def test_runbook_no_leak(self):
+        for number, line in enumerate(self.text.splitlines(), 1):
+            for what, pattern in rollout.SECRET_PATTERNS:
+                self.assertIsNone(pattern.search(line), "%d: %s" % (number, what))
+
+    def test_migrate_write_only_in_manual_host_steps(self):
+        blocks = re.findall(r"```[a-z]*\n(.*?)```", self.text, re.S)
+        for block in blocks:
+            if "--write" in block:
+                self.assertTrue(
+                    block.lstrip().startswith("# manuel sur l'hôte"), block[:80]
+                )
+
+    def test_runbook_covers_the_required_sections(self):
+        for needle in (
+            "pkg/rollout-wave-0",
+            "diff-installed",
+            "verify",
+            "losses.tsv",
+            "migration.json",
+            "jsoyer-macOS",
+            "base-ok",
+            "G3",
+            "G4",
+            "G5",
+            "git pull --rebase",
+            "switch main",
+            "--register",
+            "check --require-validated",
+        ):
+            self.assertIn(needle, self.text)
+        for placeholder in ("<hôte>", "<usage>", "<hors dépôt>"):
+            self.assertIn(placeholder, self.text)
 
 
 if __name__ == "__main__":
