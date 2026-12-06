@@ -3,6 +3,7 @@
 # Import our owned module without replacing an existing PowerShell profile.
 # module: {{ include "dot_config/dotfiles/package-shell.ps1.tmpl" | sha256sum }}
 param([string]$PackageShellProfilePath = '')
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_onchange_after_package-shell.ps1' $PSCommandPath
 $ErrorActionPreference = 'Stop'
 $line = 'if (Test-Path "$HOME/.config/dotfiles/package-shell.ps1") { . "$HOME/.config/dotfiles/package-shell.ps1" } # chezmoi-package-layers'
 if ($PackageShellProfilePath) {

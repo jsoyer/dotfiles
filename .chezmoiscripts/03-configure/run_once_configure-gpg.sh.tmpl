@@ -1,5 +1,6 @@
 {{- if and (ne .chezmoi.os "windows") (lookPath "gpg") (stat "/Applications/1Password.app") -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_configure-gpg.sh'
 # =============================================================================
 # GPG Key Import from 1Password
 # =============================================================================

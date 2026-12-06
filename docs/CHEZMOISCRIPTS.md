@@ -138,7 +138,7 @@ Runs on manifest changes or when triggered by chezmoi update flow.
 
 | Script | Trigger | OS | Purpose |
 |--------|---------|-----|---------|
-| `run_onchange_update-homebrew.sh` | Script/filter/wrapper hash change | macOS | Upgrade via `breww`: bottles, then source builds for all remaining outdated formulae; casks (`--greedy` on mac-personal). Remaining outdated packages and failed steps return non-zero. |
+| `run_onchange_update-homebrew.sh` | Script/filter/wrapper hash change | macOS | Upgrade via `breww`: bottles, then source builds for all remaining outdated formulae; casks (`--greedy` on mac-personal). Remaining outdated packages and failed steps exit non-zero: the guard turns that into one warning and a retry at the next apply (never a blocked apply). |
 | `run_onchange_update-linux.sh` | Package manifest change | Linux (non-atomic) | Run `apt update && apt upgrade` or `dnf upgrade` or `pacman -Syu` |
 | `run_onchange_update-appstore.sh` | Once | macOS | Enable automatic app updates via Mac App Store CLI |
 | `run_onchange_update-windows.ps1` | Scoop manifest change | Windows | Run `scoop update` and upgrade installed packages |
@@ -152,6 +152,15 @@ Runs every apply to maintain system health.
 | Script | Trigger | OS | Purpose |
 |--------|---------|-----|---------|
 | `run_always_maintenance-container.sh` | Always | Fedora Atomic + Toolbox | Enable auto-updates, manage container resources, cleanup old images |
+
+---
+
+### 99-retry (Retry failed scripts, runs last)
+
+| Script | Trigger | OS | Purpose |
+|--------|---------|-----|---------|
+| `run_after_retry-failed-scripts.sh` | Every apply (after the files) | macOS, Linux, FreeBSD | Rerun each `run_once_`/`run_onchange_` script that failed on an earlier apply (see [Never block an apply](#never-block-an-apply)) |
+| `run_after_retry-failed-scripts.ps1` | Every apply (after the files) | Windows | Same, for the PowerShell scripts |
 
 ---
 
@@ -237,6 +246,8 @@ Chezmoi executes scripts in alphabetical order within each stage directory. The 
 04-update/*.sh      → Manifest-based updates
    ↓
 05-maintenance/*.sh → Maintenance tasks
+   ↓
+99-retry/*          → Retry the scripts that failed on an earlier apply
 ```
 
 Each stage completes before the next begins. Trigger conditions (`run_once_*` vs `run_onchange_*`) are checked per-script.
@@ -270,9 +281,48 @@ Each package list is simple, one per line, with comment lines starting with `#`.
 
 ---
 
-## Error Handling
+## Never block an apply
 
-Scripts use `set -euo pipefail` (shell) for fail-fast behavior:
+**Rule:** no script may fail or block `chezmoi apply`, `chezmoi update` or
+chezmoi-autoupdate. A non-zero exit aborts the whole apply and the later
+scripts never run. A failure prints one short warning line on stderr, exits 0,
+and is retried at a later apply.
+
+**Mechanism:** every script sources the script guard as the line right after
+its shebang (checked by `scripts/test_chezmoi_scripts_nonblocking.py`):
+
+```bash
+#!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_name.sh'
+```
+
+```powershell
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_onchange_name.ps1' $PSCommandPath
+```
+
+- The guard (`.chezmoitemplates/script-guard.sh`, POSIX sh; `script-guard.ps1`)
+  is sourced at run time, not rendered, so changing it reruns no script.
+- An EXIT trap turns any non-zero exit (`exit N`, `set -e`, `set -u`, a PowerShell
+  terminating error) into `Warning: <name> failed (exit N), retried on the next
+  apply` and exit 0. `exit 1` in a script therefore means "failed, retry later".
+- Retry: chezmoi records a `run_once_`/`run_onchange_` script that exits 0 as
+  done, so on failure the guard copies the rendered script to
+  `${XDG_STATE_HOME:-~/.local/state}/dotfiles/pending-scripts/` (Windows:
+  `%LOCALAPPDATA%\dotfiles\pending-scripts`). `99-retry/run_after_retry-failed-scripts`
+  reruns each copy at the end of every later apply until it succeeds (a copy
+  made during the same apply waits for the next one; the copy of a script
+  removed from the source is dropped). A new version of the script supersedes
+  the copy. Every-apply scripts (`run_`, `run_always_`, `run_after_`) get no copy:
+  chezmoi reruns them anyway.
+- Upgrade path: the script minus its guard line is looked up in chezmoi's
+  `scriptState`; when it already ran successfully, the guard skips the body, so
+  adding the guard reruns nothing (no surprise upgrades or bundles fleet-wide).
+- A guarded script must not set its own `trap ... EXIT`: register cleanups with
+  `guard_on_exit 'rm -f "$TMP"'` (they run on success and on failure).
+- Under chezmoi-autoupdate the update scripts skip upgrades: a retried
+  `update-*` script exits 0 on that path and its retry is cleared.
+
+Scripts still use `set -euo pipefail` for fail-fast behavior inside the script:
 - `-e` — Exit on first error
 - `-u` — Error on undefined variables
 - `-o pipefail` — Fail if any command in pipeline fails
@@ -322,7 +372,7 @@ To add a new script:
 1. Create `NX-description/run_once_or_onchange_name.sh.tmpl` in appropriate stage
 2. Add platform detection using Go templates
 3. Include manifest checksums for manifest-driven reruns
-4. Use `set -euo pipefail` for error handling
+4. Put the guard line right after the shebang (see [Never block an apply](#never-block-an-apply)), then `set -euo pipefail`; use `guard_on_exit` instead of `trap ... EXIT`
 5. Add emoji prefixes to echo statements
 6. Test on target profile: `chezmoi apply --diff` then `chezmoi apply`
 
