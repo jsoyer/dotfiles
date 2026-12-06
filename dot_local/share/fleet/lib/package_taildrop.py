@@ -16,7 +16,8 @@ they push their ``package-report/1`` (``package-plan report --json``, no secrets
            (the validator package_rollout uses), their ``hostname`` must equal the file stem, and the
            clean report is written 0600 to ~/.local/state/fleet/packages/taildrop/<hostname>.json
            (latest wins; the directory name makes package_rollout rank it by file mtime). Invalid
-           reports are discarded. Every other file is moved to ~/Downloads, never overwriting.
+           reports are never stored and never deleted: they go to ~/Downloads like every other file,
+           never overwriting. is moved to ~/Downloads, never overwriting.
            Received content is only parsed as JSON, never executed or sourced.
 
 HARD CONTRACT: both commands ALWAYS exit 0 and never raise: they must not fail or block
@@ -33,6 +34,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -236,18 +238,34 @@ def _unique_target(directory: Path, name: str) -> Path:
     return candidate
 
 
+def _open_regular(path: Path) -> int:
+    """Read-only fd of a regular file; a symlink (or anything else) is refused (O_NOFOLLOW)."""
+    fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError("not a regular file")
+    return fd
+
+
 def _move_to_downloads(ctx: Ctx, src: Path) -> None:
     downloads = ctx.home / "Downloads"
     downloads.mkdir(parents=True, exist_ok=True)
     for _ in range(100):
         dest = _unique_target(downloads, src.name)
         try:
-            with open(str(src), "rb") as fin, open(
+            with os.fdopen(_open_regular(src), "rb") as fin, open(
                 str(dest), "xb"
             ) as fout:  # "x": never overwrite
                 shutil.copyfileobj(fin, fout)
         except FileExistsError:
             continue
+        except BaseException:
+            # partial copy: remove it, keep src in staging for the next run
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            raise
         src.unlink()
         ctx.log("moved received file to Downloads: %s" % dest.name)
         return
@@ -259,7 +277,7 @@ def _accept_report(ctx: Ctx, src: Path, dest_dir: Path) -> None:
     try:
         if src.stat().st_size > MAX_REPORT_BYTES:
             raise ValueError("larger than %d bytes" % MAX_REPORT_BYTES)
-        with open(str(src), "rb") as fin:
+        with os.fdopen(_open_regular(src), "rb") as fin:
             raw = json.loads(fin.read(MAX_REPORT_BYTES + 1).decode("utf-8"))
         if not isinstance(raw, dict) or "installed" in raw:
             raise ValueError("not a plain report")
@@ -267,8 +285,8 @@ def _accept_report(ctx: Ctx, src: Path, dest_dir: Path) -> None:
         if report["hostname"].casefold() != stem.casefold():
             raise ValueError("hostname does not match the file name")
     except (OSError, ValueError, schema._Invalid) as exc:  # noqa: SLF001
-        ctx.log("discarded %s: %s" % (src.name[:80], str(exc)[:120]))
-        src.unlink()
+        ctx.log("invalid report %s: %s" % (src.name[:80], str(exc)[:120]))
+        _move_to_downloads(ctx, src)
         return
     dest_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(str(dest_dir), 0o700)
@@ -277,7 +295,7 @@ def _accept_report(ctx: Ctx, src: Path, dest_dir: Path) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fout:
             fout.write(json.dumps(report, sort_keys=True) + "\n")
         os.chmod(tmp, 0o600)
-        os.replace(tmp, str(dest_dir / (report["hostname"].lower() + ".json")))
+        os.replace(tmp, str(dest_dir / (stem.lower() + ".json")))
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
