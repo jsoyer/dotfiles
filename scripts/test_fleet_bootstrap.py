@@ -481,6 +481,22 @@ class SshCauses(appliances.BootstrapBase):
         self.assertNotIn("fleet bootstrap:", msg)
         self.assertNotIn("\n", msg)
 
+    def test_cause_ending_with_a_period_gives_one_period_before_next(self):
+        with self.assertRaises(bootstrap.BootstrapError) as cm:
+            self.resolve(255, "", "pi@REDACTED-HOST: Permission denied (publickey,password).\n")
+        msg = str(cm.exception)
+        self.assertIn("Permission denied (publickey,password). Next:", msg)
+        self.assertNotIn("..", msg)
+
+    def test_next_command_does_not_name_the_run_scratch_known_hosts(self):
+        # the scratch known_hosts is deleted when the run ends: a Next command naming it cannot be rerun
+        with self.assertRaises(bootstrap.BootstrapError) as cm:
+            self.resolve(255, "", "Permission denied (publickey).\n")
+        msg = str(cm.exception)
+        self.assertNotIn(str(self.KH), msg)
+        self.assertNotIn("UserKnownHostsFile", msg)
+        self.assertIn("`ssh -o BatchMode=yes pi@REDACTED-HOST true`", msg)
+
     def test_stderr_cause_is_one_sanitized_capped_line(self):
         evil = "\x1b[31mdenied\x07 " + "x" * 300 + "\nsecond line SECRET"
         with self.assertRaises(bootstrap.BootstrapError) as cm:
