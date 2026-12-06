@@ -57,12 +57,12 @@ class AgentHostSetup(unittest.TestCase):
 
     def test_template_keeps_the_known_pitfalls(self):
         t = TEMPLATE.read_text()
-        self.assertIn('"npm:@earendil-works/pi-coding-agent"', t)
+        # pi/claude/codex/copilot/omp are owned by install-ai, not by mise.
         self.assertNotIn("@mariozechner", t.replace("the @mariozechner scope", ""))
         self.assertIn('"aqua:rtk-ai/rtk" = "1.1.0"', t)
         # opencode v1 must stay `opencode`: opencode-ai is listed before @opencode/cli.
         self.assertLess(t.index('"npm:opencode-ai"'), t.index('"npm:@opencode/cli"'))
-        for pkg in ("claude-code", "opencode-ai", "@opencode/cli"):
+        for pkg in ("opencode-ai", "@opencode/cli"):
             line = next(l for l in t.splitlines() if pkg in l and "=" in l and not l.startswith("#"))
             self.assertIn("--ignore-scripts=false", line)
         self.assertIn('npm.package_manager = "npm"', t)
@@ -94,10 +94,10 @@ class AgentHostSetup(unittest.TestCase):
         self.assertIn('node = "22"', c)                       # kept
         self.assertIn('"npm:@openai/codex" = "0.1.0"', c)     # kept, not bumped
         self.assertEqual(c.count('"npm:@openai/codex"'), 1)
-        self.assertIn('"npm:@anthropic-ai/claude-code"', c)   # added
+        self.assertIn('"npm:opencode-ai"', c)                 # added
         self.assertIn('"npm:@getpaseo/cli"', c)               # --paseo
         # Added inside [tools], before [settings].
-        self.assertLess(c.index('"npm:@anthropic-ai/claude-code"'), c.index("[settings]"))
+        self.assertLess(c.index('"npm:opencode-ai"'), c.index("[settings]"))
         self.assertTrue(Path(str(sb.config) + ".bak-agent-host").exists())
 
     def _chezmoi_managed(self, sb):
@@ -118,7 +118,7 @@ class AgentHostSetup(unittest.TestCase):
         c = sb.confd.read_text()
         self.assertTrue(c.startswith("[tools]"))
         self.assertIn('"npm:@getpaseo/cli"', c)
-        self.assertIn('"npm:@anthropic-ai/claude-code"', c)    # missing template tool
+        self.assertIn('"npm:opencode-ai"', c)                  # missing template tool
         self.assertNotIn('"npm:@openai/codex"', c)             # already in config.toml
         self.assertIn("mise trust -q %s" % sb.confd, sb.log.read_text())
         # Idempotent, and the Paseo version migration targets the file in use.
@@ -270,9 +270,152 @@ class AgentHostSetup(unittest.TestCase):
         self.assertEqual(expected, "LiveSync-My-vault")
         self.assertIn("secret-read --item op://Infra/%s " % expected, r.stdout)
 
+    # --- One channel per AI CLI (owned by install-ai) ------------------------
+    OWNED = "claude copilot codex grok pi omp agy".split()
+    MISE_OF = {
+        "claude": "npm:@anthropic-ai/claude-code", "codex": "npm:@openai/codex",
+        "copilot": "npm:@github/copilot", "pi": "npm:@earendil-works/pi-coding-agent",
+        "omp": "npm:@oh-my-pi/pi-coding-agent",
+    }
+
+    def _stub(self, sb, name, body):
+        f = sb.bin / name
+        f.write_text("#!/bin/sh\n" + body)
+        f.chmod(0o755)
+
+    def _one_channel_sandbox(self, native, install_rc=0):
+        """mise stub with state (ls/uninstall), install-ai stub, native stubs."""
+        sb = Sandbox(self)
+        sb.installed = sb.tmp / "installed.txt"
+        sb.installed.write_text("".join("%s 1.0.0\n" % t for t in self.MISE_OF.values())
+                                + "npm:opencode-ai 1.19.6\n")
+        self._stub(sb, "mise", (
+            'echo "mise $*" >> "%s"\n'
+            'case "$1" in\n'
+            '  ls) cat "%s" ;;\n'
+            '  uninstall) awk -v t="$3" \'$1 != t\' "%s" > "%s.n" && mv "%s.n" "%s" ;;\n'
+            'esac\n' % ((sb.log, sb.installed) + (sb.installed,) * 4)))
+        self._stub(sb, "install-ai", (
+            'if [ "$1" = --list-owned ]; then printf "%%s\\n" %s; exit 0; fi\n'
+            'echo "install-ai $*" >> "%s"\nexit %d\n'
+            % (" ".join(self.OWNED), sb.log, install_rc)))
+        for cli, ok in native.items():
+            self._stub(sb, cli, 'echo "%s $*" >> "%s"\nexit %d\n' % (cli, sb.log, 0 if ok else 1))
+        sb.config.parent.mkdir(parents=True)
+        sb.config.write_text("[tools]\n" + "".join('"%s" = "1.0.0"\n' % t
+                             for t in self.MISE_OF.values()) + '"npm:opencode-ai" = "1.19.6"\n')
+        return sb
+
+    def test_template_declares_no_owned_cli(self):
+        # Owned names come from install-ai itself, never a hardcoded list.
+        out = subprocess.run(["bash", str(ROOT / "dot_local/bin/executable_install-ai"),
+                              "--list-owned"], capture_output=True, text=True, timeout=30)
+        owned = out.stdout.split()
+        self.assertTrue(owned)
+        t = "\n".join(l for l in TEMPLATE.read_text().splitlines() if not l.lstrip().startswith("#"))
+        for tool in self.MISE_OF.values():
+            self.assertNotIn(tool, t)
+        for cli in owned:
+            self.assertNotRegex(t, r'"[^"]*\b%s\b[^"]*"\s*=' % cli.replace("-", r"\-"))
+
+    def test_mise_copy_removed_only_after_native_answers(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF})
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = sb.log.read_text()
+        self.assertLess(log.index("install-ai"), log.index("mise install -y"))
+        for tool in self.MISE_OF.values():
+            self.assertIn("mise uninstall --all %s" % tool, log)
+            self.assertNotIn('"%s"' % tool, sb.config.read_text())   # pin dropped
+        self.assertNotIn("mise uninstall --all npm:opencode-ai", log)  # not owned
+        self.assertIn('"npm:opencode-ai"', sb.config.read_text())
+        # Idempotent: a second run has nothing left to migrate.
+        sb.log.write_text("")
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("mise uninstall", sb.log.read_text())
+
+    def test_mise_copy_kept_when_native_does_not_answer(self):
+        native = {c: True for c in self.MISE_OF}
+        native["claude"] = False
+        sb = self._one_channel_sandbox(native)
+        r = sb.run("--no-rtk")
+        self.assertNotEqual(r.returncode, 0)
+        log = sb.log.read_text()
+        self.assertNotIn("mise uninstall --all npm:@anthropic-ai/claude-code", log)
+        self.assertIn('"npm:@anthropic-ai/claude-code"', sb.config.read_text())
+        self.assertIn("mise uninstall --all npm:@openai/codex", log)
+
+    def test_failed_native_install_keeps_mise_copy_and_names_next_command(self):
+        sb = self._one_channel_sandbox({}, install_rc=1)
+        r = sb.run("--no-rtk")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("mise uninstall", sb.log.read_text())
+        self.assertIn("claude", r.stderr)
+        self.assertIn("install-ai --only claude", r.stderr)
+        for tool in self.MISE_OF.values():
+            self.assertIn(tool, sb.installed.read_text())
+            self.assertIn('"%s"' % tool, sb.config.read_text())
+
     def test_rejects_unknown_option(self):
         r = Sandbox(self).run("--bogus")
         self.assertNotEqual(r.returncode, 0)
+
+
+class InstallAiListOwned(unittest.TestCase):
+    def test_prints_owned_names_one_per_line_without_network(self):
+        r = subprocess.run(["bash", str(ROOT / "dot_local/bin/executable_install-ai"), "--list-owned"],
+                           env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        names = r.stdout.split("\n")[:-1]
+        self.assertEqual(names, "claude copilot codex grok pi omp agy".split())
+        self.assertEqual(r.stderr, "")
+
+
+class Cmupgrade(unittest.TestCase):
+    SCRIPT = ROOT / "dot_local/bin/executable_cmupgrade"
+    MANAGERS = "brew breww apt apt-get dnf pacman yay rpm-ostree flatpak uv mise sudo claude".split()
+
+    def _sandbox(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cmupgrade-"))
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        (tmp / "bin").mkdir()
+        for t in ("bash", "cat", "sed", "env"):
+            found = shutil.which(t)
+            if found:
+                os.symlink(found, str(tmp / "bin" / t))
+        log = tmp / "calls.log"
+        log.write_text("")
+        for name in self.MANAGERS + ["sysup"]:
+            f = tmp / "bin" / name
+            f.write_text('#!/bin/sh\necho "%s $*" >> "%s"\n' % (name, log))
+            f.chmod(0o755)
+        return tmp, log
+
+    def _run(self, tmp, *args):
+        return subprocess.run(["bash", str(self.SCRIPT), *args], capture_output=True, text=True,
+                              env={"PATH": str(tmp / "bin"), "HOME": str(tmp)}, timeout=30)
+
+    def test_dry_run_executes_nothing(self):
+        tmp, log = self._sandbox()
+        for flag in ("--dry-run", "-n"):
+            r = self._run(tmp, flag)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("sysup", r.stdout)
+        self.assertEqual(log.read_text(), "")
+
+    def test_delegates_to_sysup_without_yes_and_announces_it(self):
+        tmp, log = self._sandbox()
+        r = self._run(tmp, "--yes", "-y", "--reboot")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(log.read_text(), "sysup --reboot\n")
+        self.assertIn("cmupgrade now runs sysup", r.stderr)
+
+    def test_is_a_thin_wrapper_with_no_privilege_path(self):
+        text = self.SCRIPT.read_text()
+        self.assertLessEqual(len(text.splitlines()), 40)
+        self.assertNotIn("sudo", text)
 
 
 class AgentsUpdate(unittest.TestCase):
