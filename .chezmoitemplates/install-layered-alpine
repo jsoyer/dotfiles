@@ -1,6 +1,7 @@
 {{- if and (eq .chezmoi.os "linux") (eq (includeTemplate "can-sudo" .) "true") -}}
 {{- $selection := includeTemplate "package-files" (dict "data" . "manager" "apk") | fromJson -}}
 #!/bin/sh
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_04-install-linux-packages.sh'
 set -u
 set --
 while IFS= read -r _package; do

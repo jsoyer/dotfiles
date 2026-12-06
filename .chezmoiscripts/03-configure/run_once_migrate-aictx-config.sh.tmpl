@@ -1,5 +1,6 @@
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_migrate-aictx-config.sh'
 # Migrate legacy config dirs to ~/.config/aictx/
 # run_once: only runs once per machine
 

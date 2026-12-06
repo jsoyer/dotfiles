@@ -1,6 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_09-cleanup-purged-packages.sh'
 # =============================================================================
 # One-time cleanup: uninstall packages purged from the Brewfiles on 2026-08-23
 # (deprecated upstream or deliberately dropped), then reclaim disk space.

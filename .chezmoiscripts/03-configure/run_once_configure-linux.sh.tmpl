@@ -11,6 +11,7 @@
 {{- $isFedoraServer  := eq $mp "fedora-server" -}}
 {{- $isFedora        := or $isFedoraDesktop $isFedoraServer -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_configure-linux.sh'
 # =============================================================================
 # Linux Configuration - Nerd Fonts + Zsh default shell
 # =============================================================================

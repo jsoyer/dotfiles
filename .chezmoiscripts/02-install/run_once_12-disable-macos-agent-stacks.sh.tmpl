@@ -1,5 +1,6 @@
 {{- if eq .chezmoi.os "darwin" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_12-disable-macos-agent-stacks.sh'
 # =============================================================================
 # One-time: delete leftover moshi/orca/cursor-worker/t3/paseo files on macOS.
 # .chezmoiignore stops chezmoi from re-applying them, but does NOT remove
