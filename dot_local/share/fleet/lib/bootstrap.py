@@ -414,12 +414,14 @@ def scp_argv(env: Dict[str, str], known_hosts: Path, sources: Sequence[str], tar
 SSH_FAILED_RC = 255   # ssh's own failure (host key, auth, timeout), never the remote command's status
 
 
-def ssh_failure(target: str, known_hosts: Path, stderr: str) -> str:
-    """`<what failed>: <cause>. Next: <command>` for an ssh that did not reach the remote command."""
-    cause = _first_line(stderr, 120) or "no ssh output"
-    return ("ssh to %s failed (rc %d): %s. Next: reproduce with `ssh -o BatchMode=yes -o "
-            "UserKnownHostsFile=%s %s true` (host key not pinned or changed, or key auth refused)"
-            % (target, SSH_FAILED_RC, cause, shlex.quote(str(known_hosts)), shlex.quote(target)))
+def ssh_failure(target: str, stderr: str) -> str:
+    """`<what failed>: <cause>. Next: <command>` for an ssh that did not reach the remote command.
+
+    The Next command never names the run's scratch known_hosts: it is deleted when the run ends."""
+    cause = _first_line(stderr, 120).rstrip(". ") or "no ssh output"
+    return ("ssh to %s failed (rc %d): %s. Next: reproduce with `ssh -o BatchMode=yes %s true` "
+            "(host key not pinned or changed, or key auth refused)"
+            % (target, SSH_FAILED_RC, cause, shlex.quote(target)))
 
 
 def resolve_remote_paths(run: Runner, env: Dict[str, str], known_hosts: Path, target: str,
@@ -434,7 +436,7 @@ def resolve_remote_paths(run: Runner, env: Dict[str, str], known_hosts: Path, ta
         remote = "PATH='%s'; command -v %s" % (REMOTE_PATH, name)   # fixed PATH: never the account's own
         rc, out, serr = run(ssh_argv(env, known_hosts, target, remote), 30)
         if rc == SSH_FAILED_RC:
-            raise BootstrapError(ssh_failure(target, known_hosts, serr))
+            raise BootstrapError(ssh_failure(target, serr))
         if rc not in (0, 1):
             raise BootstrapError("command -v %s on the target failed (rc %d): %s. Next: run `ssh %s "
                                  "command -v %s` by hand, or pass --path %s=/abs/path"
@@ -464,7 +466,7 @@ def verify_trusted(run: Runner, env: Dict[str, str], known_hosts: Path, target: 
     remote = "sh -c %s fleet-verify 0 / %s" % (shlex.quote(VERIFY_SCRIPT), " ".join(shlex.quote(p) for p in wanted))
     rc, out, serr = run(ssh_argv(env, known_hosts, target, remote), 30)
     if rc == SSH_FAILED_RC:
-        raise BootstrapError(ssh_failure(target, known_hosts, serr))
+        raise BootstrapError(ssh_failure(target, serr))
     seen: Dict[str, str] = {}
     for line in out.splitlines():
         ok, bad = VERIFY_OK.fullmatch(line), VERIFY_BAD.fullmatch(line)
@@ -739,7 +741,7 @@ def _apply(args: argparse.Namespace, env: Dict[str, str], run: Runner, out: Any,
     shutil.copyfile(str(agent), str(workdir / "fleet-agent"))
     rc, tmp_out, serr = run(ssh_argv(env, known, target, "mktemp -d"), 30)
     if rc == SSH_FAILED_RC:
-        err.write("fleet bootstrap: %s\n" % ssh_failure(target, known, serr))
+        err.write("fleet bootstrap: %s\n" % ssh_failure(target, serr))
         return 2
     remote = tmp_out.strip().splitlines()[0].strip() if tmp_out.strip() else ""
     if (rc != 0 or not REMOTE_TMP.fullmatch(remote) or ".." in remote
