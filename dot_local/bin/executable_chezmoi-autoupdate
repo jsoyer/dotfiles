@@ -383,6 +383,15 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Phase B3 — fleet masters only: pin SSH host keys of hosts that came online
+# `fleet pin-keys --if-master` is a silent no-op off the masters. A failure is
+# logged and never counts as an update error (it must not break autoupdate).
+# ---------------------------------------------------------------------------
+if command -v fleet >/dev/null 2>&1; then
+    timeout 120s fleet pin-keys --if-master --quiet >>"${LOG_FILE}" 2>&1 </dev/null || log "Phase B3: fleet pin-keys failed or reported a mismatch (see above)"
+fi
+
+# ---------------------------------------------------------------------------
 # Phase C — Write status JSON
 # ---------------------------------------------------------------------------
 log "Phase C: writing status.json"
