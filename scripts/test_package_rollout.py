@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""package_rollout: report x manifest matching, with temporary sources and fake hosts."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import package_rollout as rollout  # noqa: E402
+
+FLEET = """version: 1
+hosts:
+  REDACTED-HOST:
+    tailnet_name: REDACTED-HOST
+    site: nice
+    kind: omv
+    critical: false
+    ssh_user: tester
+  laptop-a:
+    tailnet_name: Laptop-A-Fake
+    site: dijon
+    kind: chezmoi-linux
+    critical: false
+    ssh_user: tester
+  mini-m6:
+    tailnet_name: Fake-Mini-M6
+    site: dijon
+    kind: chezmoi-macos
+    critical: false
+    ssh_user: tester
+  gone-host:
+    tailnet_name: gone-host
+    site: garage
+    kind: chezmoi-linux
+    critical: false
+    ssh_user: tester
+  ha-test:
+    tailnet_name: ha-test
+    site: garage
+    kind: homeassistant
+    critical: false
+  win-box:
+    tailnet_name: win-box
+    site: dijon
+    kind: windows
+    critical: false
+    ssh_user: tester
+"""
+
+
+def make_report(
+    hostname, files=None, machine=None, profile="mac-personal", current="base", **extra
+):
+    manager = {
+        "files": list(files or []),
+        "layers": {"base": [], "usage": [], "machine": machine},
+        "host_file": "Brewfile_" + hostname,
+        "host_file_exists": machine is not None,
+        "exclude_file_exists": False,
+        "installed_count": None,
+    }
+    report = {
+        "schema": "package-report/1",
+        "hostname": hostname,
+        "registered": False,
+        "machine_profile": profile,
+        "package_profile": current,
+        "legacy": current == "legacy",
+        "target_kind": "host",
+        "os": "darwin",
+        "source_branch": None,
+        "source_commit": None,
+        "managers": {"brew": manager},
+        "errors": [],
+    }
+    report.update(extra)
+    return report
+
+
+def write_report(directory, name, report):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (name + ".json")
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+def fingerprint(directory):
+    digest = hashlib.sha256()
+    for path in sorted(Path(directory).rglob("*")):
+        digest.update(str(path.relative_to(directory)).encode())
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.source = self.root / "source"
+        self.private = self.source / "dot_private"
+        self.private.mkdir(parents=True)
+        shutil.copy(ROOT / "dot_private/package-layers.json", self.private)
+        (self.private / "package-machines.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "machines": {
+                        "RegMac": {
+                            "machine_profile": "mac-personal",
+                            "package_profile": "base",
+                            "target_kind": "host",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.fleet = self.root / "fleet.yml"
+        self.fleet.write_text(FLEET, encoding="utf-8")
+        self.tables = self.root / "tables"
+        self.reports = self.root / "reports"
+        self.manifest("Brewfile_macos", "brew \"a\"\nbrew \"b\"\n")
+        self.manifest("Brewfile_package_tools", "brew \"c\"\n")
+        self.manifest("Brewfile_usage_personal", "brew \"d\"\n")
+        self.manifest("Brewfile_personal", "brew \"a\"\nbrew \"legacyonly\"\n")
+        self.manifest("Brewfile_RegMac", "brew \"a\"\nbrew \"regonly\"\n")
+        self.manifest("Brewfile_laptop-a", "brew \"a\"\nbrew \"laptoponly\"\n")
+        self.manifest("Brewfile_stale-overlay", "brew \"a\"\nbrew \"stale1\"\nbrew \"stale2\"\n")
+        self.manifest("Brewfile_gone-host-old", "brew \"gone\"\n")
+        self.manifest("Brewfile_blacklist", "not a brewfile line\n")
+        self.manifest("Brewfile_cu_skip_something", "whatever\n")
+        self.manifest("Brewfile.tmpl", "{{ template }}\n")
+        (self.private / "PackageExcludes_laptop-a.json").write_text(
+            "{}", encoding="utf-8"
+        )
+        (self.private / "README.md").write_text("doc", encoding="utf-8")
+        (self.private / "packages.yaml").write_text("x: 1", encoding="utf-8")
+
+    def manifest(self, name, text):
+        (self.private / name).write_text(text, encoding="utf-8")
+
+    def rows(self, reports=(), **kwargs):
+        return {
+            row["file"]: row
+            for row in rollout.classify_manifests(self.source, list(reports), **kwargs)
+        }
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = rollout.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def map(self, *extra):
+        return self.run_cli(
+            "map",
+            "--reports",
+            str(self.reports),
+            "--table-dir",
+            str(self.tables),
+            "--source",
+            str(self.source),
+            "--fleet",
+            str(self.fleet),
+            *extra,
+        )
+
+    def check(self, *extra):
+        return self.run_cli(
+            "check",
+            "--table-dir",
+            str(self.tables),
+            "--source",
+            str(self.source),
+            "--fleet",
+            str(self.fleet),
+            *extra,
+        )
+
+    def read_table(self, name):
+        lines = (self.tables / name).read_text(encoding="utf-8").splitlines()
+        header = lines[0].split("\t")
+        return [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+
+
+class ClassifyTests(Fixture):
+    def test_control_files_in_every_case(self):
+        report = make_report(
+            "laptop-a",
+            ["Brewfile_blacklist", "Brewfile_cu_skip_something", "Brewfile_macos"],
+        )
+        for reports in ([], [report]):
+            rows = self.rows(reports)
+            for name in (
+                "Brewfile_blacklist",
+                "Brewfile_cu_skip_something",
+                "PackageExcludes_laptop-a.json",
+                "Brewfile.tmpl",
+            ):
+                self.assertEqual(rows[name]["class"], "control", name)
+                self.assertEqual(rows[name]["proposed_action"], "keep", name)
+
+    def test_non_manifests_are_not_listed(self):
+        rows = self.rows()
+        for name in (
+            "README.md",
+            "package-layers.json",
+            "package-machines.json",
+            "packages.yaml",
+        ):
+            self.assertNotIn(name, rows)
+
+    def test_overlay_read_by_report_is_machine(self):
+        report = make_report(
+            "laptop-a",
+            ["Brewfile_macos", "Brewfile_laptop-a"],
+            machine="Brewfile_laptop-a",
+        )
+        rows = self.rows([report])
+        self.assertEqual(rows["Brewfile_laptop-a"]["class"], "machine")
+        self.assertEqual(rows["Brewfile_laptop-a"]["read_by"], ["laptop-a"])
+        self.assertEqual(rows["Brewfile_laptop-a"]["proposed_action"], "keep")
+
+    def test_unread_overlay_is_orphan_with_unique_entries(self):
+        report = make_report(
+            "laptop-a",
+            ["Brewfile_macos", "Brewfile_laptop-a"],
+            machine="Brewfile_laptop-a",
+        )
+        row = self.rows([report])["Brewfile_stale-overlay"]
+        self.assertEqual(row["class"], "orphan")
+        self.assertEqual(row["proposed_action"], "delete")
+        self.assertEqual(row["read_by"], [])
+        # brew a is in Brewfile_macos (read); stale1 and stale2 are unique.
+        self.assertEqual(row["unique_entries"], 2)
+        self.assertEqual(row["lines"], 3)
+
+    def test_registry_alone_is_the_reader_without_reports(self):
+        rows = self.rows([])
+        self.assertEqual(rows["Brewfile_RegMac"]["class"], "machine")
+        self.assertEqual(rows["Brewfile_RegMac"]["read_by"], ["RegMac"])
+        self.assertEqual(rows["Brewfile_laptop-a"]["class"], "orphan")
+
+    def test_registry_and_report_of_same_host_dedup_case_insensitively(self):
+        report = make_report(
+            "regmac", ["Brewfile_macos", "Brewfile_RegMac"], machine="Brewfile_RegMac"
+        )
+        row = self.rows([report])["Brewfile_RegMac"]
+        self.assertEqual(row["read_by"], ["regmac"])
+
+    def test_legacy_only_file(self):
+        row = self.rows([])["Brewfile_personal"]
+        self.assertEqual(row["class"], "legacy")
+        self.assertEqual(row["proposed_action"], "allowlist")
+
+    def test_layer_file_read_by_report_stays_layer_with_read_by(self):
+        report = make_report("laptop-a", ["Brewfile_macos"])
+        row = self.rows([report])["Brewfile_macos"]
+        self.assertEqual(row["class"], "layer")
+        self.assertEqual(row["read_by"], ["laptop-a", "RegMac"])
+        self.assertEqual(row["proposed_action"], "keep")
+
+    def test_legacy_file_read_by_report_stays_listed(self):
+        report = make_report("laptop-a", ["Brewfile_personal"], current="legacy")
+        row = self.rows([report])["Brewfile_personal"]
+        self.assertEqual(row["class"], "legacy")
+        self.assertEqual(row["read_by"], ["laptop-a"])
+
+    def test_excluded_host_report_makes_no_machine_file(self):
+        report = make_report(
+            "laptop-a", ["Brewfile_laptop-a"], machine="Brewfile_laptop-a"
+        )
+        row = self.rows([report], excluded=["Laptop-A"])["Brewfile_laptop-a"]
+        self.assertEqual(row["class"], "orphan")
+        self.assertEqual(row["read_by"], [])
+
+    def test_orphan_named_after_missing_report_host_is_kept(self):
+        row = self.rows([], missing_hosts=["gone-host"])["Brewfile_gone-host-old"]
+        self.assertEqual(row["class"], "orphan")
+        self.assertEqual(row["proposed_action"], "keep")
+        self.assertIn("gone-host", row["note"])
+        other = self.rows([], missing_hosts=["gone-host"])["Brewfile_stale-overlay"]
+        self.assertEqual(other["proposed_action"], "delete")
+
+    def test_unique_entries_of_a_read_file_ignores_itself(self):
+        report = make_report(
+            "laptop-a",
+            ["Brewfile_macos", "Brewfile_laptop-a"],
+            machine="Brewfile_laptop-a",
+        )
+        row = self.rows([report])["Brewfile_laptop-a"]
+        self.assertEqual(row["unique_entries"], 1)  # laptoponly; a is in Brewfile_macos
+
+    def test_classify_never_writes_dot_private(self):
+        before = fingerprint(self.private)
+        self.rows(
+            [
+                make_report(
+                    "laptop-a", ["Brewfile_laptop-a"], machine="Brewfile_laptop-a"
+                )
+            ]
+        )
+        self.assertEqual(before, fingerprint(self.private))
+
+
+class IngestTests(Fixture):
+    def paste(self, text, name="paste.txt"):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return self.run_cli("ingest", "--paste", str(path), "--out", str(self.reports))
+
+    def test_extracts_first_object_from_terminal_noise(self):
+        text = (
+            "user@box ~ % package-plan report --json\n"
+            + json.dumps(make_report("laptop-a"))
+            + "\nuser@box ~ % \n"
+        )
+        code, out, err = self.paste(text)
+        self.assertEqual(code, 0, err)
+        target = self.reports / "laptop-a.json"
+        self.assertTrue(target.is_file())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(target.read_text())["hostname"], "laptop-a")
+
+    def test_unsafe_hostnames_are_refused(self):
+        for bad in ("../x", "a/b", "", "x" * 64, "a b"):
+            code, _, err = self.paste(json.dumps(make_report(bad)), "bad.txt")
+            self.assertNotEqual(code, 0, bad)
+        self.assertFalse(self.reports.exists() and any(self.reports.rglob("*")))
+        self.assertFalse((self.root / "x.json").exists())
+
+    def test_report_with_installed_is_refused(self):
+        report = make_report("laptop-a")
+        report["managers"]["brew"]["installed"] = ["brew:a"]
+        code, _, err = self.paste(json.dumps(report))
+        self.assertNotEqual(code, 0)
+        self.assertIn("installed", err)
+        self.assertFalse((self.reports / "laptop-a.json").exists())
+
+    def test_no_json_object_or_wrong_schema_is_refused(self):
+        self.assertNotEqual(self.paste("nothing here")[0], 0)
+        self.assertNotEqual(self.paste('{"schema": "other/1", "hostname": "x"}')[0], 0)
+
+
+class ReportsFixture(Fixture):
+    def setUp(self):
+        super().setUp()
+        stamp = self.reports / "20260101T000000Z"
+        write_report(
+            stamp,
+            "REDACTED-HOST",
+            make_report(
+                "REDACTED-HOST", ["Brewfile_brew_only"], profile="rpi", current="legacy"
+            ),
+        )
+        write_report(
+            stamp,
+            "laptop-a",
+            make_report(
+                "laptop-a",
+                ["Brewfile_macos", "Brewfile_laptop-a"],
+                machine="Brewfile_laptop-a",
+                profile="fedora-desktop",
+            ),
+        )
+
+    def hosts(self):
+        return {
+            row["fleet_alias"] or row["hostname"]: row
+            for row in self.read_table("hosts.tsv")
+        }
+
+
+
+class MapTests(ReportsFixture):
+    def test_hosts_table_sources_and_proposals(self):
+        code, _, err = self.map()
+        self.assertEqual(code, 0, err)
+        hosts = self.hosts()
+        self.assertEqual(hosts["REDACTED-HOST"]["source"], "fleet")
+        self.assertEqual(hosts["REDACTED-HOST"]["proposed_usage"], "server")
+        self.assertEqual(hosts["REDACTED-HOST"]["validated"], "no")
+        self.assertEqual(hosts["REDACTED-HOST"]["current_profile"], "legacy")
+        self.assertEqual(hosts["laptop-a"]["proposed_usage"], "")
+        self.assertIn("à décider", hosts["laptop-a"]["note"])
+        self.assertEqual(hosts["gone-host"]["source"], "missing-report")
+        self.assertEqual(hosts["ha-test"]["source"], "no-chezmoi")
+        self.assertEqual(hosts["ha-test"]["proposed_usage"], "server")
+        self.assertEqual(hosts["mini-m6"]["source"], "missing-report")
+        self.assertEqual(hosts["win-box"]["proposed_usage"], "personal")
+
+    def test_usage_rules(self):
+        cases = [
+            ({"names": ["omv-x"]}, "server"),
+            ({"names": ["ha-x"]}, "server"),
+            ({"names": ["pikvm"]}, "server"),
+            ({"names": ["bbh-x"]}, "server"),
+            ({"names": ["REDACTED-HOST"]}, "server"),
+            ({"names": ["x"], "kind": "guardian"}, "server"),
+            ({"names": ["x"], "kind": "proxmox"}, "server"),
+            ({"names": ["x"], "machine_profile": "ubuntu-server"}, "server"),
+            ({"names": ["x"], "machine_profile": "mac-personal"}, "personal"),
+            ({"names": ["x"], "machine_profile": "mac-pro"}, "professional"),
+            ({"names": ["x"], "machine_profile": "windows"}, "personal"),
+            ({"names": ["x"], "kind": "windows"}, "personal"),
+            ({"names": ["x"], "machine_profile": "rpi"}, "server"),
+            ({"names": ["x"], "machine_profile": "fedora-desktop"}, ""),
+        ]
+        for kwargs, expected in cases:
+            self.assertEqual(rollout.propose_usage(**kwargs), expected, kwargs)
+
+    def test_manifest_table_has_every_manifest_once(self):
+        self.map()
+        files = [row["file"] for row in self.read_table("manifests.tsv")]
+        self.assertEqual(files, sorted(files))
+        self.assertEqual(len(files), len(set(files)))
+        self.assertIn("Brewfile.tmpl", files)
+        self.assertIn("PackageExcludes_laptop-a.json", files)
+        rows = {row["file"]: row for row in self.read_table("manifests.tsv")}
+        self.assertEqual(rows["Brewfile_laptop-a"]["class"], "machine")
+        self.assertEqual(rows["Brewfile_gone-host-old"]["proposed_action"], "keep")
+        self.assertEqual(rows["Brewfile_stale-overlay"]["proposed_action"], "delete")
+
+    def test_most_recent_report_wins_with_suffix_and_stderr_path(self):
+        write_report(
+            self.reports / "20260102T000000Z",
+            "laptop-a",
+            make_report("laptop-a", ["Brewfile_macos"], current="personal"),
+        )
+        write_report(
+            self.reports / "20260102T000000Z-2",
+            "laptop-a",
+            make_report("laptop-a", ["Brewfile_macos"], current="professional"),
+        )
+        write_report(
+            self.reports / "20260101T235959Z",
+            "laptop-a",
+            make_report("laptop-a", ["Brewfile_macos"], current="legacy"),
+        )
+        code, _, err = self.map()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.hosts()["laptop-a"]["current_profile"], "professional")
+        self.assertIn("20260102T000000Z-2", err)
+
+    def test_mtime_breaks_ties(self):
+        # Directories without a UTC stamp tie on the timestamp key: mtime decides.
+        old = write_report(
+            self.reports / "pasted-1", "laptop-a", make_report("laptop-a", current="personal")
+        )
+        new = write_report(
+            self.reports / "pasted-2", "laptop-a", make_report("laptop-a", current="professional")
+        )
+        os.utime(str(old), (9000, 9000))
+        os.utime(str(new), (5000, 5000))
+        shutil.rmtree(str(self.reports / "20260101T000000Z"))
+        self.map()
+        self.assertEqual(self.hosts()["laptop-a"]["current_profile"], "personal")
+        os.utime(str(old), (1000, 1000))
+        self.map()
+        self.assertEqual(self.hosts()["laptop-a"]["current_profile"], "professional")
+
+
+    def test_hostname_differing_from_alias_is_noted_and_matched(self):
+        write_report(
+            self.root / "pasted",
+            "Laptop-A-Fake",
+            make_report("Laptop-A-Fake", current="personal"),
+        )
+        shutil.rmtree(str(self.reports / "20260101T000000Z"))
+        shutil.copytree(str(self.root / "pasted"), str(self.reports / "pasted"))
+        self.map()
+        row = self.hosts()["laptop-a"]
+        self.assertEqual(row["source"], "manual")
+        self.assertEqual(row["hostname"], "Laptop-A-Fake")
+        self.assertIn("alias", row["note"])
+
+    def test_unmatched_report_is_manual_without_alias(self):
+        write_report(
+            self.reports / "pasted",
+            "Stranger",
+            make_report("Stranger", profile="mac-pro"),
+        )
+        self.map()
+        row = [r for r in self.read_table("hosts.tsv") if r["hostname"] == "Stranger"][
+            0
+        ]
+        self.assertEqual(row["source"], "manual")
+        self.assertEqual(row["fleet_alias"], "")
+        self.assertEqual(row["proposed_usage"], "professional")
+
+    def test_same_host_fleet_and_manual_report_is_one_row(self):
+        write_report(
+            self.reports / "pasted",
+            "laptop-a",
+            make_report("laptop-a", current="personal"),
+        )
+        self.map()
+        rows = [
+            r for r in self.read_table("hosts.tsv") if r["fleet_alias"] == "laptop-a"
+        ]
+        self.assertEqual(len(rows), 1)
+
+    def test_rerun_is_byte_identical_and_validated_survives(self):
+        self.map()
+        text = (self.tables / "hosts.tsv").read_text(encoding="utf-8")
+        mtext = (self.tables / "manifests.tsv").read_text(encoding="utf-8")
+        edited = []
+        for line in text.splitlines():
+            cols = line.split("\t")
+            if cols[1] == "REDACTED-HOST":
+                cols[6] = "yes"
+                cols[7] = "ok à moi"
+            edited.append("\t".join(cols))
+        (self.tables / "hosts.tsv").write_text(
+            "\n".join(edited) + "\n", encoding="utf-8"
+        )
+        self.map()
+        first = (self.tables / "hosts.tsv").read_bytes()
+        self.map()
+        self.assertEqual(first, (self.tables / "hosts.tsv").read_bytes())
+        self.assertEqual(
+            mtext, (self.tables / "manifests.tsv").read_text(encoding="utf-8")
+        )
+        row = self.hosts()["REDACTED-HOST"]
+        self.assertEqual((row["validated"], row["note"]), ("yes", "ok à moi"))
+
+    def test_untouched_rerun_changes_no_byte(self):
+        self.map()
+        before = {
+            n: (self.tables / n).read_bytes() for n in ("hosts.tsv", "manifests.tsv")
+        }
+        self.map()
+        after = {
+            n: (self.tables / n).read_bytes() for n in ("hosts.tsv", "manifests.tsv")
+        }
+        self.assertEqual(before, after)
+
+    def test_validated_row_resets_when_computed_columns_change(self):
+        self.map()
+        path = self.tables / "manifests.tsv"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        out = []
+        for line in lines:
+            cols = line.split("\t")
+            if cols[0] == "Brewfile_laptop-a":
+                cols[6] = "yes"
+            out.append("\t".join(cols))
+        path.write_text("\n".join(out) + "\n", encoding="utf-8")
+        (self.reports / "20260101T000000Z" / "laptop-a.json").unlink()
+        self.map()
+        row = {r["file"]: r for r in self.read_table("manifests.tsv")}[
+            "Brewfile_laptop-a"
+        ]
+        self.assertEqual(row["validated"], "no")
+        self.assertIn("changé:", row["note"])
+        self.assertIn("class", row["note"])
+
+    def test_excluded_host_in_table_stops_machine_class(self):
+        self.map()
+        path = self.tables / "hosts.tsv"
+        lines = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            cols = line.split("\t")
+            if cols[1] == "laptop-a":
+                cols[5] = "exclude"
+            lines.append("\t".join(cols))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.map()
+        row = {r["file"]: r for r in self.read_table("manifests.tsv")}[
+            "Brewfile_laptop-a"
+        ]
+        self.assertEqual(row["class"], "orphan")
+
+    def test_map_never_writes_dot_private(self):
+        before = fingerprint(self.private)
+        self.map()
+        self.assertEqual(before, fingerprint(self.private))
+
+    def test_invalid_report_file_is_reported_not_silent(self):
+        (self.reports / "20260101T000000Z" / "broken.json").write_text(
+            "{nope", encoding="utf-8"
+        )
+        code, _, err = self.map()
+        self.assertIn("broken.json", err)
+
+
+class CheckTests(ReportsFixture):
+    def validate_all(self):
+        for name in ("hosts.tsv", "manifests.tsv"):
+            path = self.tables / name
+            lines = path.read_text(encoding="utf-8").splitlines()
+            out = [lines[0]]
+            for line in lines[1:]:
+                cols = line.split("\t")
+                cols[6] = "yes"
+                if name == "hosts.tsv" and not cols[5]:
+                    cols[5] = "personal"
+                out.append("\t".join(cols))
+            path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+    def rewrite(self, name, column, match, value, key=0):
+        path = self.tables / name
+        header = path.read_text(encoding="utf-8").splitlines()[0].split("\t")
+        index = header.index(column)
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            cols = line.split("\t")
+            if cols[key] == match:
+                cols[index] = value
+            out.append("\t".join(cols))
+        path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+    def test_fresh_tables_are_valid_but_not_validated(self):
+        self.map()
+        self.assertEqual(self.check()[0], 0)
+        code, _, err = self.check("--require-validated")
+        self.assertEqual(code, 1)
+        self.assertIn("validated", err)
+
+    def test_all_validated_passes_require_validated(self):
+        self.map()
+        self.validate_all()
+        code, _, err = self.check("--require-validated")
+        self.assertEqual(code, 0, err)
+
+    def test_missing_or_duplicated_manifest_row_fails(self):
+        self.map()
+        path = self.tables / "manifests.tsv"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+        self.assertEqual(self.check()[0], 1)
+        path.write_text("\n".join(lines + [lines[1]]) + "\n", encoding="utf-8")
+        self.assertEqual(self.check()[0], 1)
+
+    def test_bad_vocabularies_fail(self):
+        self.map()
+        self.rewrite("hosts.tsv", "source", "REDACTED-HOST", "bogus", key=1)
+        self.assertEqual(self.check()[0], 1)
+        self.map()
+        self.rewrite("hosts.tsv", "source", "REDACTED-HOST", "fleet", key=1)
+        self.rewrite("hosts.tsv", "proposed_usage", "REDACTED-HOST", "kernel", key=1)
+        self.assertEqual(self.check()[0], 1)
+
+    def test_bad_header_fails(self):
+        self.map()
+        path = self.tables / "hosts.tsv"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("hostname", "host", 1),
+            encoding="utf-8",
+        )
+        self.assertEqual(self.check()[0], 1)
+
+    def test_base_for_fleet_host_with_ssh_user_needs_base_ok(self):
+        self.map()
+        self.rewrite("hosts.tsv", "proposed_usage", "REDACTED-HOST", "base", key=1)
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("base-ok", err)
+        self.rewrite(
+            "hosts.tsv", "note", "REDACTED-HOST", "base-ok: minimal by choice", key=1
+        )
+        self.assertEqual(self.check()[0], 0)
+
+    def test_base_for_unknown_host_is_fine(self):
+        write_report(self.reports / "pasted", "Stranger", make_report("Stranger"))
+        self.map()
+        self.rewrite("hosts.tsv", "proposed_usage", "Stranger", "base")
+        self.assertEqual(self.check()[0], 0)
+
+    def test_sensitive_patterns_are_rejected(self):
+        for secret in (
+            "host.tail1234.ts.net",
+            "100.64.1.2",
+            "me@box",
+            "123456789:" + "A" * 35,
+            "-1001234567890",
+        ):
+            self.map()
+            self.rewrite("hosts.tsv", "note", "REDACTED-HOST", "leak " + secret, key=1)
+            code, _, err = self.check()
+            self.assertEqual(code, 1, secret)
+            self.assertNotIn(secret, err)
+            self.map()
+            self.rewrite("hosts.tsv", "note", "REDACTED-HOST", "", key=1)
+
+    def test_ordinary_numbers_are_not_flagged(self):
+        self.map()
+        self.rewrite(
+            "hosts.tsv", "note", "REDACTED-HOST", "version 100.2 et 1000 lignes", key=1
+        )
+        self.assertEqual(self.check()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
