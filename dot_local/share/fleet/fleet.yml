@@ -99,12 +99,14 @@ hosts:
     critical: false
     ssh_user: jeromesoyer
   # UNCERTAIN: site inferred (CI runner)
+  # Runs third-party CI code: never holds Infra secrets (no Connect token).
   gha-runner:
     tailnet_name: gha-runner
     site: cloud
     kind: chezmoi-linux
     critical: false
-    ssh_user: jeromesoyer
+    ssh_user: runner
+    tags: [no-connect]
   # UNCERTAIN: site inferred; probably a VM on a Proxmox host
   fedora-pve:
     tailnet_name: fedora-pve
