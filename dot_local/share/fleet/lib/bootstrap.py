@@ -38,6 +38,7 @@ Stdlib only, Python 3.9 compatible.
 import argparse
 import hashlib
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -203,21 +204,142 @@ def validate_fragment(fragment: str, env: Dict[str, str], run: Runner, workdir: 
 # ---------------------------------------------------------------- keys / host key
 
 
+# Cause classes of a master public key (shared contract with the other fleet 1Password readers).
+KEY_OK, KEY_NOT_SIGNED_IN, KEY_MISSING, KEY_MALFORMED = "ok", "not-signed-in", "missing", "malformed"
+KEY_NEXT = ("overwrite the field public-key-%s in op://Infra/Fleet with the master's ssh-ed25519 "
+            "public key (docs/FLEET.md, Key revocation)")
+SIGNIN_NEXT = "eval $(op signin)"
+CONNECT_NEXT = "secret-read --status, then secret-read --install-token connect"
+STATUS_TOKENS = {
+    "backend": ("auto", "connect", "cloud", "unconfigured"),
+    "connect": ("ok", "unreachable", "auth", "unconfigured"),
+    "cloud": ("desktop", "service-account", "none"),
+    "session": ("gui", "terminal", "none"),
+    "token_service_account": ("present", "missing", "bad-perms", "invalid"),
+}
+Preflight = Callable[[], Optional[Tuple[str, str]]]
+
+
+def _first_line(text: str, cap: int = 80) -> str:
+    """First line of untrusted tool output, printable ASCII only, capped (never more than that)."""
+    line = (text.strip().splitlines() or [""])[0]
+    return "".join(c if " " <= c <= "~" else "?" for c in line)[:cap]
+
+
+def parse_status(text: str) -> Dict[str, str]:
+    """Strictly parse `secret-read --status`: only known keys with known tokens survive."""
+    found: Dict[str, str] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if value in STATUS_TOKENS.get(key.strip(), ()):
+            found[key.strip()] = value
+    return found
+
+
+def op_preflight(env: Dict[str, str], run: Runner) -> Optional[Tuple[str, str]]:
+    """Is 1Password usable through the backend ``secret-read`` would pick?
+
+    None when it is, else (cause, next command). Reads no key and prints nothing: the only
+    outside text it keeps is the first line of `op whoami` stderr (sanitized, capped).
+    """
+    prefix = notify._secret_read_cmd(env)
+    if prefix is None:  # FLEET_OP test double stands in for op: one whoami through it
+        return _whoami(env, [env["FLEET_OP"], "whoami"])
+    try:
+        rc, text, _ = run(prefix + ["--status"], 30)
+    except OSError:  # secret-read itself cannot start
+        rc, text = 1, ""
+    st = parse_status(text) if rc == 0 else {}
+    backend = st.get("backend")
+    if backend is None or backend == "unconfigured":
+        return ("secret-read is not configured or its status is unreadable", "secret-read --status")
+    if backend in ("auto", "connect") and st.get("connect") == "ok":
+        return None
+    if backend == "connect":
+        return ("the 1Password Connect server is %s" % st.get("connect", "in an unknown state"),
+                CONNECT_NEXT)
+    mode = st.get("cloud", "none")
+    if mode == "service-account":
+        if st.get("token_service_account") == "present":
+            return None
+        return ("the service-account token is %s" % st.get("token_service_account", "unknown"),
+                "secret-read --install-token service-account")
+    if mode == "desktop":
+        session = st.get("session")
+        if session == "gui":
+            return None  # the desktop app unlocks on the first read; whoami would only prompt
+        if session != "terminal":
+            return ("no terminal or desktop session to sign in from", SIGNIN_NEXT)
+        op_bin = shutil.which("op", path=env.get("PATH"))
+        if not op_bin:
+            return ("the 1Password CLI (op) is not installed", "secret-read --status")
+        cenv = dict((k, v) for k, v in env.items() if not k.startswith("OP_CONNECT_")
+                    and k != "OP_SERVICE_ACCOUNT_TOKEN")
+        cenv["OP_BIOMETRIC_UNLOCK_ENABLED"] = "false"
+        return _whoami(cenv, [op_bin, "whoami"])
+    return ("no usable 1Password backend (connect %s, cloud %s)" % (st.get("connect", "?"), mode),
+            "secret-read --status")
+
+
+def _whoami(env: Dict[str, str], argv: List[str]) -> Optional[Tuple[str, str]]:
+    # Always a real run with exactly this (scrubbed) environment: `op` never sees OP_CONNECT_* here.
+    try:
+        rc, _, serr = orchestrate.run_capped(argv, 15, env=env)
+    except OSError:
+        rc, serr = 1, ""
+    if rc == 0:
+        return None
+    detail = _first_line(serr)
+    return ("`op whoami` failed%s" % (": " + detail if detail else ""), SIGNIN_NEXT)
+
+
+def classify_masters(masters: Sequence[str], op: Callable[[List[str]], str],
+                     signed_in: bool = True) -> List[Tuple[str, str, Optional[str]]]:
+    """[(master, cause class, authorized_keys line or None)].
+
+    With ``signed_in`` False no key is read and every master is ``not-signed-in``. Otherwise:
+    a failed read (or an empty one) is ``missing``, a value that is not ``ssh-ed25519 <blob>``
+    is ``malformed``. The value read is never echoed anywhere.
+    """
+    result: List[Tuple[str, str, Optional[str]]] = []
+    for master in masters:
+        if not signed_in:
+            result.append((master, KEY_NOT_SIGNED_IN, None))
+            continue
+        try:
+            text = op(["op", "read", "%s/public-key-%s" % (OP_ITEM, master)]).strip()
+        except Exception:  # noqa: BLE001 (item or field absent on a reachable store)
+            result.append((master, KEY_MISSING, None))
+            continue
+        raw = text.split()
+        if not raw:
+            result.append((master, KEY_MISSING, None))
+        elif len(raw) < 2 or raw[0] != "ssh-ed25519" or not KEY_BLOB.fullmatch(raw[1]):
+            result.append((master, KEY_MALFORMED, None))
+        else:
+            result.append((master, KEY_OK, "%s %s %s fleet-master-%s" % (FORCED, raw[0], raw[1], master)))
+    return result
+
+
 def authorized_lines(masters: Sequence[str], env: Dict[str, str],
                      op: Callable[[List[str]], str]) -> Tuple[List[str], List[str]]:
     """(authorized_keys lines, masters whose public key could not be read or is malformed)."""
-    lines: List[str] = []
-    missing: List[str] = []
-    for master in masters:
-        try:
-            raw = op(["op", "read", "%s/public-key-%s" % (OP_ITEM, master)]).strip().split()
-        except Exception:  # noqa: BLE001 (op missing/locked: reported, not fatal here)
-            raw = []
-        if len(raw) < 2 or raw[0] != "ssh-ed25519" or not KEY_BLOB.fullmatch(raw[1]):
-            missing.append(master)
-            continue
-        lines.append("%s %s %s fleet-master-%s" % (FORCED, raw[0], raw[1], master))
-    return lines, missing
+    rows = classify_masters(masters, op)
+    return ([line for _, _, line in rows if line], [m for m, cls, _ in rows if cls != KEY_OK])
+
+
+def signin_message(alias: str, cause: str, next_cmd: str) -> str:
+    """The one-line contract message for an unusable 1Password (no `fleet bootstrap:` prefix)."""
+    return ("cannot read the master public keys for %s: 1Password is not usable on %s (%s). Next: %s"
+            % (alias, platform.node() or "this machine", cause, next_cmd))
+
+
+def key_messages(rows: Sequence[Tuple[str, str, Optional[str]]]) -> List[str]:
+    """One contract line per master whose key is missing or malformed (no prefix)."""
+    what = {KEY_MISSING: "no public key readable in %s" % OP_ITEM,
+            KEY_MALFORMED: "the stored value is not an ssh-ed25519 public key"}
+    return ["public key of master %s: %s (%s). Next: %s" % (m, what[cls], cls, KEY_NEXT % m)
+            for m, cls, _ in rows if cls in what]
 
 
 def scan_host_key(run: Runner, env: Dict[str, str], name: str, label: Optional[str] = None,
@@ -446,7 +568,14 @@ def main(
     argv: Sequence[str], env: Optional[Dict[str, str]] = None, run: Optional[Runner] = None,
     confirm: Optional[Callable[[str], bool]] = None, op: Optional[Callable[[List[str]], str]] = None,
     out: Any = None, err: Any = None, agent_path: Optional[str] = None,
+    preflight: Optional[Preflight] = None,
 ) -> int:
+    """``preflight`` (seam): () -> None when 1Password is usable, else (cause, next command).
+
+    Default: the real ``op_preflight`` when ``op`` is the default reader (so it checks what
+    ``secret-read`` would use); when the caller injects its own ``op`` reader, no preflight
+    runs unless one is injected too.
+    """
     env = dict(os.environ) if env is None else env
     out, err = out or sys.stdout, err or sys.stderr
     try:
@@ -454,11 +583,14 @@ def main(
     except SystemExit as exc:
         return int(exc.code or 0) if isinstance(exc.code, int) else 2
     run = run or (lambda cmd, timeout: orchestrate.run_capped(cmd, timeout, env=env))
-    op = op or (lambda a: notify.default_op_runner(a, env))
+    if op is None:
+        op = lambda a: notify.default_op_runner(a, env)  # noqa: E731
+        if preflight is None:
+            preflight = lambda: op_preflight(env, run)  # noqa: E731
     confirm = confirm or tty_confirm
     workdir = Path(tempfile.mkdtemp(prefix="fleet-bootstrap-"))
     try:
-        return _bootstrap(args, env, run, confirm, op, out, err, workdir, agent_path)
+        return _bootstrap(args, env, run, confirm, op, out, err, workdir, agent_path, preflight)
     except BootstrapError as exc:
         err.write("fleet bootstrap: %s\n" % exc)
         return 2
@@ -468,7 +600,7 @@ def main(
 
 def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
                confirm: Callable[[str], bool], op: Callable[[List[str]], str], out: Any, err: Any,
-               workdir: Path, agent_path: Optional[str]) -> int:
+               workdir: Path, agent_path: Optional[str], preflight: Optional[Preflight] = None) -> int:
     fleet_dir = env.get("FLEET_DIR") or os.path.join(
         env.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "fleet")
     try:
@@ -489,6 +621,13 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
         raise BootstrapError("agent script not found: %s" % agent)
     target = "%s@%s" % (args.user, name)
     masters = list(data.get("masters") or [])
+    # One preflight per run, before any key is read (and, for --apply, before any ssh work).
+    blocked = preflight() if preflight is not None else None
+    if blocked is not None:
+        msg = signin_message(args.host, blocked[0], blocked[1])
+        if args.apply:
+            raise BootstrapError(msg)
+        err.write("fleet bootstrap: %s\n" % msg)
 
     host_key = scan_host_key(run, env, name)
     known = workdir / "known_hosts"       # scratch: only the key shown below is trusted for this run
@@ -507,7 +646,12 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
         paths[CLOUDFLARED] = canonical[CLOUDFLARED]
     fragment = render_sudoers(kind, args.user, paths)
     valid, vmsg = validate_fragment(fragment, env, run, workdir)
-    keys, missing = authorized_lines(masters, env, op)
+    rows = classify_masters(masters, op, signed_in=blocked is None)
+    keys = [line for _, _, line in rows if line]
+    missing = [m for m, cls, _ in rows if cls in (KEY_MISSING, KEY_MALFORMED)]
+    unusable = [(m, cls) for m, cls, _ in rows if cls != KEY_OK]
+    for line in key_messages(rows):
+        err.write("fleet bootstrap: %s\n" % line)
     agent_sha = sha256_hex(agent.read_bytes())
     script = apply_script(kind, masters, paths, agent_sha, sha256_hex(fragment.encode("utf-8")))
     fp = fingerprint(run, env, host_key, workdir)
@@ -528,8 +672,9 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
         return 0 if valid else 1
     if not valid:
         raise BootstrapError("the sudoers fragment is invalid: nothing applied")
-    if missing:
-        raise BootstrapError("missing master public keys: nothing applied")
+    if unusable:
+        raise BootstrapError("master public keys not usable (%s): nothing applied. Next: see the lines above"
+                             % ", ".join("%s: %s" % mc for mc in unusable))
     detail = "host key %s; agent sha256 %s." % (fp, agent_sha)
     if not (confirm(args.host, detail) if confirm is tty_confirm else confirm(args.host)):
         err.write("fleet bootstrap: not confirmed, nothing applied\n")
