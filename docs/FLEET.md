@@ -191,6 +191,41 @@ Replay after a change: `chezmoi apply` (the script re-runs when the key list cha
   `pikvm-update`, `/usr/local/bin/cloudflared update`,
   `systemctl restart cloudflared`, `systemctl reboot`.
 - Refuses when a public key is missing from 1Password, or the fragment is invalid.
+- **1Password preflight.** Before any key is read (and, with `--apply`, before any ssh
+  work) bootstrap asks `secret-read --status` which backend would answer, and in a
+  terminal session on the desktop app it also runs `op whoami`. Connect and
+  service-account credentials are removed from that `op` environment. `FLEET_SECRET_READ`
+  overrides the `secret-read` path. A dry run prints the findings as
+  `fleet bootstrap: <what failed>: <cause>. Next: <command>` and carries on; `--apply`
+  stops with the same line before any ssh work.
+- **Per-master key classes** (the key value is never printed):
+
+  | Class | Meaning | Next |
+  |-------|---------|------|
+  | `ok` | A valid `ssh-ed25519` key was read | none |
+  | `not-signed-in` | 1Password is unusable here, no key was read | desktop (terminal): `eval $(op signin)`; Connect backend: `secret-read --status, then secret-read --install-token connect`; service account with a bad token: `secret-read --install-token service-account` |
+  | `missing` | The field is absent or empty | overwrite `public-key-<master>` in `op://Infra/Fleet` |
+  | `malformed` | The value is not `ssh-ed25519 <key>` | overwrite `public-key-<master>` in `op://Infra/Fleet` |
+
+  `not-signed-in` is one message for the host (`cannot read the master public keys for
+  HOST: 1Password is not usable on THIS-MACHINE (cause). Next: ...`); `missing` and
+  `malformed` are one line per master. A service account never needs `op whoami`: a
+  present token is enough. With no cloud mode and no working Connect, the cause is
+  `no usable 1Password backend` and the Next is `secret-read --status` (Connect
+  `unreachable` or `auth` on `OP_BACKEND=auto` points to the Connect token instead).
+- **Locked app.** In a desktop GUI session the `op whoami` probe is skipped on purpose (it
+  would pop an unlock prompt), so a locked 1Password app looks like a missing key. In that
+  case the line reads `could not tell a missing key from a locked 1Password app (missing).
+  Next: unlock the 1Password app and rerun; if it is unlocked, check the item
+  op://Infra/Fleet/public-key-<master>`. When the probe ran and succeeded, the plain
+  `missing` line is shown.
+- **`secret-read` unusable.** If `secret-read` is not on `PATH`, or its config is missing,
+  invalid or not owner-only (`--status` reports `backend=unconfigured`), the cause is
+  `secret-read is not configured ... or its status is unreadable` with
+  `Next: secret-read --status`. No master is then listed as `missing`.
+- `--apply` applies nothing unless every master is `ok` (no ssh/scp work, no
+  confirmation prompt otherwise); a dry run only warns
+  (`fleet bootstrap: WARNING: no usable public key in 1Password for: ...`).
 
 ## Selectors
 

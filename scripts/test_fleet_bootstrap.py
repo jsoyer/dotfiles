@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +130,76 @@ class PreflightBackends(Sandbox):
         self.assertIn("--install-token connect", nxt)
         self.assertIn("secret-read --status", nxt)
         self.assertNotIn("op signin", nxt)
+
+    def test_service_account_with_token_skips_whoami_and_never_blocks(self):
+        self.config("OP_BACKEND=cloud\nOP_CLOUD_MODE=service-account\n")
+        tok = self.tmp / "cfg" / "service-account-token"
+        tok.write_text("ops_faketoken\n")
+        tok.chmod(0o600)
+        self.env["SECRET_READ_SESSION"] = "terminal"
+        self.stub_op("echo whoami-ran > '%s'; exit 1" % (self.tmp / "seen"))  # a bare whoami would fail
+        self.assertIsNone(preflight(self.env))
+        self.assertFalse((self.tmp / "seen").exists())
+
+    def test_cloud_none_never_runs_whoami(self):
+        self.config("OP_BACKEND=cloud\nOP_CLOUD_MODE=none\n")
+        self.env["SECRET_READ_SESSION"] = "terminal"
+        self.stub_op("echo whoami-ran > '%s'; exit 0" % (self.tmp / "seen"))
+        self.assertIsNotNone(preflight(self.env))
+        self.assertFalse((self.tmp / "seen").exists())
+
+    def test_whoami_env_drops_service_account_token_too(self):
+        self.config("OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n")
+        self.env["SECRET_READ_SESSION"] = "terminal"
+        self.env["OP_SERVICE_ACCOUNT_TOKEN"] = "leak"
+        self.stub_op('echo "sa=${OP_SERVICE_ACCOUNT_TOKEN:-none}" > "%s"' % (self.tmp / "seen"))
+        preflight(self.env)
+        self.assertEqual((self.tmp / "seen").read_text().strip(), "sa=none")
+
+    def test_fleet_op_double_whoami_env_is_scrubbed(self):
+        env = dict(self.env)
+        env.pop("FLEET_SECRET_READ")
+        env["FLEET_OP"] = str(self.tmp / "bin" / "op")
+        env["OP_CONNECT_TOKEN"] = "leak"
+        env["OP_SERVICE_ACCOUNT_TOKEN"] = "leak"
+        self.stub_op('echo "${OP_CONNECT_TOKEN:-none} ${OP_SERVICE_ACCOUNT_TOKEN:-none}" > "%s"'
+                     % (self.tmp / "seen"))
+        preflight(env)
+        self.assertEqual((self.tmp / "seen").read_text().strip(), "none none")
+
+    def test_auto_backend_hint_follows_status_not_connect(self):
+        self.config("OP_BACKEND=auto\nOP_CLOUD_MODE=desktop\n")  # no Connect host at all
+        self.env["SECRET_READ_SESSION"] = "terminal"
+        self.stub_op("echo locked >&2; exit 1")
+        cause, nxt = preflight(self.env)
+        self.assertEqual(nxt, "eval $(op signin)")
+        self.assertNotIn("connect", nxt)
+
+    def test_auto_backend_service_account_token_missing_hint(self):
+        self.config("OP_BACKEND=auto\nOP_CLOUD_MODE=service-account\n")
+        self.assertEqual(preflight(self.env)[1], "secret-read --install-token service-account")
+
+    def test_auto_backend_nothing_configured_is_status_not_connect_enroll(self):
+        self.config("OP_BACKEND=auto\nOP_CLOUD_MODE=none\n")
+        cause, nxt = preflight(self.env)
+        self.assertEqual(nxt, "secret-read --status")
+
+    def test_bad_permissions_config_is_not_configured(self):
+        self.config("OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n")
+        (self.tmp / "cfg" / "config").chmod(0o666)
+        cause, nxt = preflight(self.env)
+        self.assertIn("not configured", cause)
+        self.assertEqual(nxt, "secret-read --status")
+
+    def test_fleet_secret_read_override_is_the_status_source(self):
+        fake = self.tmp / "fake-secret-read"
+        fake.write_text("#!/bin/sh\necho \"$@\" > '%s'\n"
+                        "printf 'backend=connect\\nconnect=ok\\ncloud=none\\nsession=none\\n'\n"
+                        % (self.tmp / "argv"))
+        fake.chmod(0o755)
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home"), "FLEET_SECRET_READ": str(fake)}
+        self.assertIsNone(preflight(env))
+        self.assertEqual((self.tmp / "argv").read_text().strip(), "--status")
 
     def test_fleet_op_double_whoami(self):
         self.stub_op("exit 1")
@@ -269,6 +340,84 @@ class BootstrapCauses(appliances.BootstrapBase):
         self.assertNotIn("TOPSECRETMATERIAL", out + err)
         self.assertEqual(asked, [])
         self.assertFalse([c for c in self.calls() if c.startswith("scp")])
+
+    def real_main(self, argv, config, session, op_body, extra_env=None):
+        sb = Sandbox()
+        sb.setUp()
+        self.addCleanup(sb._tmp.cleanup)
+        if config is not None:
+            sb.config(config)
+        sb.stub_op(op_body)
+        e = dict(self.env)
+        e.update(sb.env)
+        e["SECRET_READ_SESSION"] = session
+        e.update(extra_env or {})
+        out, err = io.StringIO(), io.StringIO()
+        # the production reader (notify.default_op_runner) hands its child process the process env
+        with mock.patch.dict(os.environ, e):
+            rc = bootstrap.main(argv, env=e, out=out, err=err, agent_path=str(self.agent))
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_locked_app_hint_when_the_probe_was_skipped(self):
+        rc, out, err = self.real_main(["omv1", "--user", "fleetsvc"],
+                                      "OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n", "gui", "exit 1")
+        self.assertEqual(rc, 0)
+        self.assertIn("public key of master diabolo: could not tell a missing key from a locked 1Password app (missing). "
+                      "Next: unlock the 1Password app and rerun; if it is unlocked, check the item "
+                      "op://Infra/Fleet/public-key-diabolo", err)
+
+    def test_plain_missing_when_the_probe_ran_and_said_signed_in(self):
+        rc, out, err = self.real_main(["omv1", "--user", "fleetsvc"],
+                                      "OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n", "terminal",
+                                      '[ "$1" = whoami ] && exit 0; exit 1')
+        self.assertEqual(rc, 0)
+        self.assertRegex(err, r"master diabolo: no public key readable .*\(missing\)")
+        self.assertNotIn("locked", err)
+
+    def test_secret_read_missing_from_path(self):
+        e = {"FLEET_SECRET_READ": str(self.tmp / "no-such-secret-read")}
+        rc, out, err = self.real_main(["omv1", "--user", "fleetsvc"], None, "none", "exit 1", e)
+        self.assertEqual(rc, 0)
+        self.assertIn("omv1", err)
+        self.assertIn("not usable on", err)
+        self.assertIn("Next: secret-read --status", err)
+        self.assertNotIn("(missing)", err)
+        self.assertNotIn("public key readable", err)
+        self.assertIn("DRY RUN", out)
+
+    def test_secret_read_missing_apply_does_no_ssh_work(self):
+        e = {"FLEET_SECRET_READ": str(self.tmp / "no-such-secret-read")}
+        rc, out, err = self.real_main(["omv1", "--user", "fleetsvc", "--apply"], None, "none", "exit 1", e)
+        self.assertEqual(rc, 2)
+        self.assertIn("Next: secret-read --status", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_unconfigured_config_gets_its_own_verdict_not_missing_keys(self):
+        rc, out, err = self.real_main(["omv1", "--user", "fleetsvc"], None, "terminal", "exit 0")
+        self.assertEqual(rc, 0)
+        self.assertIn("not configured", err)
+        self.assertIn("Next: secret-read --status", err)
+        self.assertNotIn("(missing)", err)
+
+    def test_fleet_secret_read_override_serves_status_and_key_reads(self):
+        fake = self.tmp / "fake-secret-read"
+        fake.write_text('#!/bin/sh\necho "$*" >> "$FAKE_LOG"\n'
+                        'case "$1" in --status) printf "backend=connect\\nconnect=ok\\ncloud=none\\n";;\n'
+                        '*) echo "%s";; esac\n' % GOOD)
+        fake.chmod(0o755)
+        e = {"FLEET_SECRET_READ": str(fake), "PATH": "/usr/bin:/bin", "FAKE_LOG": str(self.log)}
+        rc, out, err = self.real_main(["omv1", "--user", "fleetsvc"], None, "none", "exit 1", e)
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        logged = self.log.read_text()
+        self.assertIn("--status", logged)
+        self.assertIn("op://Infra/Fleet/public-key-diabolo", logged)
+        self.assertNotIn("WARNING", out)
+
+    def test_dry_run_warning_has_the_tool_prefix(self):
+        rc, out, err = self.boot(["omv1", "--user", "fleetsvc"], op=lambda a: GARBAGE,
+                                 preflight=lambda: None)
+        self.assertIn("fleet bootstrap: WARNING: no usable public key", out)
 
     def test_default_reader_runs_the_real_preflight_through_secret_read(self):
         sb = Sandbox()

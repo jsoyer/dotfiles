@@ -236,11 +236,20 @@ def parse_status(text: str) -> Dict[str, str]:
     return found
 
 
-def op_preflight(env: Dict[str, str], run: Runner) -> Optional[Tuple[str, str]]:
+def _scrubbed(env: Dict[str, str]) -> Dict[str, str]:
+    """``env`` without the Connect and service-account credentials (never handed to `op whoami`)."""
+    return dict((k, v) for k, v in env.items()
+                if not k.startswith("OP_CONNECT_") and k != "OP_SERVICE_ACCOUNT_TOKEN")
+
+
+def op_preflight(env: Dict[str, str], run: Runner,
+                 probe: Optional[Dict[str, bool]] = None) -> Optional[Tuple[str, str]]:
     """Is 1Password usable through the backend ``secret-read`` would pick?
 
     None when it is, else (cause, next command). Reads no key and prints nothing: the only
     outside text it keeps is the first line of `op whoami` stderr (sanitized, capped).
+    ``secret-read --status`` is the only source of backend, mode and session. When the
+    `op whoami` probe is skipped on purpose (desktop GUI session), ``probe["skipped"]`` is set.
     """
     prefix = notify._secret_read_cmd(env)
     if prefix is None:  # FLEET_OP test double stands in for op: one whoami through it
@@ -252,7 +261,8 @@ def op_preflight(env: Dict[str, str], run: Runner) -> Optional[Tuple[str, str]]:
     st = parse_status(text) if rc == 0 else {}
     backend = st.get("backend")
     if backend is None or backend == "unconfigured":
-        return ("secret-read is not configured or its status is unreadable", "secret-read --status")
+        return ("secret-read is not configured (config missing, invalid or not owner-only) or its "
+                "status is unreadable", "secret-read --status")
     if backend in ("auto", "connect") and st.get("connect") == "ok":
         return None
     if backend == "connect":
@@ -267,16 +277,19 @@ def op_preflight(env: Dict[str, str], run: Runner) -> Optional[Tuple[str, str]]:
     if mode == "desktop":
         session = st.get("session")
         if session == "gui":
+            if probe is not None:
+                probe["skipped"] = True
             return None  # the desktop app unlocks on the first read; whoami would only prompt
         if session != "terminal":
             return ("no terminal or desktop session to sign in from", SIGNIN_NEXT)
         op_bin = shutil.which("op", path=env.get("PATH"))
         if not op_bin:
             return ("the 1Password CLI (op) is not installed", "secret-read --status")
-        cenv = dict((k, v) for k, v in env.items() if not k.startswith("OP_CONNECT_")
-                    and k != "OP_SERVICE_ACCOUNT_TOKEN")
+        cenv = _scrubbed(env)
         cenv["OP_BIOMETRIC_UNLOCK_ENABLED"] = "false"
         return _whoami(cenv, [op_bin, "whoami"])
+    if backend == "auto" and mode == "none" and st.get("connect") in ("unreachable", "auth"):
+        return ("the 1Password Connect server is %s and no cloud mode is set" % st["connect"], CONNECT_NEXT)
     return ("no usable 1Password backend (connect %s, cloud %s)" % (st.get("connect", "?"), mode),
             "secret-read --status")
 
@@ -284,7 +297,7 @@ def op_preflight(env: Dict[str, str], run: Runner) -> Optional[Tuple[str, str]]:
 def _whoami(env: Dict[str, str], argv: List[str]) -> Optional[Tuple[str, str]]:
     # Always a real run with exactly this (scrubbed) environment: `op` never sees OP_CONNECT_* here.
     try:
-        rc, _, serr = orchestrate.run_capped(argv, 15, env=env)
+        rc, _, serr = orchestrate.run_capped(argv, 15, env=_scrubbed(env))
     except OSError:
         rc, serr = 1, ""
     if rc == 0:
@@ -334,12 +347,22 @@ def signin_message(alias: str, cause: str, next_cmd: str) -> str:
             % (alias, platform.node() or "this machine", cause, next_cmd))
 
 
-def key_messages(rows: Sequence[Tuple[str, str, Optional[str]]]) -> List[str]:
-    """One contract line per master whose key is missing or malformed (no prefix)."""
+def key_messages(rows: Sequence[Tuple[str, str, Optional[str]]], probe_skipped: bool = False) -> List[str]:
+    """One contract line per master whose key is missing or malformed (no prefix).
+
+    ``probe_skipped``: the sign-in probe did not run (desktop GUI session), so a read failure may
+    just be a locked 1Password app and the line says so."""
     what = {KEY_MISSING: "no public key readable in %s" % OP_ITEM,
             KEY_MALFORMED: "the stored value is not an ssh-ed25519 public key"}
-    return ["public key of master %s: %s (%s). Next: %s" % (m, what[cls], cls, KEY_NEXT % m)
-            for m, cls, _ in rows if cls in what]
+    lines = []
+    for m, cls, _ in rows:
+        if cls == KEY_MISSING and probe_skipped:
+            lines.append("public key of master %s: could not tell a missing key from a locked 1Password "
+                         "app (%s). Next: unlock the 1Password app and rerun; if it is unlocked, check "
+                         "the item %s/public-key-%s" % (m, cls, OP_ITEM, m))
+        elif cls in what:
+            lines.append("public key of master %s: %s (%s). Next: %s" % (m, what[cls], cls, KEY_NEXT % m))
+    return lines
 
 
 def scan_host_key(run: Runner, env: Dict[str, str], name: str, label: Optional[str] = None,
@@ -577,6 +600,7 @@ def main(
     runs unless one is injected too.
     """
     env = dict(os.environ) if env is None else env
+    probe: Dict[str, bool] = {}
     out, err = out or sys.stdout, err or sys.stderr
     try:
         args = build_parser().parse_args(list(argv))
@@ -586,11 +610,11 @@ def main(
     if op is None:
         op = lambda a: notify.default_op_runner(a, env)  # noqa: E731
         if preflight is None:
-            preflight = lambda: op_preflight(env, run)  # noqa: E731
+            preflight = lambda: op_preflight(env, run, probe)  # noqa: E731
     confirm = confirm or tty_confirm
     workdir = Path(tempfile.mkdtemp(prefix="fleet-bootstrap-"))
     try:
-        return _bootstrap(args, env, run, confirm, op, out, err, workdir, agent_path, preflight)
+        return _bootstrap(args, env, run, confirm, op, out, err, workdir, agent_path, preflight, probe)
     except BootstrapError as exc:
         err.write("fleet bootstrap: %s\n" % exc)
         return 2
@@ -600,7 +624,8 @@ def main(
 
 def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
                confirm: Callable[[str], bool], op: Callable[[List[str]], str], out: Any, err: Any,
-               workdir: Path, agent_path: Optional[str], preflight: Optional[Preflight] = None) -> int:
+               workdir: Path, agent_path: Optional[str], preflight: Optional[Preflight] = None,
+               probe: Optional[Dict[str, bool]] = None) -> int:
     fleet_dir = env.get("FLEET_DIR") or os.path.join(
         env.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "fleet")
     try:
@@ -650,7 +675,7 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
     keys = [line for _, _, line in rows if line]
     missing = [m for m, cls, _ in rows if cls in (KEY_MISSING, KEY_MALFORMED)]
     unusable = [(m, cls) for m, cls, _ in rows if cls != KEY_OK]
-    for line in key_messages(rows):
+    for line in key_messages(rows, probe_skipped=bool((probe or {}).get("skipped"))):
         err.write("fleet bootstrap: %s\n" % line)
     agent_sha = sha256_hex(agent.read_bytes())
     script = apply_script(kind, masters, paths, agent_sha, sha256_hex(fragment.encode("utf-8")))
@@ -666,7 +691,7 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
     if kind == "pikvm":
         _show(out, "PiKVM", "everything is applied inside ONE rw window; ro is restored by a trap")
     if missing:
-        out.write("WARNING: no usable public key in 1Password for: %s\n" % ", ".join(missing))
+        out.write("fleet bootstrap: WARNING: no usable public key in 1Password for: %s\n" % ", ".join(missing))
     if not args.apply:
         out.write("DRY RUN: nothing was applied. Review the above, then re-run with --apply.\n")
         return 0 if valid else 1
