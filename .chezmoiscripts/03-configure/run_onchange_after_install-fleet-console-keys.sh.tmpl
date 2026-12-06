@@ -1,0 +1,17 @@
+{{- if eq .chezmoi.os "linux" -}}
+#!/usr/bin/env bash
+# Ajoute les cles publiques "console" (dot_local/share/fleet/console-keys) a
+# ~/.ssh/authorized_keys, UNIQUEMENT sur un master (hostname dans `masters:` de fleet.yml) :
+# une console (ex. fedora-pve) peut ainsi ouvrir un shell sur le master avec sa propre cle,
+# sans agent 1Password, et lancer `fleet`. Ajout seul : aucune autre ligne n'est retiree.
+# Voir docs/FLEET.md "Console keys". Ne fait JAMAIS echouer `chezmoi apply` (exit 0).
+#   keys sha256: {{ include "dot_local/share/fleet/console-keys" | sha256sum }}
+#   lib sha256: {{ include "dot_local/share/fleet/lib/console_keys.py" | sha256sum }}
+#   masters sha256: {{ include "dot_local/share/fleet/fleet.yml" | sha256sum }}
+set -uo pipefail
+command -v python3 >/dev/null 2>&1 || { echo "fleet-console-keys: python3 absent, ignore" >&2; exit 0; }
+SRC="{{ .chezmoi.sourceDir }}/dot_local/share/fleet"
+FLEET_YML="$SRC/fleet.yml" FLEET_CONSOLE_KEYS="$SRC/console-keys" \
+    python3 "$SRC/lib/console_keys.py" </dev/null || true
+exit 0
+{{- end -}}

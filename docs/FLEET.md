@@ -153,6 +153,25 @@ over to the other). `--dry-run` on a console prints the plan locally. If no mast
 answers: `fleet: no master reachable`, exit 1. `ping` and `check` run from wherever
 you are.
 
+### Console keys
+
+A workstation (for example `fedora-pve`) can open a shell on a master with its own key,
+without the 1Password SSH agent, to run `fleet` there unattended. Add one line per console to
+`dot_local/share/fleet/console-keys`: `<alias> ssh-ed25519 <public-key-blob>` (public keys only).
+`.chezmoiscripts/03-configure/run_onchange_after_install-fleet-console-keys.sh.tmpl` then adds, on the
+masters only (hostname listed in `masters:`), one line to `~/.ssh/authorized_keys`:
+
+```
+from="100.64.0.0/10,fd7a:115c:a1e0::/48",no-agent-forwarding,no-X11-forwarding,no-port-forwarding ssh-ed25519 <blob> fleet-console <alias>
+```
+
+No forced command (the console needs a shell); `from=` limits it to Tailscale addresses. It is
+additive: an existing line with the same key is left alone, a changed key for the same alias
+replaces only that alias's line, every other line (fleet forced-command keys, personal keys) is
+untouched, and a removed alias is NOT revoked automatically (delete its line by hand). Atomic
+write, always exit 0. Then point the console at the key: `FLEET_SSH_IDENTITY=~/.ssh/id_ed25519`.
+Replay after a change: `chezmoi apply` (the script re-runs when the key list changes).
+
 ### `bootstrap` details
 
 `fleet bootstrap HOST --user U [--apply] [--path NAME=/abs/path]`
