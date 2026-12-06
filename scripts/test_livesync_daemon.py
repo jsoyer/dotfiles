@@ -9,6 +9,7 @@ directory. No network, no real systemd. Every fake secret value starts with `TES
 Python 3.9 compatible.
 """
 
+import json
 import os
 import re
 import signal
@@ -76,6 +77,9 @@ case "$*" in
     echo "xdg=${XDG_RUNTIME_DIR:-unset}" >> "$CALLS.xdg"
     [ -n "${FAKE_DISABLE_FAIL:-}" ] && exit 1
     rm -f "$A"; exit 0 ;;
+  *"try-restart "*)
+    [ -n "${FAKE_RESTART_FAIL:-}" ] && exit 1
+    exit 0 ;;
   *"enable --now"*)
     [ -n "${FAKE_ENABLE_FAIL:-}" ] && exit 1
     [ -z "${FAKE_STAY_INACTIVE:-}" ] && : > "$A"
@@ -108,6 +112,7 @@ JOURNALCTL = '#!/bin/sh\necho "journalctl $*" >> "$CALLS"\n'
 class DBox(C.Box):
     def __init__(self, tmp, alert=True):
         super().__init__(tmp)
+        C.exe(self.tools / "livesync-settings", C.SETTINGS.read_text())
         C.exe(self.tools / "node", NODE)
         C.exe(self.tools / "systemctl", SYSTEMCTL)
         C.exe(self.tools / "loginctl", LOGINCTL)
@@ -460,6 +465,77 @@ class BootstrapTest(DBase):
 
 # ================================================================ activation
 class ActivationTest(DBase):
+    def test_existing_daemon_migrates_only_two_flags_and_reloads_once(self):
+        b = self.box
+        vault, db = b.make_instance()
+        b.set_active()
+        f = b.cfg / "noxys/settings.json"
+        previous = json.loads(f.read_text())
+        previous.update(liveSync=False, syncOnStart=False, usePathObfuscation=True)
+        f.write_text(json.dumps(previous))
+        f.chmod(0o600)
+        rc, out, err = b.dsetup(FAKE_LINGER="yes")
+        self.assertEqual(rc, 0, (out, err))
+        previous.update(liveSync=True, syncOnStart=True)
+        self.assertEqual(json.loads(f.read_text()), previous)
+        self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
+        self.assertEqual((vault / "Note.md").read_text(), "x")
+        self.assertEqual((db / "000001.ldb").read_text(), "ldb")
+        self.assertFalse(b.calls_with(" fetch "))
+        reload = "systemctl --user try-restart livesync-mirror@noxys.service"
+        self.assertEqual(b.calls_with(reload), [reload])
+        inode = f.stat().st_ino
+        rc, out, err = b.dsetup(FAKE_LINGER="yes")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(b.calls_with(reload), [reload])
+        self.assertEqual(f.stat().st_ino, inode)
+
+    def test_failed_reload_is_retried_on_the_next_setup(self):
+        b = self.box
+        b.make_instance()
+        b.set_active()
+        marker = b.state / "noxys.daemon-settings-pending"
+        rc, out, err = b.dsetup(FAKE_RESTART_FAIL="1", FAKE_LINGER="yes")
+        self.assertEqual(rc, 1, (out, err))
+        self.assertTrue(marker.exists())
+        self.assertFalse(b.calls_with("enable --now"))
+        rc, out, err = b.dsetup(FAKE_LINGER="yes")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertFalse(marker.exists())
+        self.assertEqual(len(b.calls_with("try-restart")), 2)
+
+    def test_invalid_or_symlinked_settings_are_not_rewritten_or_activated(self):
+        for kind in ("invalid", "symlink"):
+            with self.subTest(kind=kind):
+                b = self.box
+                b.make_instance(name=kind)
+                f = b.cfg / kind / "settings.json"
+                payload = b'{"passphrase":"TEST-private-value"'
+                if kind == "symlink":
+                    target = b.root / "other-settings.json"
+                    target.write_bytes(payload)
+                    f.unlink()
+                    f.symlink_to(target)
+                else:
+                    f.write_bytes(payload)
+                rc, out, err = b.dsetup(kind, FAKE_LINGER="yes")
+                self.assertEqual(rc, 1, (out, err))
+                self.assertNotIn("TEST-private-value", out + err)
+                self.assertEqual(f.read_bytes(), payload)
+                self.assertEqual(f.is_symlink(), kind == "symlink")
+                self.assertFalse(b.calls_with("try-restart"))
+                self.assertFalse(b.calls_with("enable --now"))
+
+    def test_cli_setup_does_not_migrate_daemon_flags(self):
+        b = self.box
+        b.make_instance(mode="cli")
+        f = b.cfg / "noxys/settings.json"
+        before = f.read_bytes()
+        rc, out, err = b.setup("--instance", "noxys", "--mode", "cli")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(f.read_bytes(), before)
+        self.assertFalse(b.calls_with("try-restart"))
+
     def setUp(self):
         super().setUp()
         self.box.make_instance("noxys", mode="cli")  # populated vault + database
