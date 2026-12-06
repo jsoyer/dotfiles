@@ -1,6 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_generate-ssh-config.sh'
 # generator: {{ include "dot_local/bin/executable_dotfiles-generated-config" | sha256sum }}
 set -euo pipefail
 

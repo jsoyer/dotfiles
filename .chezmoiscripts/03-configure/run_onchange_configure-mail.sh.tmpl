@@ -1,5 +1,6 @@
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_configure-mail.sh'
 # Mail setup — create Maildir structure and initialize notmuch
 # Managed by chezmoi — reruns automatically when mail configs change
 

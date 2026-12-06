@@ -5,6 +5,7 @@
 # Do NOT set ErrorActionPreference = 'Stop' — a single failed package must never
 # abort chezmoi apply and block the rest of the config. Failures are collected and
 # reported at the end instead.
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_onchange_04-install-windows-packages.ps1' $PSCommandPath
 $ErrorActionPreference = 'Continue'
 Set-StrictMode -Version Latest
 
