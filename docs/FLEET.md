@@ -200,6 +200,11 @@ Replay after a change: `chezmoi apply` (the script re-runs when the key list cha
   overrides the `secret-read` path. A dry run prints the findings as
   `fleet bootstrap: <what failed>: <cause>. Next: <command>` and carries on; `--apply`
   stops with the same line before any ssh work.
+- **ssh failures.** An ssh that fails on its own (rc 255: host key not pinned or changed, key
+  auth refused, timeout) is reported as `ssh to <target> failed (rc 255): <first stderr line>.
+  Next: reproduce with ssh -o BatchMode=yes ... <target> true`, not as a missing program.
+  A program really absent on the target says `<name> not found on the target (command -v)`
+  with `Next: ... --path NAME=/abs/path`.
 - **Per-master key classes** (the key value is never printed):
 
   | Class | Meaning | Next |
