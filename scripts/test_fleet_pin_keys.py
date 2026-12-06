@@ -240,6 +240,42 @@ class PinKeysTests(unittest.TestCase):
         self.assertNotIn("known", out)
         self.assertIn(self.pinned_line("gamma", self.blob1), self.kh.read_text())
 
+    def test_if_master_exits_0_when_tailscale_keyscan_or_runner_fail(self):
+        self.scanned[IPS["gamma"]] = self.blob1
+        self.ts = None                                    # tailscale fails
+        self.assertEqual(self.go("--if-master")[0], 0)
+        self.ts = status(peer("alpha"), peer("gamma"))
+        self.scanned.clear()                              # keyscan fails
+        self.assertEqual(self.go("--if-master")[0], 0)
+        self.kh.write_text(self.pinned_line("gamma", self.blob1))
+        self.scanned[IPS["gamma"]] = self.blob2           # mismatch
+        self.assertEqual(self.go("--if-master")[0], 0)
+
+        def boom(argv, timeout):
+            raise OSError("fleet exploded")
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(pin_keys.main(["--if-master"], env=self.env, run=boom, out=out, err=err), 0)
+        self.assertIn("OSError", err.getvalue())
+
+    def test_if_master_hang_is_bounded_by_the_deadline(self):
+        import time
+        self.env["FLEET_PINKEYS_DEADLINE"] = "0.2"
+        seen = []
+
+        def slow(argv, timeout):
+            seen.append(timeout)
+            if argv[0] == "FAKE-keyscan":
+                time.sleep(0.3)
+                return 1, "", ""
+            return self.run_fake(argv, timeout)
+        out, err = io.StringIO(), io.StringIO()
+        t0 = time.monotonic()
+        rc = pin_keys.main(["--if-master"], env=self.env, run=slow, out=out, err=err)
+        self.assertEqual(rc, 0)
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertIn("deadline", out.getvalue())
+        self.assertTrue(all(t <= 20 for t in seen))
+
     def test_second_run_is_idempotent(self):
         self.scanned[IPS["gamma"]] = self.blob1
         self.go("gamma")
@@ -272,6 +308,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(len(line), 1, line)
         self.assertIn("--if-master", line[0])
         self.assertIn("||", line[0])
+        self.assertNotIn("timeout", line[0])
 
 
 if __name__ == "__main__":
