@@ -2,6 +2,7 @@
 {{- $effectiveProfile := includeTemplate "package-files" (dict "data" . "manager" "apt") | fromJson -}}
 {{- $mp := $effectiveProfile.machine_profile -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_04-install-linux-packages.sh'
 # Native base + optional usage + this machine. No desktop/application auto-detection.
 set -uo pipefail
 _failed=0

@@ -1,5 +1,6 @@
 {{- if and (ne .chezmoi.os "windows") (ne (index . "machine_profile" | default "") "mac-pro") -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_send-package-report.sh'
 # Sends this machine's package-report/1 to a fleet master over Taildrop when it changed
 # (lib/package_taildrop.py send; no-op on masters, without tailscale/package-plan/fleet.yml).
 # Runs after every chezmoi apply/update (also the ones chezmoi-autoupdate starts).

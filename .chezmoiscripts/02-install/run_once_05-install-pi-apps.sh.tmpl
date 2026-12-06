@@ -2,6 +2,7 @@
 {{- if eq .chezmoi.os "linux" -}}
 {{- if eq (includeTemplate "machine-profile" .) "rpi" -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_05-install-pi-apps.sh'
 # =============================================================================
 # Pi-Apps Installation + GUI Apps (Raspberry Pi only, requires display server)
 # =============================================================================

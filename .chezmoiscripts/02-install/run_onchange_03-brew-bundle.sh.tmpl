@@ -1,5 +1,6 @@
 {{- if lookPath "brew" -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_03-brew-bundle.sh'
 
 # Active layers only; changing another profile does not rerun this installer.
 # filter: {{ include "dot_local/bin/executable_brewfile-filter-bottled" | sha256sum }}
@@ -55,7 +56,8 @@ BREWFILE_BOOTSTRAP="$(mktemp "${TMPDIR:-/tmp}/chezmoi-brewfile-bootstrap.XXXXXX"
   rm -f "$BREWFILE_TMP"
   exit 1
 }
-trap 'rm -f "$BREWFILE_TMP" "$BREWFILE_BOOTSTRAP"' EXIT
+# shellcheck disable=SC2016 # expanded when the script exits
+guard_on_exit 'rm -f "$BREWFILE_TMP" "$BREWFILE_BOOTSTRAP"'
 printf '%s\n' "$combined" > "$BREWFILE_TMP" || exit 1
 grep -E '^(brew |tap |cask |mas )' "$BREWFILE_TMP" > "$BREWFILE_BOOTSTRAP" || true
 brew bundle install --file="$BREWFILE_BOOTSTRAP" || true

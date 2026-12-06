@@ -5,6 +5,7 @@
 {{- if eq .chezmoi.os "windows" -}}
 {{- else -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_install-mise-tools.sh'
 # =============================================================================
 # Install the toolchains / CLI tools declared in ~/.config/mise/config.toml
 # =============================================================================

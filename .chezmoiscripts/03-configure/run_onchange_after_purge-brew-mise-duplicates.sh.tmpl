@@ -4,6 +4,7 @@
 {{- if not (and (eq .chezmoi.os "darwin") (eq .chezmoi.arch "amd64")) -}}
 {{- else -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_purge-brew-mise-duplicates.sh'
 # =============================================================================
 # Intel macOS: uninstall Homebrew formulae that mise now provides
 # =============================================================================

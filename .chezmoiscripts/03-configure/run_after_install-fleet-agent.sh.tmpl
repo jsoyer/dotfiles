@@ -18,13 +18,14 @@
 # Ne fait JAMAIS echouer `chezmoi apply`, `chezmoi update` ni chezmoi-autoupdate
 # (exit 0 partout) : un report est signale par UNE ligne sur stderr.
 #
-# AUTO-REPARATION (run_always) : le script est rejoue a chaque apply. Chemin
+# AUTO-REPARATION (run_after) : le script est rejoue a chaque apply. Chemin
 # rapide en tete, sans sudo ni lecture de secret : si l'agent installe est
 # identique a la copie integree (root:root 0755) et si authorized_keys porte deja
 # la ligne a commande imposee de chaque master, il sort en silence. Sinon il
 # reessaie ce qui manque (sudo sans mot de passe/terminal, secret-read absent ou
 # en echec : reporte, retente au prochain apply). Aucune regle sudoers ajoutee.
-# Le nom "run_always_after_" garantit que ~/.config/secret-read/config est deja
+# Le prefixe "run_after_" (et non "run_always_after_", que chezmoi lit comme un
+# simple run_ execute AVANT les cibles) garantit que ~/.config/secret-read/config est deja
 # ecrit par ce meme apply quand secret-read est lance.
 #
 # Contenu de l'agent, integre ici (et non lu depuis ~/.local/share/fleet/) pour ne

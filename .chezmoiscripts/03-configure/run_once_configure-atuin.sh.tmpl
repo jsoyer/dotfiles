@@ -1,5 +1,6 @@
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_configure-atuin.sh'
 # =============================================================================
 # Atuin - Shell history sync setup
 # Prompts for login on first apply if not already authenticated

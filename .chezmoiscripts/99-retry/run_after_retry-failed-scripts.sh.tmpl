@@ -1,0 +1,193 @@
+{{- if ne .chezmoi.os "windows" -}}
+#!/bin/sh
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_retry-failed-scripts.sh'
+# =============================================================================
+# Retry the run_once_/run_onchange_ scripts that failed on an earlier apply.
+# The script guard (.chezmoitemplates/script-guard.sh) turns a failure into one
+# warning + exit 0 (chezmoi records the script as done and goes on) and copies
+# the rendered script to the pending dir. This script runs last (run_after_,
+# last directory) and reruns each pending copy; the copy clears its record
+# when it succeeds and records itself again when it fails.
+# Cheap when nothing is pending (one test). Never fails the apply (guard).
+# - Skipped: a record made during THIS apply (same chezmoi process).
+# - Dropped: a script no longer in the source, or whose current rendering is
+#   not the exact content that failed (empty on this host now, or changed:
+#   chezmoi runs a changed script itself).
+# - Schedule: first retry on the next apply, then at most once every
+#   DOTFILES_RETRY_INTERVAL seconds (default 6 h); after DOTFILES_RETRY_MAX_AGE
+#   seconds of failures (default 14 days) it is only reported, once per apply.
+#   A new version of the script (run by chezmoi) starts a fresh schedule.
+# - Bounded: stdin is /dev/null, output through files (a leftover descendant
+#   cannot hold chezmoi's pipe), no controlling terminal (setsid; elsewhere its
+#   own process group, killed at once if it stops on a terminal read), at most
+#   DOTFILES_RETRY_TIMEOUT seconds per script (default 900; the whole process
+#   group is killed), and no new retry starts once DOTFILES_RETRY_BUDGET
+#   seconds (default 1800) are used in this apply: the rest stays pending.
+# POSIX sh: also runs where only /bin/sh exists (Alpine, FreeBSD).
+# =============================================================================
+set -u
+umask 077
+
+_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles/pending-scripts"
+[ -d "$_dir" ] || exit 0
+_src='{{ .chezmoi.sourceDir }}'
+_chezmoi="${CHEZMOI_EXECUTABLE:-chezmoi}"
+_config="${CHEZMOI_CONFIG_FILE:-{{ .chezmoi.configFile }}}"
+_limit="${DOTFILES_RETRY_TIMEOUT:-900}"
+_budget="${DOTFILES_RETRY_BUDGET:-1800}"
+_interval="${DOTFILES_RETRY_INTERVAL:-21600}"
+_max_age="${DOTFILES_RETRY_MAX_AGE:-1209600}"
+_start="$(date +%s)"
+DOTFILES_GUARD_RETRY=1
+export DOTFILES_GUARD_RETRY
+
+# _kill_group SIGNAL PID: signal PID's whole process group (PID leads it),
+# else PID alone. `kill -s SIG -- -PGID`: dash rejects `kill -SIG -- -PGID`.
+_kill_group() {
+    kill -s "$1" -- "-$2" 2>/dev/null || kill -s "$1" "$2" 2>/dev/null
+}
+
+# _bounded MARKER SECONDS CMD...: run CMD detached from the terminal (stdin
+# /dev/null, own session or process group) for at most SECONDS; on timeout
+# (or a stop on a terminal read) create MARKER, TERM its whole process group,
+# then KILL what is left of it 5 s later. CMD writes to files, copied to our
+# stdout/stderr when it is done: chezmoi waits for EOF on the script's output,
+# so a descendant that survives (ignores TERM, or no process group: dash
+# without setsid has no job control) must never hold chezmoi's pipe.
+# Returns CMD's status.
+_bounded() {
+    _mark="$1"
+    _secs="$2"
+    shift 2
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$@" </dev/null >"$_mark.out" 2>"$_mark.err" &
+        _job=$!
+    else
+        { set -m; } 2>/dev/null
+        "$@" </dev/null >"$_mark.out" 2>"$_mark.err" &
+        _job=$!
+        { set +m; } 2>/dev/null
+    fi
+    (
+        _i=0
+        while [ "$_i" -lt "$_secs" ]; do
+            sleep 1
+            kill -s 0 "$_job" 2>/dev/null || exit 0
+            case "$(ps -o stat= -p "$_job" 2>/dev/null)" in
+                T*) break ;;  # stopped on a terminal read: it would never finish
+            esac
+            _i=$((_i + 1))
+        done
+        : >"$_mark"
+        _kill_group TERM "$_job"
+        _kill_group CONT "$_job"
+        # A shell defers its TERM trap until its foreground child exits; when
+        # that child is not in the group (no job control), KILL it after 5 s.
+        _i=0
+        while [ "$_i" -lt 5 ] && kill -s 0 "$_job" 2>/dev/null; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        _kill_group KILL "$_job"
+    ) </dev/null >/dev/null 2>&1 &
+    _watchdog=$!
+    wait "$_job"
+    _rc=$?
+    kill "$_watchdog" 2>/dev/null
+    wait "$_watchdog" 2>/dev/null
+    if [ -e "$_mark" ]; then
+        _i=0
+        while [ "$_i" -lt 5 ] && kill -s 0 -- "-$_job" 2>/dev/null; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        _kill_group KILL "$_job"
+    fi
+    cat "$_mark.out" 2>/dev/null
+    cat "$_mark.err" >&2 2>/dev/null
+    rm -f "$_mark.out" "$_mark.err"
+    return "$_rc"
+}
+
+_drop() { # _drop FILE NAME REASON
+    rm -f "$1" "$1.apply" "$1.retry"
+    echo "retry: ${2} ${3}, dropped"
+}
+
+for _f in "$_dir"/run_*; do
+    [ -f "$_f" ] || continue
+    case "$_f" in *.apply|*.retry|*.attempts|*.tmp.*) continue ;; esac
+    _name="${_f##*/}"
+    if [ "$(cat "$_f.apply" 2>/dev/null)" = "$PPID" ]; then
+        continue
+    fi
+    _source="$(find "$_src/.chezmoiscripts" \( -name "$_name.tmpl" -o -name "$_name" \) -print 2>/dev/null | head -n 1)"
+    if [ -z "$_source" ]; then
+        _drop "$_f" "$_name" 'is no longer in the source'
+        continue
+    fi
+    _now="$(date +%s)"
+    _first="$_now"
+    _last=0
+    if read -r _a _b <"$_f.retry" 2>/dev/null; then
+        case "$_a$_b" in ''|*[!0-9]*) ;; *) _first="$_a" _last="$_b" ;; esac
+    fi
+    if [ $((_now - _first)) -ge "$_max_age" ]; then
+        echo "Warning: retry: ${_name} kept failing for $(((_now - _first) / 86400)) days, no longer retried; fix it (a new version reruns it) or delete ${_f}" >&2
+        continue
+    fi
+    if [ "$_last" -gt 0 ] && [ $((_now - _last)) -lt "$_interval" ]; then
+        continue  # retried recently: wait for the interval
+    fi
+    if [ $((_now - _start)) -ge "$_budget" ]; then
+        echo "retry: time budget of ${_budget}s used, ${_name} left for the next apply"
+        continue
+    fi
+    if ! _tmp="$(mktemp "${TMPDIR:-/tmp}/dotfiles-retry.XXXXXX")"; then
+        echo "Warning: retry: no temp file, ${_name} left for the next apply" >&2
+        continue
+    fi
+    # Only the exact content that failed, and only while it is still current.
+    case "$_source" in
+        *.tmpl)
+            if ! "$_chezmoi" execute-template --source "$_src" --config "$_config" \
+                --file --output "$_tmp" "$_source" </dev/null 2>/dev/null; then
+                rm -f "$_tmp"
+                echo "Warning: retry: cannot render ${_name}, left for the next apply" >&2
+                continue
+            fi
+            ;;
+        *) cp "$_source" "$_tmp" ;;
+    esac
+    if ! grep -q '[^[:space:]]' "$_tmp" 2>/dev/null; then
+        rm -f "$_tmp"
+        _drop "$_f" "$_name" 'no longer applies to this host'
+        continue
+    fi
+    if ! cmp -s "$_tmp" "$_f"; then
+        rm -f "$_tmp"
+        _drop "$_f" "$_name" 'changed since it failed (chezmoi runs the new version)'
+        continue
+    fi
+    printf '%s %s\n' "$_first" "$_now" >"$_f.retry"
+    echo "retry: running ${_name} again (it failed on an earlier apply)"
+    case "$(head -n 1 "$_tmp")" in
+        '#!/bin/sh'*) _bounded "$_tmp.timeout" "$_limit" sh "$_tmp" ;;
+        *) _bounded "$_tmp.timeout" "$_limit" bash "$_tmp" ;;
+    esac
+    _rc=$?
+    if [ -f "$_f" ]; then
+        :  # failed again: the guard recorded it
+    elif [ "$_rc" -eq 0 ] && [ ! -e "$_tmp.timeout" ]; then
+        rm -f "$_f.retry"  # succeeded
+    else
+        # Killed before its guard could record it: keep the record.
+        cp "$_tmp" "$_f" 2>/dev/null
+    fi
+    if [ -e "$_tmp.timeout" ]; then
+        echo "Warning: retry: ${_name} timed out after ${_limit}s (or waited for a terminal), retried later" >&2
+    fi
+    rm -f "$_tmp" "$_tmp.timeout"
+done
+exit 0
+{{- end -}}

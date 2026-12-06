@@ -1,6 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if and (eq .chezmoi.os "darwin") (ne (index . "machine_profile") "mac-pro") -}}
 #!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_11-codex-brew-channel.sh'
 # =============================================================================
 # Personal Macs: the codex CLI comes from the Homebrew cask.
 # An npm global copy shadows it (~/.npm-global/bin sits earlier in PATH), so
