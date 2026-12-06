@@ -359,7 +359,9 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
     def test_non_executable_source_tree_file_runs_through_python(self):
         (self.fake_dir / "secret-read").chmod(0o644)
         generated.generate_secrets(self.home)
-        self.assertIn("export GITHUB_TOKEN=synthetic-token", self.zsh.read_text())
+        text = self.zsh.read_text()
+        self.assertNotIn("export GITHUB_TOKEN=", text)
+        self.assertIn("export HOMEBREW_GITHUB_API_TOKEN=synthetic-token", text)
 
     def test_infra_success_and_private_failure_keeps_personal_and_fails(self):
         self.set_cloud_mode(self.home, "desktop")
@@ -390,10 +392,11 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
             sorted(["--item " + INFRA_SECRETS, "--item " + PRIVATE_SECRETS]),
         )
         personal = self.home / ".zsh/secrets-personal.zsh"
-        self.assertIn("GITHUB_TOKEN", self.zsh.read_text())
+        self.assertIn("HOMEBREW_GITHUB_API_TOKEN", self.zsh.read_text())
         self.assertNotIn("LINEAR_API_KEY", self.zsh.read_text())
         self.assertIn("LINEAR_API_KEY", personal.read_text())
         self.assertNotIn("GITHUB_TOKEN", personal.read_text())
+        self.assertNotIn("HOMEBREW_GITHUB_API_TOKEN", personal.read_text())
         self.assertEqual(personal.stat().st_mode & 0o777, 0o600)
         self.assertTrue((self.home / ".bash/secrets-personal.bash").exists())
 
@@ -473,7 +476,7 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
         self.assertFalse(self.calls)  # no direct op call
         for path in (self.zsh, self.bash):
             text = path.read_text()
-            self.assertIn("export GITHUB_TOKEN=synthetic-token", text)
+            self.assertNotIn("export GITHUB_TOKEN=", text)
             self.assertIn("export HOMEBREW_GITHUB_API_TOKEN=synthetic-token", text)
             self.assertNotIn("LINEAR_API_KEY", text)
             self.assertNotIn("CHEZMOI_", text)  # removed push backend fields
@@ -492,7 +495,7 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
             [
                 "bash",
                 "-c",
-                'source "$1"; printf "%s" "$GITHUB_TOKEN"',
+                'source "$1"; printf "%s" "$HOMEBREW_GITHUB_API_TOKEN"',
                 "test",
                 str(self.bash),
             ],

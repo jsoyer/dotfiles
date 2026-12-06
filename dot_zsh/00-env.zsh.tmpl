@@ -251,8 +251,16 @@ fi
 # ============================================================================
 # GitHub token (for Claude Code MCP + tools)
 # ============================================================================
-# GITHUB_TOKEN: set in ~/.zsh/secrets.zsh (gitignored) or export on demand via: gh auth token
-# Do NOT export here — forks a Go binary on every shell start (200-500ms on RPi)
+# GITHUB_TOKEN is intentionally NOT exported: gh and git's gh credential helper
+# prefer it over `gh auth login`, and the 1Password value is a read-only PAT
+# (it only feeds HOMEBREW_GITHUB_API_TOKEN). Tools that need it get it on demand
+# from `gh auth token`. Never fork it at shell start (200-500ms on RPi).
+# opencode's GitHub MCP reads ${GITHUB_TOKEN}: provide it for that process only.
+if (( $+commands[opencode] )); then
+  opencode() {
+    GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}" command opencode "$@"
+  }
+fi
 
 # ============================================================================
 # MCP API keys (Claude Code + OpenCode integrations)
