@@ -124,6 +124,7 @@ fi
 [[ "$(id -u)" -ne 0 ]] || die "Run as the agents' user, not root (mise installs are per user)."
 [[ -r "$TEMPLATE" ]] || die "Template not found: $TEMPLATE (chezmoi apply first)."
 
+ORIG_PATH="$PATH"   # the caller's PATH, before this script prepends its own
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.grok/bin:$PATH"
 export MISE_DATA_DIR="$HOME/.local/share/mise" MISE_CONFIG_DIR="$HOME/.config/mise" \
   MISE_STATE_DIR="$HOME/.local/state/mise" MISE_CACHE_DIR="$HOME/.cache/mise"
@@ -400,20 +401,51 @@ fi
 # Runs before `mise install` so an old host never reinstalls an owned mise copy
 # first, and an offline `mise install` failing cannot skip the migration.
 # Never leave a host with neither copy, nor a mise shim shadowing the native one.
-# PATH without the mise shims: the native binary must answer on its own, and a
-# path that resolves into mise's shims/installs is never "native".
+# The user's shell, not this script, decides which copy runs: this script's own
+# PATH puts ~/.local/bin first, an interactive shell may put ~/.npm-global/bin
+# (a broken old npm copy) before it. So ask an interactive bash for its PATH
+# (it sources ~/.bashrc), once. Falls back to the caller's PATH.
+USER_PATH=""
+user_path() {
+  local to="" out=""
+  if have timeout; then to="$(command -v timeout) 10"; elif have gtimeout; then to="$(command -v gtimeout) 10"; fi
+  # shellcheck disable=SC2086  # $to is "<path> 10" or empty
+  out="$(PATH="$ORIG_PATH" $to "$BASH" -ic 'printf "\nAGENT_HOST_PATH=%s\n" "$PATH"' </dev/null 2>/dev/null \
+    | sed -n 's/^AGENT_HOST_PATH=//p' | tail -1)" || out=""
+  printf '%s' "${out:-$ORIG_PATH}"
+}
+
+# native_answers BIN: the FIRST non-mise BIN on the user's interactive PATH
+# (mise shims and installs dirs removed) answers --version. A first copy that is
+# broken (old npm) is a failure even when a later one works: the user would hit
+# the broken one once the mise shim is gone. Sets NATIVE_WHY on failure.
 native_answers() {
-  local bin="$1" data="${MISE_DATA_DIR:-$HOME/.local/share/mise}" p q clean="" to="" IFS=:
-  data="${data%/}"
+  local bin="$1" data="${MISE_DATA_DIR:-$HOME/.local/share/mise}" p q clean="" to="" resolved target IFS=:
+  data="${data%/}"; NATIVE_WHY=""
   # Bound the probe where coreutils' timeout exists (not on a bare macOS).
   if have timeout; then to="timeout"; elif have gtimeout; then to="gtimeout"; fi
-  for p in $PATH; do q="${p%/}"; [[ "$q" == "$data/shims" ]] || clean="${clean:+$clean:}$p"; done
-  ( PATH="$clean"; resolved="$(command -v "$bin" 2>/dev/null)" || exit 1
-    case "$resolved" in
-      */mise/shims/*|*/mise/installs/*|"$data"/shims/*|"$data"/installs/*) exit 1 ;;
+  [[ -n "$USER_PATH" ]] || USER_PATH="$(user_path)"
+  for p in $USER_PATH; do
+    q="${p%/}"
+    case "$q" in
+      "$data"/shims|"$data"/installs/*|*/mise/shims|*/mise/installs/*) ;;
+      *) clean="${clean:+$clean:}$p" ;;
     esac
-    if [[ -n "$to" ]]; then "$to" 20 "$bin" --version >/dev/null 2>&1
-    else "$bin" --version >/dev/null 2>&1; fi )
+  done
+  resolved="$( PATH="$clean"; command -v "$bin" 2>/dev/null )" || resolved=""
+  if [[ -z "$resolved" ]]; then
+    NATIVE_WHY="no non-mise ${bin} on the PATH of your shell"; return 1
+  fi
+  target="$(readlink -f "$resolved" 2>/dev/null || echo "$resolved")"
+  case "$resolved|$target" in
+    */mise/shims/*|*/mise/installs/*|"$data"/shims/*|"$data"/installs/*)
+      NATIVE_WHY="the first ${bin} on your PATH (${resolved}) resolves into mise"; return 1 ;;
+  esac
+  if ! ( PATH="$clean"
+         if [[ -n "$to" ]]; then "$to" 20 "$bin" --version >/dev/null 2>&1
+         else "$bin" --version >/dev/null 2>&1; fi ); then
+    NATIVE_WHY="the first ${bin} on your PATH (${resolved}) does not answer --version"; return 1
+  fi
 }
 
 # pin_filter has|odd|drop TOOL FILE. TOOL's key (quoted, single-quoted or bare)
@@ -484,7 +516,7 @@ migrate_one() {  # cli tool bin
   if is_installed "$tool"; then has_copy=1; fi
   (( has_copy || pinned || managed )) || [[ -n "$odd" ]] || return 0
   if ! native_answers "$bin"; then
-    migration_failed "$cli" "native copy missing or not answering --version; the mise copy is kept" "install-ai --only ${cli}"
+    migration_failed "$cli" "${NATIVE_WHY:-native copy missing or not answering --version}; the mise copy is kept" "install-ai --only ${cli}"
     return 0
   fi
   if [[ -n "$odd" ]]; then
