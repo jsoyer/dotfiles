@@ -4,9 +4,12 @@
 The masters connect with StrictHostKeyChecking=yes, so a host whose key was never recorded fails
 with "No ED25519 host key is known". For every inventory host that fleet reaches by SSH
 (``ssh_user`` set, not an API-only kind), that Tailscale reports online and for which NO key is
-known under the name ssh uses (``tailnet_name``, plain: fleet never passes a port), this runs
-``ssh-keyscan -t ed25519`` against the peer's Tailscale address and appends the key to known_hosts
-under that name. The address comes from ``tailscale status --json`` and is used only if the
+known under the name ssh uses, this runs ``ssh-keyscan -t ed25519`` against the peer's Tailscale
+address and appends the key to known_hosts under that name. Fleet passes no port itself, but the
+user's ssh config may set one (Port, HostKeyAlias): both are read with ``ssh -G`` for the same
+target fleet connects to (``user@tailnet_name``), the scan uses that port and the key is pinned as
+``name`` (port 22) or ``[name]:port`` (any other port), exactly what ssh looks up. If ``ssh -G``
+fails, port 22 and the plain name are assumed. The address comes from ``tailscale status --json`` and is used only if the
 peer's MagicDNS label equals ``tailnet_name`` and the address is in the tailnet ranges; the host
 name itself is never resolved or scanned.
 
@@ -104,10 +107,42 @@ def known_hosts_lock(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def ssh_target(name: str, user: Optional[str], env: Dict[str, str]) -> List[str]:
+    """`ssh -G` argv for the target fleet connects to (same -F / identity as the real ssh calls)."""
+    argv = [env.get("FLEET_SSH", "ssh"), "-G"]
+    if env.get("FLEET_SSH_IDENTITY"):
+        argv += ["-i", env["FLEET_SSH_IDENTITY"], "-o", "IdentitiesOnly=yes"]
+    return argv + ["--", "%s@%s" % (user, name) if user else name]
+
+
+def resolve_ssh(name: str, user: Optional[str], run: bootstrap.Runner,
+                env: Dict[str, str]) -> Tuple[int, str]:
+    """(port, known_hosts name) ssh will use for ``user@name``; (22, name) when ``ssh -G`` fails."""
+    try:
+        rc, out, _ = run(ssh_target(name, user, env), 15)
+    except OSError:
+        return 22, name
+    if rc != 0:
+        return 22, name
+    port, alias = 22, name
+    for raw in out.splitlines():
+        key, _, value = raw.partition(" ")
+        value = value.strip()
+        if key == "port" and value.isdigit() and 0 < int(value) < 65536:
+            port = int(value)
+        elif key == "hostkeyalias" and value and value.lower() != "none":
+            alias = value.lower()
+    label = alias if port == 22 else "[%s]:%d" % (alias, port)
+    if not bootstrap.HOSTKEY_LINE.fullmatch("%s ssh-ed25519 AAAA" % label):
+        return 22, name
+    return port, label
+
+
 def pin_one(name: str, peers: Dict[str, Any], kh: Path, run: bootstrap.Runner,
-            env: Dict[str, str]) -> Tuple[str, str]:
+            env: Dict[str, str], user: Optional[str] = None) -> Tuple[str, str]:
     """(status, detail) for one host. status: pinned known offline mismatch failed."""
-    entries = bootstrap.known_entries(kh, name, run, env)
+    port, label = resolve_ssh(name, user, run, env)
+    entries = bootstrap.known_entries(kh, label, run, env)
     has_ed = any(t == KEYTYPE for t, _ in entries)
     if entries and not has_ed:
         return "known", ""
@@ -120,7 +155,7 @@ def pin_one(name: str, peers: Dict[str, Any], kh: Path, run: bootstrap.Runner,
     if address is None:
         return "failed", "refused: no tailnet address"
     try:
-        line = bootstrap.scan_host_key(run, env, address, label=name, timeout=SCAN_TIMEOUT)
+        line = bootstrap.scan_host_key(run, env, address, label=label, timeout=SCAN_TIMEOUT, port=port)
     except bootstrap.BootstrapError:
         return ("known", "") if entries else ("failed", "no ed25519 host key answered")
     parts = line.split()
@@ -224,7 +259,7 @@ def _main(argv: Sequence[str], env: Optional[Dict[str, str]], run: Optional[boot
             out.write("%-22s failed   deadline reached, retried on the next run\n" % alias)
             continue
         name = data["hosts"][alias]["tailnet_name"].lower()
-        status, detail = pin_one(name, peers, kh, run, env)
+        status, detail = pin_one(name, peers, kh, run, env, data["hosts"][alias].get("ssh_user"))
         if status == "mismatch":
             worst = 1
         if args.quiet and status in ("known", "offline"):
