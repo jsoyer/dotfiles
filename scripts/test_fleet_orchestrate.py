@@ -149,6 +149,8 @@ class FakeTransport:
             return 0, agent_line(alias, "report", "updated"), ""
         if verb == "reboot-status":
             return 0, agent_line(alias, "reboot-status", "up-to-date", reboot_required=True), ""
+        if verb == "packages":
+            return 0, packages_line(alias), ""
         return 0, agent_line(alias, verb, "updated"), ""
 
     def call(self, alias, verb, timeout=60, local=False):
@@ -1241,6 +1243,414 @@ class TelegramWiringTest(CliTest):
                               transport=self.tr, out=io.StringIO(), err=err)
         self.assertEqual(rc, 1)
         self.assertIn("no notification channel", err.getvalue())
+
+
+import schema as fleet_schema  # noqa: E402
+from unittest import mock  # noqa: E402
+
+
+def package_report(**over):
+    rep = {
+        "schema": "package-report/1", "hostname": "l2", "registered": True,
+        "machine_profile": "base", "package_profile": "base", "legacy": False,
+        "target_kind": "chezmoi-linux", "os": "linux", "source_branch": None,
+        "source_commit": None,
+        "managers": {
+            "brew": {
+                "files": ["Brewfile_base", "Brewfile_usage"],
+                "layers": {"base": ["base"], "usage": ["dev"], "machine": None},
+                "host_file": "Brewfile_l2", "host_file_exists": False,
+                "exclude_file_exists": False, "installed_count": 12,
+            },
+        },
+        "errors": [],
+    }
+    rep.update(over)
+    return rep
+
+
+def packages_line(alias, status="reported", report=None, reason=None, **over):
+    obj = {
+        "schema": 1, "host": alias, "verb": "packages", "status": status, "reason": reason,
+        "package_report": (package_report(hostname=alias) if report is None and status == "reported"
+                           else report),
+        "started": "2026-12-05T10:00:00Z", "ended": "2026-12-05T10:00:01Z",
+    }
+    obj.update(over)
+    return json.dumps(obj)
+
+
+class PackagesSchemaTest(unittest.TestCase):
+    def parse(self, line):
+        return fleet_schema.parse_agent_output(line, "l2", "packages")
+
+    def test_valid_report_is_rebuilt(self):
+        ent, why = self.parse(packages_line("l2"))
+        self.assertIsNone(why)
+        self.assertEqual(ent["status"], "reported")
+        self.assertEqual(ent["package_report"]["managers"]["brew"]["installed_count"], 12)
+        self.assertEqual(ent["host"], "l2")
+
+    def test_verbs_and_unix_only(self):
+        self.assertIn("packages", fleet_schema.VERBS)
+        self.assertEqual(fleet_schema.UNIX_ONLY_VERBS, ("packages",))
+        self.assertIn("reported", fleet_schema.FINAL_STATUSES)
+
+    def test_reported_is_refused_on_other_verbs(self):
+        line = agent_line("l2", "check", "reported")
+        ent, why = fleet_schema.parse_agent_output(line, "l2", "check")
+        self.assertIsNone(ent)
+
+    def test_non_package_status_refused_for_packages(self):
+        ent, _ = self.parse(packages_line("l2", status="updated", report=package_report()))
+        self.assertIsNone(ent)
+
+    def test_failed_and_unsupported_carry_no_report(self):
+        for status, reason in (("failed", "report-error"), ("unsupported", "package-plan-missing")):
+            ent, why = self.parse(packages_line("l2", status, None, reason))
+            self.assertIsNone(why)
+            self.assertEqual((ent["status"], ent["reason"], ent["package_report"]), (status, reason, None))
+
+    def test_reported_without_report_is_invalid(self):
+        ent, _ = self.parse(packages_line("l2", "reported", None, None, package_report=None))
+        self.assertIsNone(ent)
+
+    def test_installed_key_is_refused(self):
+        rep = package_report()
+        rep["managers"]["brew"]["installed"] = ["git"]
+        ent, why = self.parse(packages_line("l2", report=rep))
+        self.assertIsNone(ent)
+        self.assertIn("installed", why)
+
+    def test_hostname_pattern(self):
+        for bad in ("a.b", "a/b", "..", "../x", "", "a" * 64, "a b", "a\n"):
+            with self.subTest(hostname=bad):
+                ent, _ = self.parse(packages_line("l2", report=package_report(hostname=bad)))
+                self.assertIsNone(ent)
+        for good in ("a", "l2", "my-host-1", "a" * 63):
+            with self.subTest(hostname=good):
+                ent, why = self.parse(packages_line("l2", report=package_report(hostname=good)))
+                self.assertIsNone(why)
+
+    def test_file_name_pattern(self):
+        for bad in ("../Brewfile", "a/b", "a b", "x" * 129, "", "a;id", "a\nb"):
+            with self.subTest(name=bad):
+                rep = package_report()
+                rep["managers"]["brew"]["files"] = [bad]
+                ent, _ = self.parse(packages_line("l2", report=rep))
+                self.assertIsNone(ent)
+
+    def test_wrong_schema_and_types(self):
+        for rep in (package_report(schema="package-report/2"), package_report(legacy="no"),
+                    package_report(managers=[]), package_report(errors="x"),
+                    package_report(registered=1)):
+            ent, _ = self.parse(packages_line("l2", report=rep))
+            self.assertIsNone(ent)
+
+    def test_too_many_managers(self):
+        mgr = package_report()["managers"]["brew"]
+        rep = package_report(managers={"m%d" % i: mgr for i in range(65)})
+        ent, _ = self.parse(packages_line("l2", report=rep))
+        self.assertIsNone(ent)
+
+    def test_unknown_keys_dropped_and_strings_cleaned(self):
+        rep = package_report(extra="x", machine_profile="ba\x1b[31mse\x07")
+        rep["managers"]["brew"]["surprise"] = 1
+        ent, why = self.parse(packages_line("l2", report=rep))
+        self.assertIsNone(why)
+        self.assertNotIn("extra", ent["package_report"])
+        self.assertNotIn("surprise", ent["package_report"]["managers"]["brew"])
+        self.assertNotIn("\x1b", ent["package_report"]["machine_profile"])
+        self.assertNotIn("\x07", ent["package_report"]["machine_profile"])
+
+    def test_secret_in_error_text_is_masked(self):
+        rep = package_report(errors=[{"manager": "brew", "error": "token=" + "abcdef123456"}])
+        ent, _ = self.parse(packages_line("l2", report=rep))
+        self.assertNotIn("abcdef123456", json.dumps(ent))
+
+
+class PackagesCliTest(Env):
+    env = CliTest.env
+    main = CliTest.main
+
+    def setUp(self):
+        super().setUp()
+        self.yml.write_text(fleet_text(host("jsoyer-macOS", kind="chezmoi-macos")
+                                       + host("w1", kind="windows")
+                                       + host("nok", kind="omv")))
+        self.data = inv.load_inventory(str(self.yml))
+        self.tr = FakeTransport(self.data)
+
+    def packages_dir(self):
+        return self.root / "packages"
+
+    def written(self):
+        base = self.packages_dir()
+        runs = sorted(base.iterdir()) if base.exists() else []
+        self.assertLessEqual(len(runs), 1)
+        return runs[0] if runs else None
+
+    def test_collects_reports_prints_and_writes_private_files(self):
+        rc, out, err = self.main(["packages", "l2", "l3"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([c for c in self.tr.calls if c[1] != "packages"], [])
+        lines = dict((ln.split()[0], ln.split()[1:]) for ln in out.splitlines())
+        self.assertEqual(lines["l2"], ["reported", "base", "false", "managers=1"])
+        run = self.written()
+        self.assertRegex(run.name, r"^[0-9]{8}T[0-9]{6}Z$")
+        self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.packages_dir().stat().st_mode), 0o700)
+        self.assertEqual(sorted(p.name for p in run.iterdir()), ["l2.json", "l3.json"])
+        for f in run.iterdir():
+            self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600)
+        body = json.loads((run / "l2.json").read_text())
+        self.assertEqual(body["schema"], "package-report/1")
+        self.assertNotIn("installed", body["managers"]["brew"])
+        self.assertFalse(str(self.root).startswith(str(ROOT)))
+
+    def test_master_is_called_locally(self):
+        rc, _, _ = self.main(["packages", "diabolo"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.tr.calls, [("diabolo", "packages", True)])
+
+    def test_no_selector_targets_every_eligible_host(self):
+        rc, out, _ = self.main(["packages"])
+        called = sorted(a for a, v, _ in self.tr.calls)
+        self.assertEqual(called, sorted(["diabolo", "penelope", "l1", "l2", "l3", "m1", "g1", "g2", "gw", "px"]))
+        st = dict((ln.split()[0], ln.split()[1]) for ln in out.splitlines())
+        for alias in ("omvn", "ha1", "fw", "w1", "nok"):
+            self.assertEqual(st[alias], "unsupported", alias)
+        self.assertEqual(st["jsoyer-macOS"], "skipped")
+
+    def test_windows_host_never_receives_the_verb(self):
+        rc, out, err = self.main(["packages", "w1"])
+        self.assertEqual(self.tr.calls, [])
+        self.assertIn("unsupported", out)
+        self.assertEqual(rc, 2)
+        self.assertIn("no host", err)
+
+    def test_ssh_transport_refuses_unix_only_verb_for_windows(self):
+        t = orchestrate.SshTransport(self.data, {"FLEET_SSH": "/nonexistent-ssh"})
+        with self.assertRaises(ValueError):
+            t.call("w1", "packages")
+
+    def test_failed_reachable_host_gives_exit_1(self):
+        self.tr.script["l2"] = lambda verb, n: (2, packages_line("l2", "failed", None, "report-error"), "")
+        rc, out, _ = self.main(["packages", "l2", "l3"])
+        self.assertEqual(rc, 1)
+        self.assertIn("l2 failed", out)
+        self.assertEqual(sorted(p.name for p in self.written().iterdir()), ["l3.json"])
+
+    def test_unsupported_agent_answer_is_not_a_failure(self):
+        self.tr.script["l2"] = lambda verb, n: (
+            0, packages_line("l2", "unsupported", None, "package-plan-missing"), "")
+        rc, out, _ = self.main(["packages", "l2"])
+        self.assertEqual(rc, 0)
+        self.assertIn("l2 unsupported", out)
+
+    def test_invalid_answer_is_failed(self):
+        self.tr.script["l2"] = lambda verb, n: (0, "garbage", "")
+        rc, out, _ = self.main(["packages", "l2"])
+        self.assertEqual(rc, 1)
+        self.assertIn("l2 failed", out)
+
+    def test_no_answer_is_unreachable_not_failed(self):
+        self.tr.script["l2"] = lambda verb, n: (255, "", "ssh: connect timed out")
+        rc, out, _ = self.main(["packages", "l2"])
+        self.assertEqual(rc, 0)
+        self.assertIn("l2 unreachable", out)
+        self.assertIsNone(self.written())
+
+    def test_installed_in_answer_is_failed_and_nothing_written(self):
+        rep = package_report(hostname="l2")
+        rep["managers"]["brew"]["installed"] = ["git"]
+        self.tr.script["l2"] = lambda verb, n: (0, packages_line("l2", report=rep), "")
+        rc, out, _ = self.main(["packages", "l2"])
+        self.assertEqual(rc, 1)
+        self.assertIsNone(self.written())
+
+    def test_never_notifies_and_takes_no_hold_or_lock(self):
+        self.tr.script["l1"] = lambda verb, n: (2, packages_line("l1", "failed", None, "report-error"), "")
+        with mock.patch.object(notify.TelegramChannel, "send", side_effect=AssertionError("notify")), \
+                mock.patch.object(notify.Notifier, "__init__", side_effect=AssertionError("notify")), \
+                mock.patch.object(orchestrate, "_make_notifier", side_effect=AssertionError("notify")), \
+                mock.patch.object(fstate.State, "try_lock", side_effect=AssertionError("lock")):
+            rc, _, _ = self.main(["packages"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.sent, [])
+        # a held host is still collected: packages is not an update
+        self.st.add_hold("l2", "test", "2099-01-01")
+        self.tr.calls.clear()
+        self.main(["packages", "l2"])
+        self.assertEqual([c[0] for c in self.tr.calls], ["l2"])
+
+    def test_mac_pro_is_never_contacted(self):
+        for argv in (["packages"], ["packages", "jsoyer-macOS"], ["packages", "-l", "kind=chezmoi-macos"],
+                     ["packages", "-l", "site=dijon"]):
+            self.tr.calls.clear()
+            rc, out, _ = self.main(argv)
+            self.assertNotIn("jsoyer-macos", [c[0].lower() for c in self.tr.calls], argv)
+            self.assertIn("jsoyer-macOS skipped excluded", out, argv)
+
+    def test_mac_pro_excluded_case_insensitively_and_by_tailnet_name(self):
+        data = inv.load_inventory(str(self.yml))
+        data["hosts"]["JSOYER-MACOS"] = dict(data["hosts"]["m1"], tailnet_name="x")
+        data["hosts"]["other"] = dict(data["hosts"]["m1"], tailnet_name="Jsoyer-MacOS")
+        tr = FakeTransport(data)
+        out, err = io.StringIO(), io.StringIO()
+        orchestrate.run_packages(data, self.st, "diabolo", list(data["hosts"]), tr, out, err,
+                                 now=self.clock.now)
+        self.assertEqual([c for c in tr.calls if c[0] in ("JSOYER-MACOS", "other")], [])
+
+    def test_unsafe_alias_is_skipped_never_written(self):
+        data = inv.load_inventory(str(self.yml))
+        for bad in ("../evil", "a/b", "..", "x" * 64, "a b"):
+            data["hosts"][bad] = dict(data["hosts"]["l2"])
+        tr = FakeTransport(data)
+        out, err = io.StringIO(), io.StringIO()
+        orchestrate.run_packages(data, self.st, "diabolo", list(data["hosts"]), tr, out, err,
+                                 now=self.clock.now)
+        called = [c[0] for c in tr.calls]
+        for bad in ("../evil", "a/b", "..", "x" * 64, "a b"):
+            self.assertNotIn(bad, called)
+        self.assertIn("skipped", out.getvalue())
+        outside = [p for p in self.root.rglob("*") if p.is_file() and "packages" not in p.parts]
+        self.assertFalse([p for p in outside if p.name.endswith("evil.json")])
+        self.assertFalse((self.root / "evil.json").exists())
+
+    def test_dry_run_is_not_a_thing_and_console_delegates(self):
+        rc, _, _ = self.main(["packages", "l2"], env=self.env(FLEET_MASTER="", FLEET_HOSTNAME="laptop"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.tr.on_master[0][1], ["packages", "l2"])
+        self.assertEqual(self.tr.calls, [])
+
+    def test_unknown_selector_exit_2_no_connection(self):
+        rc, _, _ = self.main(["packages", "ghost"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.tr.connects, 0)
+
+    def test_selectors_resolving_to_nothing_exit_2_and_connect_nowhere(self):
+        for argv in (["packages", "-l", "site=nowhere"], ["packages", "-l", "kind=nope"],
+                     ["packages", ""], ["packages", ","], ["packages", "-l", ""], ["packages", "site=nowhere"]):
+            with self.subTest(argv=argv):
+                self.tr.calls.clear()
+                before = self.tr.connects
+                rc, out, _ = self.main(argv)
+                self.assertEqual(rc, 2)
+                self.assertEqual(out, "")
+                self.assertEqual(self.tr.calls, [])
+                self.assertEqual(self.tr.connects, before)
+
+    def test_windows_only_selector_opens_no_connection(self):
+        rc, out, err = self.main(["packages", "-l", "kind=windows"])
+        self.assertEqual(self.tr.calls, [])
+        self.assertEqual(self.tr.connects, 0)
+        self.assertIn("w1 unsupported", out)
+        self.assertEqual(rc, 2)
+        self.assertIn("no host", err)
+
+    def test_mixed_selection_with_unsupported_host_still_exits_zero(self):
+        rc, out, _ = self.main(["packages", "w1", "l3"])
+        self.assertIn("w1 unsupported", out)
+        self.assertEqual(rc, 0)
+
+    def test_exception_in_one_host_does_not_stop_the_others(self):
+        def boom(verb, n):
+            raise RuntimeError("secret raw text /home/x")
+        self.tr.script["l2"] = boom
+        rc, out, err = self.main(["packages", "l2", "l3"])
+        self.assertEqual(rc, 1)
+        self.assertIn("l2 failed RuntimeError", out)
+        self.assertNotIn("secret", out + err)
+        self.assertIn("l3 reported", out)
+        self.assertEqual([p.name for p in self.written().iterdir()], ["l3.json"])
+
+    def test_symlinked_packages_dir_is_refused(self):
+        target = self.root / "elsewhere"
+        target.mkdir()
+        self.packages_dir().symlink_to(target)
+        rc, out, err = self.main(["packages", "l2"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertNotIn("l2 reported", out)
+
+    def test_symlinked_run_dir_is_refused(self):
+        run = self.root / "packages" / "20261205T100000Z"
+        target = self.root / "elsewhere"
+        target.mkdir()
+        run.parent.mkdir(mode=0o700)
+        run.symlink_to(target)
+        with self.assertRaises(OSError):
+            orchestrate._write_package_report(run, "l2", package_report(hostname="l2"))
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_symlinked_report_file_is_not_followed(self):
+        run = self.root / "packages" / "20261205T100000Z"
+        run.mkdir(parents=True, mode=0o700)
+        victim = self.root / "victim"
+        victim.write_text("keep")
+        (run / "l2.json").symlink_to(victim)
+        with self.assertRaises(OSError):
+            orchestrate._write_package_report(run, "l2", package_report(hostname="l2"))
+        self.assertEqual(victim.read_text(), "keep")
+
+    def test_two_runs_in_the_same_second_get_distinct_dirs(self):
+        self.main(["packages", "l2"])
+        self.main(["packages", "l2"])
+        self.main(["packages", "l2"])
+        runs = sorted(p.name for p in self.packages_dir().iterdir())
+        self.assertEqual(len(runs), 3, runs)
+        stamp = min(runs, key=len)
+        self.assertEqual(sorted(runs), sorted([stamp, stamp + "-2", stamp + "-3"]))
+        for r in runs:
+            self.assertEqual([p.name for p in (self.packages_dir() / r).iterdir()], ["l2.json"])
+
+    def test_profile_whitespace_is_replaced_in_the_printed_line(self):
+        self.tr.script["l2"] = lambda verb, n: (
+            0, packages_line("l2", report=package_report(hostname="l2", package_profile="a b\tc")), "")
+        rc, out, _ = self.main(["packages", "l2"])
+        line = [ln for ln in out.splitlines() if ln.startswith("l2 ")][0]
+        self.assertEqual(len(line.split()), 5, line)
+
+    def test_reported_cannot_leak_into_update_vocabulary(self):
+        # inventory (check/summary) keeps the update vocabulary: `reported` is invalid there
+        summary = inv.summarize_agent_output(packages_line("l2"))
+        self.assertEqual((summary["status"], summary["reason"]), ("failed", "invalid agent output"))
+        self.assertNotIn("reported", fleet_schema.AGENT_STATUSES)
+        self.assertNotIn("reported", fleet_schema.ALL_STATUSES)
+        # no library module besides schema consumes FINAL_STATUSES/ALL_STATUSES/AGENT_STATUSES by name
+        lib = ROOT / "dot_local/share/fleet/lib"
+        for path in lib.glob("*.py"):
+            if path.name in ("schema.py", "inventory.py"):
+                continue
+            text = path.read_text()
+            for name in ("FINAL_STATUSES", "ALL_STATUSES", "AGENT_STATUSES"):
+                self.assertNotIn(name, text, "%s uses %s" % (path.name, name))
+
+    def test_packages_run_records_nothing_in_history_or_state(self):
+        before = sorted(p.relative_to(self.root) for p in self.root.rglob("*") if "packages" not in p.parts)
+        self.main(["packages", "l2", "l3"])
+        after = sorted(p.relative_to(self.root) for p in self.root.rglob("*") if "packages" not in p.parts)
+        self.assertEqual(before, after)
+
+
+class FleetDocLeakTest(unittest.TestCase):
+    def test_fleet_doc_no_leak(self):
+        text = (ROOT / "docs/FLEET.md").read_text()
+        for name in re.findall(r"[A-Za-z0-9.-]+\.ts\.net", text):
+            self.assertEqual(name, "example-tailnet.ts.net", name)
+        for ip in re.findall(r"(?<![0-9.])100\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9])", text):
+            self.assertTrue(64 <= int(ip) <= 127, "100.%s.x.x outside 100.64.0.0/10" % ip)
+        self.assertIsNone(re.search(r"[0-9]{6,}:[A-Za-z0-9_-]{30,}", text))
+        self.assertIsNone(re.search(r"-100[0-9]{6,}", text))
+
+
+class PackagesDocTest(unittest.TestCase):
+    def test_doc_mentions_the_verb_and_the_command(self):
+        text = (ROOT / "docs/FLEET.md").read_text()
+        self.assertIn("packages [hosts]", text)
+        self.assertRegex(text, r"\| `packages` \|")
+        self.assertIn("package-plan report --json", text)
 
 
 class ReviewInventoryNamesTest(unittest.TestCase):

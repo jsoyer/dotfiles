@@ -86,13 +86,14 @@ class StaticAgent(unittest.TestCase):
     def test_verbs_exact_and_identical_to_unix_agent(self):
         m = re.search(r"\$script:Verbs = @\(([^)]*)\)", AGENT)
         verbs = re.findall(r"'([a-z-]+)'", m.group(1))
-        self.assertEqual(verbs, list(schema.VERBS))
+        windows_verbs = [v for v in schema.VERBS if v not in schema.UNIX_ONLY_VERBS]
+        self.assertEqual(verbs, windows_verbs)
         m2 = re.search(r"^\s*([a-z|-]+)\) ;;$", SH_AGENT.read_text(), re.M)
         self.assertEqual(m2.group(1).split("|"), list(schema.VERBS))
         # the switch dispatch has one label per verb and nothing else
         sw = AGENT.split("switch -CaseSensitive ($verb) {", 1)[1].split("\n    }", 1)[0]
         labels = re.findall(r"^\s+'([^']+)' \{", sw, re.M)
-        self.assertEqual(labels, list(schema.VERBS))
+        self.assertEqual(labels, windows_verbs)
 
     def test_ping_and_pull_are_not_verbs(self):
         self.assertIsNone(re.search(r"^\s*'?ping'?\)", AGENT, re.M | re.I))
@@ -590,6 +591,8 @@ class JsonFixtures(unittest.TestCase):
 
     def test_every_verb_validates(self):
         for verb in schema.VERBS:
+            if verb in schema.UNIX_ONLY_VERBS:
+                continue
             with self.subTest(verb=verb):
                 self.parse(verb, "up-to-date")
 

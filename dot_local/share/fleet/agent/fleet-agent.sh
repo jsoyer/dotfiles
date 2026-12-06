@@ -8,7 +8,7 @@
 #   restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 AAAA... fleet-master-<master>
 #
 # sshd puts what the master asked for in SSH_ORIGINAL_COMMAND. It is UNTRUSTED:
-# only one of five verbs, alone, is accepted. Anything else (unknown verb, extra
+# only one of six verbs, alone, is accepted. Anything else (unknown verb, extra
 # argument, empty = interactive shell attempt) exits 1, logs the refusal and
 # runs nothing.
 #
@@ -19,6 +19,9 @@
 #                  newer kernel installed)
 #   reboot         reboot only if required (sudo exact command, see sudoers)
 #   report         final (or current) state of the last update job, read from disk
+#   packages       read-only: runs "$HOME/.local/bin/package-plan" report --json
+#                  (no sudo, stdin /dev/null, 60 s) and wraps the package-report/1
+#                  object in one JSON line; touches neither the update lock nor jobs
 #
 # Local-only entry (NOT a verb): FLEET_AGENT_PULL=1 with no SSH context runs the
 # pull-mode catch-up (see run_pull). sshd gives the client no way to set an
@@ -1051,6 +1054,76 @@ verb_report() {
   exit 0
 }
 
+# ---------------------------------------------------------------- packages
+
+# emit_packages <status> <reason|""> <report-json|"">: the one line of the packages
+# verb (the report is compact JSON produced by python3, never raw user text).
+emit_packages() {
+  local report="$3"
+  [ -n "$report" ] || report=null
+  printf '{"schema":1,"host":%s,"verb":"packages","status":%s,"reason":%s,"package_report":%s,"started":%s,"ended":%s}\n' \
+    "$(json_str "$HOST")" "$(json_str "$1")" "$(json_str_or_null "$2")" "$report" \
+    "$(json_str "$PK_started")" "$(json_str "$(now)")"
+}
+
+# packages_cleanup: remove the temp report (EXIT trap of this verb only: no other
+# trap is set on the packages path, so nothing is clobbered).
+PK_tmp=""; PK_out=""
+packages_cleanup() {
+  if [ -n "$PK_out" ]; then rm -f "$PK_out"; fi
+  if [ -n "$PK_tmp" ]; then rmdir "$PK_tmp" 2>/dev/null; fi
+  return 0
+}
+
+# packages_fail <reason>: print the failed line, exit 2 (the EXIT trap cleans up).
+packages_fail() {
+  emit_packages failed "$1" ""
+  exit 2
+}
+
+# verb_packages: read-only. The ONLY command run is
+#   "$HOME/.local/bin/package-plan" report --json   (stdin /dev/null, no sudo)
+# Codes: 0 reported/unsupported, 2 failed.
+verb_packages() {
+  local bin="${HOME:-/nonexistent}/.local/bin/package-plan" rc size compact
+  PK_started="$(now)"
+  if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+    emit_packages unsupported package-plan-missing ""
+    exit 0
+  fi
+  PK_tmp="$(mktemp -d "${TMPDIR:-/tmp}/fleet-agent-packages.XXXXXX" 2>/dev/null)" || {
+    PK_tmp=""
+    emit_packages failed report-error ""
+    exit 2
+  }
+  PK_out="$PK_tmp/report.json"
+  trap packages_cleanup EXIT
+  trap 'exit 143' INT TERM HUP
+  # head caps what lands on disk; PIPESTATUS keeps the exit code of package-plan.
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 60 "$bin" report --json </dev/null 2>/dev/null | head -c 65537 >"$PK_out"
+  else
+    # No `timeout` (stock macOS): the master's CALL_TIMEOUT bounds this call.
+    "$bin" report --json </dev/null 2>/dev/null | head -c 65537 >"$PK_out"
+  fi
+  rc="${PIPESTATUS[0]}"
+  size="$(wc -c <"$PK_out" 2>/dev/null | tr -d ' ')"
+  : "${size:=0}"
+  [ "$size" -le 65536 ] || packages_fail report-too-large
+  [ "$rc" -ne 124 ] || packages_fail report-timeout
+  [ "$rc" -eq 0 ] || packages_fail report-error
+  compact="$(python3 -c '
+import json, sys
+obj = json.loads(sys.stdin.read())
+if not isinstance(obj, dict) or obj.get("schema") != "package-report/1":
+    sys.exit(1)
+sys.stdout.write(json.dumps(obj, separators=(",", ":"), sort_keys=True))
+' <"$PK_out" 2>/dev/null)" || compact=""
+  [ -n "$compact" ] || packages_fail report-invalid
+  emit_packages reported "" "$compact"
+  exit 0
+}
+
 # ---------------------------------------------------------------- pull mode
 
 # Pull mode (laptops and workstations that are often off): a local timer / launchd
@@ -1222,7 +1295,7 @@ main() {
     refuse "unexpected arguments"
   fi
   case "$verb" in
-    check|update|reboot-status|reboot|report) ;;
+    check|update|reboot-status|reboot|report|packages) ;;
     "") refuse "no command (interactive shell attempt)" ;;
     *) refuse "verb not allowed: $verb" ;;
   esac
@@ -1236,6 +1309,7 @@ main() {
     reboot-status) verb_reboot_status ;;
     reboot) verb_reboot ;;
     report) verb_report ;;
+    packages) verb_packages ;;
   esac
 }
 

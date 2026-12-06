@@ -41,7 +41,7 @@ AGENT_STATUSES = {
     "started", "running", "updated", "up-to-date", "degraded", "failed",
     "busy", "skipped", "unsupported",
 }
-VERBS = ["check", "update", "reboot-status", "reboot", "report"]
+VERBS = ["check", "update", "reboot-status", "reboot", "report", "packages"]
 
 STUBS = {
     # Every stub records its invocation in $STUB_DIR/calls.log.
@@ -311,6 +311,185 @@ class Whitelist(AgentCase):
         self.sb.run("evil\x1b[31m\x07text")
         self.assertNotIn("\x1b", self.sb.read("logger.log"))
         self.assertNotIn("\x07", self.sb.read("logger.log"))
+
+
+class PackagesVerb(AgentCase):
+    """`packages`: read-only wrapper around `package-plan report --json`."""
+
+    REPORT = {
+        "schema": "package-report/1", "hostname": "testhost", "registered": True,
+        "machine_profile": "base", "package_profile": "base", "legacy": False,
+        "target_kind": "chezmoi-linux", "os": "linux", "source_branch": None,
+        "source_commit": None, "managers": {}, "errors": [],
+    }
+
+    def fake_plan(self, body):
+        d = self.sb.home / ".local" / "bin"
+        d.mkdir(parents=True, exist_ok=True)
+        plan = d / "package-plan"
+        plan.write_text("#!/usr/bin/env bash\n" + body)
+        plan.chmod(0o755)
+        return plan
+
+    def good_plan(self):
+        args = self.sb.stub_dir / "plan.args"
+        self.fake_plan(
+            'echo "$*" > "$STUB_DIR/plan.args"\n'
+            'echo "stdin=$(cat | wc -c)" >> "$STUB_DIR/plan.args"\n'
+            "cat <<'JSON'\n" + json.dumps(self.REPORT, indent=2) + "\nJSON\n"
+        )
+        return args
+
+    def test_accepted_and_arguments_are_exactly_report_json(self):
+        args = self.good_plan()
+        proc = self.sb.run("packages")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = self.sb.json_of(proc)
+        self.assertEqual(data["verb"], "packages")
+        self.assertEqual(data["status"], "reported")
+        self.assertIsNone(data["reason"])
+        self.assertEqual(data["package_report"], self.REPORT)
+        self.assertEqual(data["host"], "testhost")
+        self.assertEqual(args.read_text().splitlines(), ["report --json", "stdin=0"])
+        self.assertEqual(self.sb.read("sudo.log"), "")
+
+    def test_leaves_update_lock_and_jobs_alone(self):
+        self.good_plan()
+        self.sb.run("packages")
+        self.assertFalse((self.sb.state / "jobs").exists())
+        self.assertFalse((self.sb.state / "update.lock").exists())
+
+    def test_refused_forms_execute_nothing(self):
+        args = self.good_plan()
+        for cmd in ("packages extra", "packages;id", "PACKAGES", "packages ", " packages"):
+            with self.subTest(cmd=cmd):
+                proc = self.sb.run(cmd)
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, "")
+                self.assertFalse(args.exists())
+        proc = self.sb.run("packages", args=("--force",))
+        self.assertEqual(proc.returncode, 1)
+        self.assertFalse(args.exists())
+
+    def test_missing_binary_is_unsupported(self):
+        proc = self.sb.run("packages")
+        self.assertEqual(proc.returncode, 0)
+        data = self.sb.json_of(proc)
+        self.assertEqual((data["status"], data["reason"]), ("unsupported", "package-plan-missing"))
+        self.assertIsNone(data["package_report"])
+
+    def test_non_executable_binary_is_unsupported(self):
+        plan = self.fake_plan("echo '{}'\n")
+        plan.chmod(0o644)
+        data = self.sb.json_of(self.sb.run("packages"))
+        self.assertEqual(data["reason"], "package-plan-missing")
+
+    def test_nonzero_exit_is_report_error(self):
+        self.fake_plan("echo '{\"schema\":\"package-report/1\"}'\nexit 3\n")
+        proc = self.sb.run("packages")
+        self.assertEqual(proc.returncode, 2)
+        data = self.sb.json_of(proc)
+        self.assertEqual((data["status"], data["reason"]), ("failed", "report-error"))
+        self.assertIsNone(data["package_report"])
+
+    def test_invalid_outputs_are_report_invalid(self):
+        for body in ("echo 'not json'", "echo '[1,2]'", "echo '{\"schema\":\"other/1\"}'", "echo '\"x\"'", ":"):
+            with self.subTest(body=body):
+                self.fake_plan(body + "\n")
+                proc = self.sb.run("packages")
+                self.assertEqual(proc.returncode, 2)
+                data = self.sb.json_of(proc)
+                self.assertEqual((data["status"], data["reason"]), ("failed", "report-invalid"))
+
+    def test_python3_absent_is_report_invalid(self):
+        self.good_plan()
+        slim = self.sb.root / "slim"
+        slim.mkdir()
+        for tool in ("bash", "env", "date", "tr", "sed", "awk", "cut", "head", "wc", "mktemp",
+                     "rm", "rmdir", "cat", "uname", "hostname", "dirname", "basename", "timeout"):
+            found = shutil.which(tool)
+            if found:
+                (slim / tool).symlink_to(found)
+        proc = self.sb.run("packages", {"PATH": str(slim)})
+        # The agent appends system dirs to PATH; skip when python3 still resolves there.
+        if shutil.which("python3", path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"):
+            self.skipTest("python3 present in the system dirs the agent appends to PATH")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertEqual(self.sb.json_of(proc)["reason"], "report-invalid")
+
+    def test_too_large_output(self):
+        self.fake_plan("head -c 70000 /dev/zero | tr '\\0' 'a'\n")
+        proc = self.sb.run("packages")
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(self.sb.json_of(proc)["reason"], "report-too-large")
+
+    def test_timeout_reason(self):
+        self.fake_plan("exit 124\n")
+        proc = self.sb.run("packages")
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(self.sb.json_of(proc)["reason"], "report-timeout")
+
+    def test_inherited_override_ignored_without_test_flag(self):
+        marker = self.sb.root / "evil-ran"
+        evil = self.sb.root / "evil"
+        evil.write_text("#!/usr/bin/env bash\ntouch %s\necho '{}'\n" % marker)
+        evil.chmod(0o755)
+        env = {"FLEET_AGENT_PACKAGE_PLAN": str(evil), "FLEET_AGENT_TEST": ""}
+        proc = self.sb.run("packages", env)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.sb.json_of(proc)["reason"], "package-plan-missing")
+
+    def test_mktemp_failure_is_report_error_one_line(self):
+        self.good_plan()
+        proc = self.sb.run("packages", {"TMPDIR": str(self.sb.root / "no-such-dir")})
+        self.assertEqual(proc.returncode, 2)
+        data = self.sb.json_of(proc)
+        self.assertEqual((data["status"], data["reason"]), ("failed", "report-error"))
+
+    def test_temp_dir_removed_on_success_and_failure(self):
+        tmp = self.sb.root / "tmpdir"
+        tmp.mkdir()
+        self.good_plan()
+        self.sb.run("packages", {"TMPDIR": str(tmp)})
+        self.assertEqual(list(tmp.iterdir()), [])
+        self.fake_plan("exit 3\n")
+        self.sb.run("packages", {"TMPDIR": str(tmp)})
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_temp_dir_removed_when_agent_is_terminated(self):
+        tmp = self.sb.root / "tmpdir"
+        tmp.mkdir()
+        started = self.sb.stub_dir / "plan.started"
+        self.fake_plan('touch "$STUB_DIR/plan.started"\nsleep 3\n')
+        env = dict(self.sb.env, SSH_ORIGINAL_COMMAND="packages", TMPDIR=str(tmp))
+        proc = subprocess.Popen(["bash", str(AGENT)], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
+        try:
+            deadline = time.time() + 10
+            while not started.exists() and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(started.exists())
+            self.assertEqual(len(list(tmp.iterdir())), 1)
+            proc.terminate()
+            proc.communicate(timeout=20)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        deadline = time.time() + 5
+        while list(tmp.iterdir()) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_agent_source_has_no_eval_and_only_report_json_calls(self):
+        code = "\n".join(
+            ln for ln in AGENT.read_text().splitlines() if not ln.lstrip().startswith("#")
+        )
+        self.assertNotRegex(code, r"\beval\b")
+        self.assertEqual(len(re.findall(r'"\$bin" report --json', code)), 2)  # with / without timeout
+        self.assertNotRegex(code, r"sudo[^\n]*package-plan")
 
 
 class SchemaV1(AgentCase):
@@ -1162,7 +1341,7 @@ class StaticContracts(unittest.TestCase):
         for verb in VERBS:
             self.assertIn(verb, text)
         self.assertNotRegex(text, re.compile(r"^\s*'?ping'?\)", re.I | re.M))
-        cases = re.findall(r"^\s*((?:check|update|reboot-status|reboot|report)(?:\|[a-z-]+)*)\)", text, re.M)
+        cases = re.findall(r"^\s*((?:check|update|reboot-status|reboot|report|packages)(?:\|[a-z-]+)*)\)", text, re.M)
         allowed = [c for c in cases if "|" in c][0].split("|")
         self.assertEqual(sorted(allowed), sorted(VERBS))
 
