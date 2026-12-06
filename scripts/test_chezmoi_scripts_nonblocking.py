@@ -601,37 +601,49 @@ class PowerShellGuard(unittest.TestCase):
         self.assertEqual((res.returncode, res.stderr), (0, ""))
         self.assertFalse((self.pending / "run_once_s.ps1").exists())
 
-    def test_body_already_run_before_the_guard_is_skipped(self):
-        path = self.root / "run_onchange_m.ps1"
-        mark = self.root / "ran"
-        body = "New-Item -ItemType File -Path '%s' | Out-Null\n" % mark
-        unguarded = (
-            "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n" + body
-        )
+    def ps1_stub(self, bucket, key, out):
         stub = self.root / "chezmoi"
         stub.write_text(
-            '#!/bin/sh\nfor a; do case "$a" in --key=%s) echo seen ;; esac; done\n'
-            % hashlib.sha256(unguarded.encode()).hexdigest()
+            '#!/bin/sh\ncase "$*" in *"--bucket=%s --key=%s"*) echo \'%s\' ;; esac\n'
+            % (bucket, key, out)
         )
         stub.chmod(0o755)
         cfg = self.root / "cfg"
-        cfg.mkdir()
+        cfg.mkdir(exist_ok=True)
         (cfg / "chezmoistate.boltdb").write_text("state")
-        conf = str(cfg / "chezmoi.toml")
-        res = self.run_ps1(
-            path.name, body, CHEZMOI_EXECUTABLE=str(stub), CHEZMOI_CONFIG_FILE=conf
-        )
+        return dict(CHEZMOI_EXECUTABLE=str(stub), CHEZMOI_CONFIG_FILE=str(cfg / "chezmoi.toml"))
+
+    def body_hash(self, body):
+        unguarded = "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n" + body
+        return hashlib.sha256(unguarded.encode()).hexdigest()
+
+    def test_body_already_run_before_the_guard_is_skipped(self):
+        # run_once_: chezmoi's scriptState, keyed by the content hash.
+        mark = self.root / "ran"
+        body = "New-Item -ItemType File -Path '%s' | Out-Null\n" % mark
+        env = self.ps1_stub("scriptState", self.body_hash(body), '{"name":"x"}')
+        res = self.run_ps1("run_once_m.ps1", body, **env)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(mark.exists())
-        self.run_ps1(
-            path.name,
-            body,
-            CHEZMOI_EXECUTABLE=str(stub),
-            CHEZMOI_CONFIG_FILE=conf,
-            DOTFILES_GUARD_RETRY="1",
-        )
+        self.run_ps1("run_once_m.ps1", body, DOTFILES_GUARD_RETRY="1", **env)
         self.assertTrue(mark.exists())
 
+    def test_run_onchange_is_checked_against_its_target_entry(self):
+        mark = self.root / "ran"
+        body = "New-Item -ItemType File -Path '%s' | Out-Null\n" % mark
+        where = dict(
+            CHEZMOI_DEST_DIR="/dest",
+            CHEZMOI_SOURCE_FILE=".chezmoiscripts/04-update/run_onchange_update-m.ps1.tmpl",
+        )
+        target = "/dest/.chezmoiscripts/04-update/update-m.ps1"
+        entry = '{"type":"script","contentsSHA256": "%s"}'
+        env = self.ps1_stub("entryState", target, entry % self.body_hash(body))
+        res = self.run_ps1("run_onchange_update-m.ps1", body, **env, **where)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(mark.exists())
+        env = self.ps1_stub("entryState", target, entry % ("0" * 64))
+        self.run_ps1("run_onchange_update-m.ps1", body, **env, **where)
+        self.assertTrue(mark.exists())
 
 if __name__ == "__main__":
     unittest.main()
