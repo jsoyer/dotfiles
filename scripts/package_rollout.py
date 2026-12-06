@@ -17,6 +17,16 @@ two editable TSV tables (hosts.tsv, manifests.tsv) and ingested report files.
       the tables hold no tailnet name, 100.x address, `@`, bot token or chat id.
       Exit 1 on any problem (and, with --require-validated, on any `no` row).
 
+  expect --host H --table-dir DIR [--source .]
+      JSON {manager: [files]} the validated usage of H (hosts.tsv) makes it read.
+  verify --reports DIR_OR_FILE... --table-dir DIR [--source .] [--fleet fleet.yml]
+      One line `OK <host>` or `FAIL <host> <reason>[,<reason>]` per host to migrate
+      (source fleet|manual, usage not exclude); exit 1 on any FAIL.
+  diff-installed AVANT.json APRES.json
+      Two `report --json --installed` captures of one host: `manager: identity` per
+      identity lost (exit 1), additions only counted on stderr; exit 2 when the
+      captures cannot be compared. These three commands never write anything.
+
 Reports come from `fleet packages` (run dirs ~/.local/state/fleet/packages/<UTC>/<alias>.json)
 and from Taildrop (~/.local/state/fleet/packages/taildrop/<hostname>.json, pushed by Macs,
 Windows PCs and agent-less hosts, see lib/package_taildrop.py), so
@@ -100,6 +110,10 @@ SECRET_PATTERNS = (
 
 class RolloutError(Exception):
     pass
+
+
+class UsageError(RolloutError):
+    """Inputs that cannot be compared (exit 2)."""
 
 
 class RefusedPath(RolloutError):
@@ -869,6 +883,190 @@ def cmd_ingest(args, out, err):
     return 0
 
 
+# ------------------------------------------------- expect / verify / diff-installed
+
+
+def _host_key_of(row):
+    return (row["fleet_alias"] or row["hostname"]).casefold()
+
+
+def expected_files(source, row, registry, fallback_profile=None, hostname=None):
+    """-> {manager: [files]} the manifests the validated usage of `row` makes a host read."""
+    label = row["fleet_alias"] or row["hostname"]
+    if row["validated"] != "yes":
+        raise RolloutError("%s: row not validated" % label)
+    usage = row["proposed_usage"]
+    if usage in ("", "exclude"):
+        raise RolloutError("%s: no usage to expect (%r)" % (label, usage))
+    entry = _registry_entry(registry, row["hostname"], row["fleet_alias"])
+    profile = row["machine_profile"] or entry.get("machine_profile") or fallback_profile
+    if not profile:
+        raise RolloutError("%s: unknown machine_profile" % label)
+    try:
+        context = layers.Context(
+            source,
+            profile,
+            usage,
+            hostname or row["hostname"],
+            target_kind=entry.get("target_kind"),
+        )
+        return {
+            manager: list(context.selection(manager)["files"])
+            for manager in context.managers
+        }
+    except (layers.LayerError, KeyError, TypeError) as error:
+        raise RolloutError("%s: %s" % (label, error))
+
+
+def _host_rows(table_dir):
+    path = Path(table_dir) / "hosts.tsv"
+    if not path.is_file():
+        raise RolloutError("%s: missing" % path)
+    return read_table(path, HOST_COLUMNS)
+
+
+def cmd_expect(args, out, err):
+    source = Path(args.source)
+    wanted = args.host.casefold()
+    rows = [
+        r
+        for r in _host_rows(args.table_dir)
+        if wanted in (r["hostname"].casefold(), r["fleet_alias"].casefold())
+    ]
+    if not rows:
+        raise RolloutError("%s: not in hosts.tsv" % args.host)
+    files = expected_files(source, rows[0], read_registry(source))
+    out.write(json.dumps(files, indent=2, sort_keys=True) + "\n")
+    return 0
+
+
+# Details of `expect-failed` reasons, printed to stderr (the reason token stays fixed).
+_LAST_DETAIL = []
+
+
+def _verify_host(row, candidate, source, registry):
+    """-> list of failure reasons (empty = OK) for one host to verify."""
+    if row["validated"] != "yes":
+        return ["not-validated"]
+    if candidate is None:
+        return ["missing-report"]
+    report, reasons = candidate["report"], []
+    profile = report.get("package_profile")
+    if report.get("legacy") or profile == "legacy":
+        reasons.append("legacy")
+    elif profile != row["proposed_usage"]:
+        reasons.append("profile-mismatch")
+    if not report.get("registered"):
+        reasons.append("unregistered-report")
+    if report.get("source_branch") != "main":
+        reasons.append("wrong-branch")
+    managers = report.get("managers")
+    if not isinstance(managers, dict):
+        reasons.append("files-differ")
+        return reasons
+    try:
+        # Same hostname source as `expect`: the hosts.tsv row (the machine overlay
+        # file is named after it), never the report's own hostname.
+        expected = expected_files(
+            source, row, registry, fallback_profile=report.get("machine_profile")
+        )
+    except RolloutError as error:
+        reasons.append("expect-failed")
+        _LAST_DETAIL.append(str(error))
+    else:
+        actual = {
+            name: info.get("files") if isinstance(info, dict) else None
+            for name, info in managers.items()
+        }
+        if actual != expected:
+            reasons.append("files-differ")
+    return reasons
+
+
+def cmd_verify(args, out, err):
+    source = Path(args.source)
+    fleet = load_fleet(args.fleet or source / "dot_local/share/fleet/fleet.yml")
+    rows = _host_rows(args.table_dir)
+    registry = read_registry(source)
+    chosen = {
+        c["identity"].casefold(): c for c in collect_reports(args.reports, fleet, err)
+    }
+    failed, checked = False, set()
+    for row in sorted(rows, key=_host_key):
+        if row["source"] not in ("fleet", "manual") or row["proposed_usage"] == "exclude":
+            continue
+        key = _host_key_of(row)
+        checked.add(key)
+        del _LAST_DETAIL[:]
+        reasons = _verify_host(row, chosen.get(key), source, registry)
+        label = row["fleet_alias"] or row["hostname"]
+        for detail in _LAST_DETAIL:
+            err.write("package_rollout: %s: expect-failed: %s\n" % (label, detail))
+        if reasons:
+            out.write("FAIL %s %s\n" % (label, ",".join(reasons)))
+        else:
+            out.write("OK %s\n" % label)
+        failed = failed or bool(reasons)
+    excluded = {_host_key_of(r) for r in rows if r["proposed_usage"] == "exclude"}
+    for key, candidate in sorted(chosen.items()):
+        if key in checked or key in excluded or candidate["report"]["registered"]:
+            continue
+        out.write("FAIL %s unregistered-report\n" % candidate["identity"])
+        failed = True
+    return 1 if failed else 0
+
+
+def _load_capture(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise UsageError("%s: %s" % (path, error))
+    if isinstance(data, dict) and isinstance(data.get("package_report"), dict):
+        data = data["package_report"]
+    managers = data.get("managers") if isinstance(data, dict) else None
+    if (
+        not isinstance(data, dict)
+        or not isinstance(managers, dict)
+        or not isinstance(data.get("hostname"), str)
+    ):
+        raise UsageError("%s: not a package report" % path)
+    captured = {}
+    for name, info in managers.items():
+        items = info.get("installed") if isinstance(info, dict) else None
+        if items is None:
+            continue
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise UsageError("%s: manager %s: invalid installed list" % (path, name))
+        captured[name] = set(items)
+    return data["hostname"], captured
+
+
+def _short_host(name):
+    return name.split(".", 1)[0].casefold()
+
+
+def cmd_diff_installed(args, out, err):
+    host_before, before = _load_capture(args.before)
+    host_after, after = _load_capture(args.after)
+    if not before or not after:
+        raise UsageError(
+            "a report without `installed` (capture with `package-plan report --json --installed`)"
+        )
+    if _short_host(host_before) != _short_host(host_after):
+        raise UsageError("captures of different hosts: %s, %s" % (host_before, host_after))
+    uncaptured = sorted(set(before) - set(after))
+    if uncaptured:
+        raise UsageError("no `installed` after the migration for: " + ", ".join(uncaptured))
+    lost, added = [], 0
+    for manager in sorted(before):
+        lost += ["%s: %s" % (manager, i) for i in sorted(before[manager] - after[manager])]
+        added += len(after[manager] - before[manager])
+    for line in lost:
+        out.write(line + "\n")
+    err.write("package_rollout: %d lost, %d added\n" % (len(lost), added))
+    return 1 if lost else 0
+
+
 # -------------------------------------------------------------------- main
 
 
@@ -887,17 +1085,36 @@ def build_parser():
             command.add_argument("--reports", nargs="+", required=True)
         else:
             command.add_argument("--require-validated", action="store_true")
+    expect = sub.add_parser("expect")
+    expect.add_argument("--host", required=True)
+    expect.add_argument("--table-dir", required=True)
+    expect.add_argument("--source", default=str(ROOT))
+    verify = sub.add_parser("verify")
+    verify.add_argument("--reports", nargs="+", required=True)
+    verify.add_argument("--table-dir", required=True)
+    verify.add_argument("--source", default=str(ROOT))
+    verify.add_argument("--fleet")
+    diff = sub.add_parser("diff-installed")
+    diff.add_argument("before", metavar="AVANT.json")
+    diff.add_argument("after", metavar="APRES.json")
     return parser
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    handler = {"ingest": cmd_ingest, "map": cmd_map, "check": cmd_check}[args.command]
+    handler = {
+        "ingest": cmd_ingest,
+        "map": cmd_map,
+        "check": cmd_check,
+        "expect": cmd_expect,
+        "verify": cmd_verify,
+        "diff-installed": cmd_diff_installed,
+    }[args.command]
     try:
         return handler(args, sys.stdout, sys.stderr)
     except (RolloutError, OSError) as error:
         sys.stderr.write("package_rollout: %s\n" % error)
-        return 2 if isinstance(error, RefusedPath) else 1
+        return 2 if isinstance(error, (RefusedPath, UsageError)) else 1
 
 
 if __name__ == "__main__":
