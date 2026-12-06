@@ -75,6 +75,9 @@ LOCK_BASE="${FLEET_AGENT_LOCK_DIR:-$STATE_DIR}"
 LOCKDIR="$LOCK_BASE/update.lock"
 JOBS_DIR="$STATE_DIR/jobs"
 SYSUP="${FLEET_AGENT_SYSUP:-${HOME:-/nonexistent}/.local/bin/sysup}"
+# Root-owned apt helper installed by `fleet bootstrap` on hosts WITHOUT chezmoi (no sysup);
+# the sudoers rule allows exactly this path with no argument.
+APT_HELPER="${FLEET_AGENT_APT_HELPER:-/usr/local/libexec/fleet-apt-upgrade}"
 ETC_DIR="${FLEET_AGENT_ETC_DIR:-/etc}"
 CRITICAL_FILE="${FLEET_AGENT_CRITICAL_FILE:-${HOME:-/nonexistent}/.config/fleet-agent/critical-services}"
 REBOOT_FLAG="${FLEET_AGENT_REBOOT_FLAG:-/var/run/reboot-required}"
@@ -97,7 +100,7 @@ TAB="$(printf '\t')"
 
 # Environment variables handed to the detached job (systemd --user units do not
 # inherit the caller's environment).
-PASSTHROUGH_VARS="PATH FLEET_AGENT_STATE_DIR FLEET_AGENT_LOCK_DIR FLEET_AGENT_SYSUP FLEET_AGENT_ETC_DIR FLEET_AGENT_CRITICAL_FILE FLEET_AGENT_REBOOT_FLAG FLEET_AGENT_MODULES_DIR FLEET_AGENT_POWER_DIR FLEET_AGENT_OS_RELEASE FLEET_AGENT_HOST FLEET_AGENT_PKGMGR FLEET_AGENT_KERNEL FLEET_AGENT_LOG_FILE FLEET_AGENT_REBOOT_DELAY FLEET_AGENT_TEST FLEET_AGENT_KIND FLEET_AGENT_CF_BIN FLEET_AGENT_CF_READY_URL FLEET_AGENT_CF_TRIES FLEET_AGENT_CF_SLEEP FLEET_AGENT_CONF_DIR FLEET_AGENT_PULL_DAYS FLEET_AGENT_PULL_JOB FLEET_AGENT_SWUPDATE_DOMAIN"
+PASSTHROUGH_VARS="PATH FLEET_AGENT_STATE_DIR FLEET_AGENT_LOCK_DIR FLEET_AGENT_SYSUP FLEET_AGENT_APT_HELPER FLEET_AGENT_ETC_DIR FLEET_AGENT_CRITICAL_FILE FLEET_AGENT_REBOOT_FLAG FLEET_AGENT_MODULES_DIR FLEET_AGENT_POWER_DIR FLEET_AGENT_OS_RELEASE FLEET_AGENT_HOST FLEET_AGENT_PKGMGR FLEET_AGENT_KERNEL FLEET_AGENT_LOG_FILE FLEET_AGENT_REBOOT_DELAY FLEET_AGENT_TEST FLEET_AGENT_KIND FLEET_AGENT_CF_BIN FLEET_AGENT_CF_READY_URL FLEET_AGENT_CF_TRIES FLEET_AGENT_CF_SLEEP FLEET_AGENT_CONF_DIR FLEET_AGENT_PULL_DAYS FLEET_AGENT_PULL_JOB FLEET_AGENT_SWUPDATE_DOMAIN"
 
 # ---------------------------------------------------------------- utilities
 
@@ -750,8 +753,12 @@ run_update_tool() {
     omv) update_omv >"$1" 2>&1 </dev/null ;;
     pikvm) update_pikvm >"$1" 2>&1 </dev/null ;;
     *)
-      # generic and proxmox (apt dist-upgrade through sysup, never --reboot)
-      if [ -x "$SYSUP" ]; then
+      # generic and proxmox. A host without chezmoi (fleet bootstrap, tag no-chezmoi) has the
+      # root-owned apt helper: exact sudoers command, no argument. Otherwise sysup (chezmoi),
+      # never --reboot.
+      if [ -f "$APT_HELPER" ] && [ -x "$APT_HELPER" ]; then
+        as_root "$APT_HELPER" >"$1" 2>&1 </dev/null
+      elif [ -x "$SYSUP" ]; then
         "$SYSUP" >"$1" 2>&1 </dev/null
       else
         printf 'sysup not found or not executable: %s\n' "$SYSUP" >"$1"
@@ -770,7 +777,8 @@ update_failure_reason() {
     pikvm:44) printf cloudflared_tunnel_down_restore_by_hand ;;
     pikvm:45) printf kvmd_inactive ;;
     omv:*) printf 'omv_upgrade_exit_%s' "$1" ;;
-    *) printf 'sysup_exit_%s' "$1" ;;
+    *) if [ -f "$APT_HELPER" ] && [ -x "$APT_HELPER" ]; then printf 'apt_upgrade_exit_%s' "$1"
+       else printf 'sysup_exit_%s' "$1"; fi ;;
   esac
 }
 

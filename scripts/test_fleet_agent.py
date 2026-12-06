@@ -140,6 +140,8 @@ class Sandbox:
             "STUB_DIR": str(self.stub_dir),
             "FLEET_AGENT_STATE_DIR": str(self.state),
             "FLEET_AGENT_SYSUP": str(self.root / "sysup-stub"),
+            # no apt helper unless a test installs one (hermetic: never the real /usr/local/libexec)
+            "FLEET_AGENT_APT_HELPER": str(self.root / "no-apt-helper"),
             "FLEET_AGENT_ETC_DIR": str(self.etc),
             "FLEET_AGENT_POWER_DIR": str(self.power),
             "FLEET_AGENT_MODULES_DIR": str(self.modules),

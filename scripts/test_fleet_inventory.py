@@ -182,6 +182,32 @@ class Validation(unittest.TestCase):
             inv.group_members(data, "nope")
 
 
+class NoChezmoiTag(unittest.TestCase):
+    def test_tag_accepted_on_linux_proxmox_and_guardian_kinds(self):
+        hosts = {"a": host(tags=["no-chezmoi"]), "b": host(tailnet_name="b", kind="proxmox", critical=True,
+                                                          tags=["no-chezmoi"]),
+                 "c": host(tailnet_name="c", kind="guardian", tags=["infra", "no-chezmoi"])}
+        self.assertEqual(problems(hosts), [])
+        self.assertTrue(all(inv.has_no_chezmoi(h) for h in hosts.values()))
+
+    def test_tag_refused_on_other_kinds(self):
+        for kind, crit in (("omv", False), ("pikvm", False), ("opnsense", True), ("chezmoi-macos", False),
+                           ("windows", False), ("homeassistant", False)):
+            errs = problems({"x": host(kind=kind, critical=crit, tags=["no-chezmoi"])})
+            self.assertTrue(any("tag no-chezmoi only applies" in e for e in errs), (kind, errs))
+
+    def test_untagged_or_malformed_tags_are_not_no_chezmoi(self):
+        self.assertFalse(inv.has_no_chezmoi(host()))
+        self.assertFalse(inv.has_no_chezmoi(host(tags=["infra"])))
+        self.assertFalse(inv.has_no_chezmoi(host(tags="no-chezmoi")))      # not a list: never a match
+
+    def test_parsed_from_a_flow_list(self):
+        data = parse("hosts:\n  a:\n    tailnet_name: a\n    site: cloud\n    kind: chezmoi-linux\n"
+                     "    critical: false\n    tags: [no-connect, no-chezmoi]\n")
+        self.assertEqual(data["hosts"]["a"]["tags"], ["no-connect", "no-chezmoi"])
+        self.assertTrue(inv.has_no_chezmoi(data["hosts"]["a"]))
+
+
 class ShippedInventory(unittest.TestCase):
     """The real fleet.yml, and the INVARIANTS.md greps on it."""
 
@@ -195,6 +221,17 @@ class ShippedInventory(unittest.TestCase):
             self.assertEqual(h["critical"], h["kind"] in ("opnsense", "proxmox"), alias)
         crit = sorted(a for a, h in data["hosts"].items() if h["critical"])
         self.assertEqual(crit, ["multibox", "opnsense-amd64"])
+
+    def test_hosts_without_chezmoi_are_tagged_and_keep_their_kind(self):
+        hosts = inv.load_inventory(str(FLEET_YML))["hosts"]
+        tagged = sorted(a for a, h in hosts.items() if inv.has_no_chezmoi(h))
+        self.assertEqual(tagged, ["bbh-dij-guardian", "bbh-nce-guardian", "gha-runner", "multibox",
+                                  "vps-noxys-ovh"])
+        self.assertEqual(hosts["multibox"]["kind"], "proxmox")
+        self.assertTrue(hosts["multibox"]["critical"])
+        self.assertEqual(hosts["bbh-dij-guardian"]["kind"], "guardian")
+        self.assertIn("infra", hosts["bbh-nce-guardian"]["tags"])
+        self.assertIn("no-connect", hosts["gha-runner"]["tags"])
 
     def test_guardians_and_bbh_network_are_not_critical(self):
         hosts = inv.load_inventory(str(FLEET_YML))["hosts"]
