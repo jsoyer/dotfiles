@@ -556,6 +556,33 @@ class EndToEnd(unittest.TestCase):
             os.kill(child, 9)
             self.fail("child of the timed-out script survived")
 
+    def test_timeout_kills_a_descendant_that_ignores_term_and_holds_stdout(self):
+        # A grandchild that ignores TERM and keeps the output pipe open must not
+        # hang the apply: chezmoi waits for EOF on the script's stdout.
+        self.write(
+            "run_onchange_stuck.sh.tmpl",
+            "[ -e %s ] || exit 1\n"
+            "sh -c 'trap \"\" TERM; echo $$ > %s; sleep 300; sleep 300' &\n"
+            "sleep 300\n" % (self.flag, self.root / "stuck"),
+        )
+        self.apply()
+        self.flag.touch()
+        began = time.monotonic()
+        res = self.apply(DOTFILES_RETRY_TIMEOUT="2")
+        elapsed = time.monotonic() - began
+        self.assertIn("timed out after 2s", res.stderr)
+        self.assertLess(elapsed, 2 + 5 + 15, "apply waited for the stuck descendant")
+        stuck = int((self.root / "stuck").read_text())
+        for _ in range(50):
+            try:
+                os.kill(stuck, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(stuck, 9)
+            self.fail("descendant that ignores TERM survived")
+
     def runs(self):
         return len(self.count.read_text().splitlines()) if self.count.exists() else 0
 
