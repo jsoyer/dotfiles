@@ -94,6 +94,13 @@ class RolloutError(Exception):
     pass
 
 
+class RefusedPath(RolloutError):
+    """A destination that must never be written (exit 2)."""
+
+
+MIN_ALIAS_LEN = 3
+
+
 # ------------------------------------------------------------------ helpers
 
 
@@ -110,6 +117,15 @@ def atomic_write(path, content, mode=0o644):
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def refuse_inside(path, private):
+    """Raise RefusedPath when `path` is at or under the dot_private directory."""
+    resolved, protected = Path(path).resolve(), Path(private).resolve()
+    if resolved == protected or protected in resolved.parents:
+        raise RefusedPath(
+            "refusing to write inside %s (dot_private is never written)" % protected
+        )
 
 
 def read_catalog(source):
@@ -194,6 +210,16 @@ def validate_report(obj):
         return schema._package_report(obj)  # noqa: SLF001 - the one shared validator
     except schema._Invalid as error:  # noqa: SLF001
         raise RolloutError(str(error))
+    except (KeyError, TypeError, ValueError) as error:
+        raise RolloutError("malformed package report: %r" % (error,))
+
+
+def _is_report_object(obj):
+    if not isinstance(obj, dict):
+        return False
+    if isinstance(obj.get("package_report"), dict):
+        obj = obj["package_report"]
+    return obj.get("schema") == schema.PACKAGE_REPORT_SCHEMA
 
 
 def extract_report(text):
@@ -205,10 +231,12 @@ def extract_report(text):
             obj, _ = decoder.raw_decode(text, index)
         except ValueError:
             obj = None
-        if isinstance(obj, dict) and "schema" in obj:
+        if _is_report_object(obj):
             return obj
         index = text.find("{", index + 1)
-    raise RolloutError("no JSON object with a schema key found in the pasted text")
+    raise RolloutError(
+        "no %s object found in the pasted text" % schema.PACKAGE_REPORT_SCHEMA
+    )
 
 
 def report_identity(report):
@@ -285,7 +313,7 @@ def classify_manifests(source, reports, excluded=(), missing_hosts=()):
         manager = manager_of(name, catalog)
         if manager and not is_control(name, catalog):
             parsed[name] = _entries(source, name, manager)
-    missing = [str(m) for m in missing_hosts]
+    missing = [_missing_entry(m) for m in missing_hosts]
     rows = []
     for name in names:
         manager = manager_of(name, catalog)
@@ -298,17 +326,23 @@ def classify_manifests(source, reports, excluded=(), missing_hosts=()):
             klass = "layer"
         elif name in legacy_files:
             klass = "legacy"
+        elif read_by:
+            # Read by an active host but named by no catalog key: a host overlay
+            # reported by a legacy report (layers.machine is null there).
+            klass = "machine"
         else:
             klass = "orphan"
         note = ""
         action = {"legacy": "allowlist", "orphan": "delete"}.get(klass, "keep")
         if klass == "orphan":
-            near = [h for h in missing if _short(h).casefold() in name.casefold()]
+            near = [label for label, names in missing if _near(names, name)]
             if near:
                 action, note = (
                     "keep",
                     "nom proche d'un hôte sans rapport: " + ", ".join(near),
                 )
+            if read_by:
+                action = "keep"
         unique = None
         if klass != "control":
             own = parsed.get(name)
@@ -353,6 +387,25 @@ def _short(name):
         return layers.short_hostname(name)
     except layers.LayerError:
         return name
+
+
+def _missing_entry(item):
+    """A missing host is `alias` or `(alias, other name, ...)` -> (label, names)."""
+    names = [str(item)] if isinstance(item, str) else [str(n) for n in item if n]
+    return names[0], names
+
+
+def _near(names, file_name):
+    """True when a short host name appears in `file_name` on a token boundary."""
+    target = file_name.casefold()
+    for name in names:
+        short = _short(name).casefold()
+        if len(short) < MIN_ALIAS_LEN:
+            continue
+        pattern = r"(?:^|_)" + re.escape(short) + r"(?=$|[_.\-])"
+        if re.search(pattern, target):
+            return True
+    return False
 
 
 # ------------------------------------------------------------------- hosts
@@ -402,6 +455,9 @@ def _resolve(report, path, fleet):
     note = ""
     if alias and hostname.casefold() != alias.casefold():
         note = "hostname %s != alias %s" % (hostname, alias)
+        known = {str(fleet[alias].get("tailnet_name", "")).casefold()}
+        if stem in fleet and not in_run and hostname.casefold() not in known:
+            note = "stem != hostname"
     return alias, source, note
 
 
@@ -538,11 +594,13 @@ def read_table(path, columns):
     path = Path(path)
     if not path.is_file():
         return []
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = [x.rstrip("\r") for x in path.read_text(encoding="utf-8").split("\n")]
     if not lines or tuple(lines[0].split("\t")) != tuple(columns):
         raise RolloutError("%s: unexpected header" % path)
     rows = []
     for number, line in enumerate(lines[1:], 2):
+        if not line.strip():
+            continue
         cells = line.split("\t")
         if len(cells) != len(columns):
             raise RolloutError(
@@ -596,14 +654,40 @@ def manifest_rows(rows):
     ]
 
 
+def _missing_names(row, fleet, registry):
+    """Alias first, then every other name the host may carry in file names."""
+    alias = row["fleet_alias"] or row["hostname"]
+    host = fleet.get(alias, {})
+    names = [alias, host.get("tailnet_name"), host.get("hostname")]
+    wanted = {str(n).casefold() for n in names if n}
+    names += [
+        key
+        for key, entry in registry.items()
+        if isinstance(entry, dict) and key.casefold() in wanted
+    ]
+    return tuple(dict.fromkeys(str(n) for n in names if n))
+
+
+def _report_dropped(label, old, new, key, err):
+    kept = {key(row) for row in new}
+    for row in old:
+        if key(row) not in kept:
+            err.write(
+                "package_rollout: %s: dropped row %s (validated=%s)\n"
+                % (label, key(row), row.get("validated", ""))
+            )
+
+
 def cmd_map(args, out, err):
     source = Path(args.source)
-    fleet = load_fleet(args.fleet or source / "dot_local/share/fleet/fleet.yml")
     table_dir = Path(args.table_dir)
+    refuse_inside(table_dir, source / "dot_private")
+    fleet = load_fleet(args.fleet or source / "dot_local/share/fleet/fleet.yml")
+    registry = read_registry(source)
     old_hosts = read_table(table_dir / "hosts.tsv", HOST_COLUMNS)
     old_manifests = read_table(table_dir / "manifests.tsv", MANIFEST_COLUMNS)
     chosen = collect_reports(args.reports, fleet, err)
-    host_rows = build_hosts(chosen, fleet, read_registry(source))
+    host_rows = build_hosts(chosen, fleet, registry)
     host_key = lambda r: (r["fleet_alias"] or r["hostname"]).casefold()  # noqa: E731
     hosts = merge_rows(
         host_rows,
@@ -614,7 +698,7 @@ def cmd_map(args, out, err):
     )
     excluded = [host_key(r) for r in hosts if r["proposed_usage"] == "exclude"]
     missing = [
-        r["fleet_alias"] or r["hostname"]
+        _missing_names(r, fleet, registry)
         for r in hosts
         if r["source"] == "missing-report" and r["proposed_usage"] != "exclude"
     ]
@@ -634,6 +718,8 @@ def cmd_map(args, out, err):
     )
     manifests.sort(key=lambda r: r["file"])
     hosts.sort(key=_host_key)
+    _report_dropped("hosts.tsv", old_hosts, hosts, host_key, err)
+    _report_dropped("manifests.tsv", old_manifests, manifests, lambda r: r["file"], err)
     atomic_write(table_dir / "hosts.tsv", render_table(HOST_COLUMNS, hosts))
     atomic_write(table_dir / "manifests.tsv", render_table(MANIFEST_COLUMNS, manifests))
     out.write(
@@ -749,6 +835,7 @@ def cmd_check(args, out, err):
 
 def cmd_ingest(args, out, err):
     destination = Path(args.out)
+    refuse_inside(destination, ROOT / "dot_private")
     for paste in args.paste:
         text = (
             sys.stdin.read()
@@ -797,7 +884,7 @@ def main(argv=None):
         return handler(args, sys.stdout, sys.stderr)
     except (RolloutError, OSError) as error:
         sys.stderr.write("package_rollout: %s\n" % error)
-        return 1
+        return 2 if isinstance(error, RefusedPath) else 1
 
 
 if __name__ == "__main__":

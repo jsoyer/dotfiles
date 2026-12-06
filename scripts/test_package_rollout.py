@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -294,6 +295,38 @@ class ClassifyTests(Fixture):
         other = self.rows([], missing_hosts=["gone-host"])["Brewfile_stale-overlay"]
         self.assertEqual(other["proposed_action"], "delete")
 
+    def test_legacy_report_reading_host_overlay_is_machine_not_orphan(self):
+        report = make_report(
+            "laptop-a", ["Brewfile_macos", "Brewfile_laptop-a"], machine=None
+        )
+        row = self.rows([report])["Brewfile_laptop-a"]
+        self.assertEqual(row["class"], "machine")
+        self.assertEqual(row["proposed_action"], "keep")
+        self.assertEqual(row["read_by"], ["laptop-a"])
+
+    def test_read_file_is_never_proposed_for_deletion(self):
+        report = make_report("laptop-a", ["Brewfile_stale-overlay"], machine=None)
+        for row in rollout.classify_manifests(self.source, [report]):
+            if row["read_by"]:
+                self.assertNotEqual(row["proposed_action"], "delete", row["file"])
+
+    def test_missing_host_matches_on_tailnet_name_and_hostname(self):
+        self.manifest("Brewfile_fake-oldbox", "brew \"x\"\n")
+        rows = self.rows([], missing_hosts=[("old-alias", "Fake-Oldbox.example")])
+        self.assertEqual(rows["Brewfile_fake-oldbox"]["proposed_action"], "keep")
+        self.assertIn("old-alias", rows["Brewfile_fake-oldbox"]["note"])
+
+    def test_short_or_unbounded_candidate_names_do_not_match(self):
+        self.manifest("Brewfile_xabcx", "brew \"x\"\n")
+        cases = (
+            ("go", "Brewfile_gone-host-old"),
+            ("abc", "Brewfile_xabcx"),
+            ("gone-ho", "Brewfile_gone-host-old"),
+        )
+        for candidate, name in cases:
+            rows = self.rows([], missing_hosts=[candidate])
+            self.assertEqual(rows[name]["proposed_action"], "delete", candidate)
+
     def test_unique_entries_of_a_read_file_ignores_itself(self):
         report = make_report(
             "laptop-a",
@@ -352,6 +385,46 @@ class IngestTests(Fixture):
     def test_no_json_object_or_wrong_schema_is_refused(self):
         self.assertNotEqual(self.paste("nothing here")[0], 0)
         self.assertNotEqual(self.paste('{"schema": "other/1", "hostname": "x"}')[0], 0)
+
+
+    def test_leading_unrelated_json_object_is_skipped(self):
+        text = '{"level": "info"}\n{"schema": "other/1"}\n' + json.dumps(
+            make_report("laptop-a")
+        )
+        code, _, err = self.paste(text)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.reports / "laptop-a.json").is_file())
+
+    def test_package_report_wrapper_is_accepted(self):
+        code, _, err = self.paste(json.dumps({"package_report": make_report("laptop-a")}))
+        self.assertEqual(code, 0, err)
+
+    def test_ingest_refuses_out_inside_dot_private(self):
+        path = self.root / "p.txt"
+        path.write_text(json.dumps(make_report("laptop-a")), encoding="utf-8")
+        for sub in ("", "refused-sub"):
+            target = rollout.ROOT / "dot_private" / sub
+            code, _, err = self.run_cli(
+                "ingest", "--paste", str(path), "--out", str(target)
+            )
+            self.assertEqual(code, 2, err)
+            self.assertIn("dot_private", err)
+        self.assertFalse((rollout.ROOT / "dot_private/refused-sub").exists())
+        self.assertFalse((rollout.ROOT / "dot_private/laptop-a.json").exists())
+
+
+class ValidateReportTests(unittest.TestCase):
+    def test_validator_internals_still_exist(self):
+        self.assertTrue(callable(rollout.schema._package_report))
+        self.assertTrue(issubclass(rollout.schema._Invalid, Exception))
+
+    def test_unexpected_validator_errors_become_rollout_errors(self):
+        for error in (KeyError("k"), TypeError("t"), ValueError("v")):
+            with mock.patch.object(
+                rollout.schema, "_package_report", side_effect=error
+            ):
+                with self.assertRaises(rollout.RolloutError):
+                    rollout.validate_report(make_report("laptop-a"))
 
 
 class ReportsFixture(Fixture):
@@ -485,6 +558,52 @@ class MapTests(ReportsFixture):
         self.assertEqual(row["source"], "manual")
         self.assertEqual(row["hostname"], "Laptop-A-Fake")
         self.assertIn("alias", row["note"])
+
+    def test_pasted_alias_file_with_unrelated_hostname_is_noted(self):
+        shutil.rmtree(str(self.reports / "20260101T000000Z"))
+        write_report(self.reports / "pasted", "laptop-a", make_report("Somebody-Else"))
+        self.map()
+        row = self.hosts()["laptop-a"]
+        self.assertEqual(row["hostname"], "Somebody-Else")
+        self.assertEqual(row["source"], "manual")
+        self.assertEqual(row["note"].count("stem != hostname"), 1)
+        self.assertNotIn("!= alias", row["note"])
+
+    def test_pasted_alias_file_with_tailnet_hostname_has_no_stem_note(self):
+        shutil.rmtree(str(self.reports / "20260101T000000Z"))
+        write_report(self.reports / "pasted", "laptop-a", make_report("Laptop-A-Fake"))
+        self.map()
+        self.assertNotIn("stem != hostname", self.hosts()["laptop-a"]["note"])
+
+    def test_map_refuses_table_dir_inside_dot_private(self):
+        for sub in ("", "refused-tables"):
+            self.tables = self.private / sub if sub else self.private
+            before = fingerprint(self.private)
+            code, _, err = self.map()
+            self.assertEqual(code, 2, err)
+            self.assertIn("dot_private", err)
+            self.assertEqual(before, fingerprint(self.private))
+
+    def test_map_reports_dropped_rows_on_stderr(self):
+        self.map()
+        path = self.tables / "hosts.tsv"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        out = []
+        for line in lines:
+            cells = line.split("\t")
+            if cells[1] == "REDACTED-HOST":
+                cells[6] = "yes"
+            out.append("\t".join(cells))
+        path.write_text("\n".join(out) + "\n", encoding="utf-8")
+        self.fleet.write_text(
+            FLEET.replace("  REDACTED-HOST:", "  omv-gone:"), encoding="utf-8"
+        )
+        shutil.rmtree(str(self.reports / "20260101T000000Z"))
+        code, _, err = self.map()
+        self.assertEqual(code, 0, err)
+        self.assertIn("dropped", err)
+        self.assertIn("REDACTED-HOST", err)
+        self.assertIn("validated=yes", err)
 
     def test_unmatched_report_is_manual_without_alias(self):
         write_report(
@@ -694,6 +813,14 @@ class CheckTests(ReportsFixture):
             self.assertNotIn(secret, err)
             self.map()
             self.rewrite("hosts.tsv", "note", "REDACTED-HOST", "", key=1)
+
+    def test_trailing_blank_lines_are_tolerated(self):
+        self.map()
+        for name in ("hosts.tsv", "manifests.tsv"):
+            path = self.tables / name
+            path.write_text(path.read_text(encoding="utf-8") + "\n\n", encoding="utf-8")
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.map()[0], 0)
 
     def test_ordinary_numbers_are_not_flagged(self):
         self.map()
