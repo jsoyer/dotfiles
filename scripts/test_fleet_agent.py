@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "dot_local/share/fleet/agent/fleet-agent.sh"
 SYSUP = ROOT / "dot_local/bin/executable_sysup"
 SUDOERS_TMPL = ROOT / ".chezmoiscripts/03-configure/run_always_install-sudoers-sysup.sh.tmpl"
-INSTALL_TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_after_install-fleet-agent.sh.tmpl"
+INSTALL_TMPL = ROOT / ".chezmoiscripts/03-configure/run_always_after_install-fleet-agent.sh.tmpl"
 
 V1_KEYS = {
     "schema", "host", "verb", "status", "reason", "packages", "changes",
@@ -1060,6 +1060,15 @@ class InstallScript(unittest.TestCase):
                            'case "$1" in cmp) exit 1 ;; stat) echo "root:root 755" ;; esac\nexit 0\n')
         self._stub("loginctl", 'echo "loginctl $*" >> "$STUB_DIR/sudo.log"\necho no\n')
         self._stub("op", 'echo "op $*" >> "$STUB_DIR/op.log"\nexit 1\n')   # must never be called
+        # The installed agent lives at a fixed root-owned path: stub cmp/stat for that path only
+        # (AGENT_PRESENT=1 means "installed, identical, root:root 0755").
+        self._stub("cmp", 'for a in "$@"; do\n'
+                          '  if [ "$a" = /usr/local/libexec/fleet-agent ]; then [ "${AGENT_PRESENT:-0}" = 1 ]; exit; fi\n'
+                          'done\nexec command -p cmp "$@"\n')
+        self._stub("stat", 'for a in "$@"; do\n'
+                           '  if [ "$a" = /usr/local/libexec/fleet-agent ]; then\n'
+                           '    [ "${AGENT_PRESENT:-0}" = 1 ] && echo "root:root 755"; exit 0\n'
+                           '  fi\ndone\nexec command -p stat "$@"\n')
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", HOME=str(self.home),
                         STUB_DIR=str(self.root))
 
@@ -1151,11 +1160,51 @@ class InstallScript(unittest.TestCase):
         self.assertIn("fleet-master-diabolo", self.ak())
         self.assertNotEqual(ak.stat().st_ino, inode_before)
 
-    def test_header_is_honest_about_run_onchange_retry(self):
+    def test_script_is_run_always_so_deferrals_are_retried(self):
+        self.assertEqual(INSTALL_TMPL.name, "run_always_after_install-fleet-agent.sh.tmpl")
+        self.assertEqual(list(INSTALL_TMPL.parent.glob("run_onchange*install-fleet-agent*")), [])
         header = INSTALL_TMPL.read_text().split("set -uo pipefail")[0]
-        self.assertNotIn("retentee au prochain changement de l'agent", header)
-        self.assertIn("run_onchange", header)
-        self.assertIn("scriptState", header)
+        self.assertIn("run_always", header)
+        self.assertNotIn("scriptState", header)
+
+    def _ready_keys(self):
+        ssh = self.home / ".ssh"
+        ssh.mkdir(exist_ok=True)
+        (ssh / "authorized_keys").write_text("".join(
+            'restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 AAAAK%s fleet-master-%s\n' % (m, m)
+            for m in ("diabolo", "penelope")))
+
+    def test_fast_path_agent_and_keys_present_runs_nothing_privileged_and_is_silent(self):
+        self._ready_keys()
+        self.env["AGENT_PRESENT"] = "1"
+        proc = self.run_script()
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+        self.assertFalse((self.root / "sudo.log").exists(), "no sudo on the fast path")
+        self.assertFalse((self.root / "secret-read.log").exists(), "no secret read on the fast path")
+
+    def test_fast_path_not_taken_when_a_master_line_is_missing(self):
+        self._ready_keys()
+        ak = self.home / ".ssh/authorized_keys"
+        ak.write_text("".join(ln + "\n" for ln in ak.read_text().splitlines() if "penelope" not in ln))
+        self.env["AGENT_PRESENT"] = "1"
+        (self.root / "op-public-key-penelope").write_text(self.KEY_B + "\n")
+        proc = self.run_script()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("fleet-master-penelope", self.ak())
+        log = self.root / "sudo.log"
+        self.assertNotIn("install", log.read_text() if log.exists() else "", "agent already installed")
+
+    def test_fast_path_not_taken_when_agent_missing(self):
+        self._ready_keys()
+        self.run_script()
+        self.assertIn("install -o root -g root -m 0755", (self.root / "sudo.log").read_text())
+
+    def test_deferred_work_prints_one_stderr_line_and_exits_0(self):
+        self._stub("sudo", "exit 1\n")   # `sudo -n true` fails; stdin is /dev/null (no tty)
+        proc = self.run_script()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(proc.stderr.strip().splitlines()), 1, proc.stderr)
+        self.assertEqual(self.ak(), "")
 
     def test_keys_are_read_through_secret_read_from_the_infra_vault_never_op(self):
         (self.root / "op-public-key-diabolo").write_text(self.KEY_A + "\n")
@@ -1404,6 +1453,42 @@ class StaticContracts(unittest.TestCase):
         text = INSTALL_TMPL.read_text()
         self.assertIn('restrict,command="/usr/local/libexec/fleet-agent"', text)
         self.assertIn("install -o root -g root -m 0755", text)
+
+
+class InstallScriptStatic(unittest.TestCase):
+    """Source-level contract of the install script (no chezmoi, no execution)."""
+
+    def setUp(self):
+        self.text = INSTALL_TMPL.read_text()
+        self.body = self.text.split("set -uo pipefail", 1)[1]
+        self.code = "\n".join(ln for ln in self.body.splitlines() if not ln.lstrip().startswith("#"))
+
+    def test_file_is_run_always(self):
+        self.assertTrue(INSTALL_TMPL.name.startswith("run_always_"))
+
+    def test_fast_path_precedes_any_sudo_or_secret_read(self):
+        fast = self.code.index("if agent_ok && keys_ok; then")
+        for needle in ("sudo ", "python3 \"$SECRET_READ\"", "read_key ", "loginctl"):
+            first = self.code.index(needle)
+            # definitions (agent_ok/keys_ok/read_key) may precede; invocations may not.
+            if needle == "read_key ":
+                first = self.code.index('$(read_key')
+            self.assertGreater(first, fast, needle)
+        self.assertNotIn("sudo", self.code[:fast])
+        self.assertIn("exit 0", self.code[fast:fast + 80])
+
+    def test_every_exit_is_exit_0(self):
+        exits = re.findall(r"\bexit\b(?:\s+(\S+))?", self.code.replace("exit !found", ""))
+        self.assertTrue(exits)
+        self.assertEqual(set(exits), {"0"})
+
+    def test_secret_read_is_time_bounded(self):
+        self.assertIn("command -v timeout", self.code)
+        self.assertIn("timeout 20 python3", self.code)
+
+    def test_no_new_sudo_rules(self):
+        self.assertNotIn("NOPASSWD", self.text)
+        self.assertNotIn("sudoers", self.code)
 
 
 if __name__ == "__main__":

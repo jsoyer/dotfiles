@@ -97,7 +97,7 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 | `run_once_configure-linux.sh` | Once | Linux Desktop | Install and configure desktop-specific tools (BTRFS snapshots, hypervisor, etc.) |
 | `run_onchange_generate-ssh-config.sh` | Manifest change | macOS, Linux | Generate SSH config from template, read keys from 1Password |
 | `run_onchange_configure-mail.sh` | Manifest change | macOS, Linux | Configure isync (mbsync), msmtp, neomutt using 1Password integration |
-| `run_onchange_after_install-fleet-agent.sh.tmpl` | Agent content change | Linux with sudo | Install the fleet-updates agent and the masters' forced-command SSH keys (see below) |
+| `run_always_after_install-fleet-agent.sh.tmpl` | Every apply (silent fast path when done) | Linux with sudo | Install the fleet-updates agent and the masters' forced-command SSH keys (see below) |
 | `run_onchange_after_install-fleet-console-keys.sh.tmpl` | Key list or lib change | Linux, masters only (runtime hostname check) | Add the console public keys of `dot_local/share/fleet/console-keys` to `~/.ssh/authorized_keys` (additive, `from=` Tailscale ranges, no forced command); see FLEET.md "Console keys" |
 | `run_always_install-sudoers-sysup.sh.tmpl` | Every apply | Linux | Install `/etc/sudoers.d/sysup` (exact `sysup` commands + `systemctl reboot` used by the fleet agent); validated with `visudo -cf`, retried every apply |
 | `run_onchange_after_install-mise-tools.sh.tmpl` | Config change (hash of `dot_config/mise/config.toml.tmpl`) | All Linux and macOS | `mise install`. Global languages (node, python, go, rust, ruby, java) only on `mac-pro` and Intel Macs; personal Apple Silicon Macs (Homebrew) and Linux desktops (dnf/pacman/apt) get an empty `[tools]`, as do Debian / RPi, which receive mise itself only (no languages; standalone sha256-verified binary for `uname -m` when mise is absent), and the script runs `mise prune --yes` (non-fatal) to drop leftover toolchains |
@@ -105,12 +105,12 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 
 **Key functionality:**
 
-**Fleet agent (`run_onchange_after_install-fleet-agent.sh.tmpl`):**
+**Fleet agent (`run_always_after_install-fleet-agent.sh.tmpl`):**
 - **Gating**: renders only on Linux when `.chezmoitemplates/can-sudo` is true; otherwise the script is empty
 - **Installs**: `/usr/local/libexec/fleet-agent` (`root:root 0755`, content embedded from `dot_local/share/fleet/agent/fleet-agent.sh`, SELinux label restored), then `loginctl enable-linger` for the user (detached updates survive the SSH session)
 - **Keys**: if `secret-read` (and `python3`) is available, reads `op://Infra/Fleet/public-key-<master>` for `diabolo` and `penelope` and writes one `restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 ... fleet-master-<master>` line each into `~/.ssh/authorized_keys` (atomic write, symlink target preserved). A master removed from the script loses its line; an unreadable key keeps the existing line
-- **Reruns**: `run_onchange`, so only when the script content changes (the agent's sha256 is part of it). Never fails `chezmoi apply` (always exit 0)
-- **Deferral**: if sudo needs a password and there is no terminal, `op` is missing or a step cannot complete, it warns on stderr and exits 0; chezmoi records it as executed and does **not** retry. Replay with `sudo -v && chezmoi state delete-bucket --bucket=scriptState && chezmoi apply` (replays other one-shot scripts too)
+- **Reruns**: `run_always`, self-healing. Fast path first, with no sudo and no secret read: if the installed agent is `root:root 0755` and identical to the embedded copy, and `authorized_keys` already has the forced-command line of every master (and none for a removed master), it exits silently. Otherwise it retries only what is missing
+- **Deferral**: if sudo needs a password and there is no terminal, `secret-read`/`python3` is missing or a key cannot be read (each `secret-read` call is bounded by `timeout 20`), it prints one short line on stderr and exits 0 (never fails or blocks `chezmoi apply`/`update`/autoupdate). The next apply retries; no state to reset
 - **Not covered**: OMV and PiKVM use `fleet bootstrap`. See [FLEET.md](FLEET.md)
 
 **AICTX Cache + Symlink Sync:**

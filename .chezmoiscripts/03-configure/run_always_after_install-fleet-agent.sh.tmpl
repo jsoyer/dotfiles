@@ -15,24 +15,21 @@
 #      cette etape est sautee avec un message : l'agent reste installe, aucune cle n'est ajoutee ni
 #      retiree pour un master dont la cle n'a pas pu etre lue.
 #
-# Ne fait JAMAIS echouer `chezmoi apply` (exit 0 partout) : un probleme est
-# signale sur stderr.
+# Ne fait JAMAIS echouer `chezmoi apply`, `chezmoi update` ni chezmoi-autoupdate
+# (exit 0 partout) : un report est signale par UNE ligne sur stderr.
 #
-# LIMITE (run_onchange) : chezmoi ne rejoue ce script que si son contenu change.
-# Un exit 0 apres une etape reportee (sudo sans mot de passe, op absent) est
-# enregistre comme "execute" sans nouvelle tentative. Exception : la ligne
-# "secret backend state" ci-dessous change quand un jeton Connect / service
-# account apparait (presence seule, jamais le contenu) ou quand op_connect_host /
-# op_backend change : les cles des masters sont alors relues au prochain apply.
-# Pour rejouer a la main :
-#   chezmoi state delete-bucket --bucket=scriptState && chezmoi apply
-# (rejoue AUSSI les autres scripts run_once/run_onchange).
-# Le nom "run_onchange_after_" garantit que ~/.config/secret-read/config est deja
+# AUTO-REPARATION (run_always) : le script est rejoue a chaque apply. Chemin
+# rapide en tete, sans sudo ni lecture de secret : si l'agent installe est
+# identique a la copie integree (root:root 0755) et si authorized_keys porte deja
+# la ligne a commande imposee de chaque master, il sort en silence. Sinon il
+# reessaie ce qui manque (sudo sans mot de passe/terminal, secret-read absent ou
+# en echec : reporte, retente au prochain apply). Aucune regle sudoers ajoutee.
+# Le nom "run_always_after_" garantit que ~/.config/secret-read/config est deja
 # ecrit par ce meme apply quand secret-read est lance.
 #
 # Contenu de l'agent, integre ici (et non lu depuis ~/.local/share/fleet/) pour ne
-# pas dependre de l'ordre d'application des fichiers : empreinte -> rejoue
-# automatiquement quand l'agent change.
+# pas dependre de l'ordre d'application des fichiers (les empreintes ci-dessous
+# sont informatives : le script est rejoue a chaque apply).
 #   agent sha256: {{ include "dot_local/share/fleet/agent/fleet-agent.sh" | sha256sum }}
 #   secret sha256: {{ include "dot_local/bin/executable_secret-read" | sha256sum }}
 #   secret-read configure : backend={{ includeTemplate "op-backend" . }}
@@ -47,60 +44,96 @@ OP_ITEM="op://Infra/Fleet"
 SECRET_READ="{{ .chezmoi.sourceDir }}/dot_local/bin/executable_secret-read"
 
 say() { printf 'fleet-agent: %s\n' "$*"; }
-warn() { printf 'fleet-agent: %s\n' "$*" >&2; }
+
+# Une seule ligne sur stderr pour tout ce qui est reporte (jamais d'echec).
+DEFERRED=""
+defer() { DEFERRED="${DEFERRED:+${DEFERRED}; }$*"; }
 
 TMP_DIR="$(mktemp -d)"
-cleanup() { [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ] && command rm -rf -- "$TMP_DIR"; }
+cleanup() {
+    [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ] && command rm -rf -- "$TMP_DIR"
+    [ -z "$DEFERRED" ] || printf 'fleet-agent: reporte (%s), nouvelle tentative au prochain apply.\n' "$DEFERRED" >&2
+    return 0
+}
 trap cleanup EXIT
 
-# ---- 1. agent root:root 0755 -------------------------------------------------
+SSH_DIR="${HOME}/.ssh"
+AK="${SSH_DIR}/authorized_keys"
+
 cat > "$TMP_DIR/fleet-agent" <<'FLEET_AGENT_EOF'
 {{ include "dot_local/share/fleet/agent/fleet-agent.sh" }}
 FLEET_AGENT_EOF
 
-# Mot de passe sudo requis et pas de terminal : on reporte sans bruit ni echec.
-if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then
-    warn "sudo demande un mot de passe et il n'y a pas de terminal, installation reportee."
-    warn "  Lancer une fois a la main :  sudo -v && chezmoi apply"
+# agent_ok : agent installe, root:root 0755, identique a la copie integree.
+# Lire un fichier 0755 ne demande pas sudo.
+agent_ok() {
+    [ "$(stat -c '%U:%G %a' "$AGENT_DEST" 2>/dev/null)" = "root:root 755" ] \
+        && cmp -s "$TMP_DIR/fleet-agent" "$AGENT_DEST"
+}
+
+# keys_ok : chaque master de MASTERS a sa ligne a commande imposee et aucune
+# ligne fleet-master-* ne reste pour un master retire. Ni sudo ni secret.
+keys_ok() {
+    [ -f "$AK" ] || return 1
+    local m known
+    for m in $MASTERS; do
+        awk -v f="${FORCED} " -v s=" fleet-master-${m}" \
+            'index($0, f) == 1 && length($0) >= length(s) && substr($0, length($0) - length(s) + 1) == s { found = 1 } END { exit !found }' \
+            "$AK" || return 1
+    done
+    for known in $(sed -n 's/.* fleet-master-\([A-Za-z0-9_-]*\)$/\1/p' "$AK" | sort -u); do
+        case " $MASTERS " in *" $known "*) ;; *) return 1 ;; esac
+    done
+    return 0
+}
+
+# ---- 0. chemin rapide : rien a faire, aucun sudo, aucun secret, aucune sortie --
+if agent_ok && keys_ok; then
     exit 0
 fi
 
-if sudo cmp -s "$TMP_DIR/fleet-agent" "$AGENT_DEST" 2>/dev/null \
-   && [ "$(sudo stat -c '%U:%G %a' "$AGENT_DEST" 2>/dev/null)" = "root:root 755" ]; then
-    say "agent deja a jour (${AGENT_DEST})"
-else
-    if sudo install -d -o root -g root -m 0755 "$(dirname "$AGENT_DEST")" \
-       && sudo install -o root -g root -m 0755 "$TMP_DIR/fleet-agent" "$AGENT_DEST"; then
-        say "agent installe dans ${AGENT_DEST} (root:root 0755)"
-        # SELinux (Fedora) : etiquette par defaut du chemin, non fatal.
-        if command -v restorecon >/dev/null 2>&1; then
-            sudo restorecon "$AGENT_DEST" 2>/dev/null || true
-        fi
-    else
-        warn "installation de l'agent impossible, etape reportee."
-        exit 0
+# ---- 1. agent root:root 0755 -------------------------------------------------
+SUDO_OK=1
+if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then
+    SUDO_OK=0   # mot de passe sudo requis et pas de terminal
+fi
+
+if agent_ok; then
+    :
+elif [ "$SUDO_OK" = 0 ]; then
+    defer "sudo demande un mot de passe sans terminal, agent non installe (sudo -v && chezmoi apply)"
+    exit 0
+elif sudo install -d -o root -g root -m 0755 "$(dirname "$AGENT_DEST")" \
+     && sudo install -o root -g root -m 0755 "$TMP_DIR/fleet-agent" "$AGENT_DEST"; then
+    say "agent installe dans ${AGENT_DEST} (root:root 0755)"
+    # SELinux (Fedora) : etiquette par defaut du chemin, non fatal.
+    if command -v restorecon >/dev/null 2>&1; then
+        sudo restorecon "$AGENT_DEST" 2>/dev/null || true
     fi
+else
+    defer "installation de l'agent impossible"
+    exit 0
 fi
 
 # ---- 2. linger ---------------------------------------------------------------
 if command -v loginctl >/dev/null 2>&1; then
     if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != "yes" ]; then
-        sudo loginctl enable-linger "$(id -un)" 2>/dev/null \
-            && say "linger active pour $(id -un)" \
-            || warn "loginctl enable-linger a echoue (MAJ detachees limitees a la session)."
+        if [ "$SUDO_OK" = 0 ]; then
+            defer "linger non active (sudo sans terminal)"
+        elif sudo loginctl enable-linger "$(id -un)" 2>/dev/null; then
+            say "linger active pour $(id -un)"
+        else
+            defer "loginctl enable-linger a echoue"
+        fi
     fi
-else
-    warn "loginctl absent : pas de linger (agent sans systemd, nohup utilise)."
 fi
 
 # ---- 3. cles des masters -----------------------------------------------------
 if [ ! -f "$SECRET_READ" ] || ! command -v python3 >/dev/null 2>&1; then
-    warn "secret-read ou python3 absent : cles des masters non installees (authorized_keys inchange)."
+    defer "secret-read ou python3 absent, cles des masters non installees"
     exit 0
 fi
 
-SSH_DIR="${HOME}/.ssh"
-AK="${SSH_DIR}/authorized_keys"
 mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
 [ -f "$AK" ] || : > "$AK"
 chmod 600 "$AK"
@@ -120,15 +153,25 @@ for known in $(sed -n 's/.* fleet-master-\([A-Za-z0-9_-]*\)$/\1/p' "$TMP_DIR/ak.
     esac
 done
 
+# Lecture bornee dans le temps (coreutils `timeout`, Linux) : un coffre qui ne
+# repond pas ne doit jamais bloquer apply / update / chezmoi-autoupdate.
+read_key() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 20 python3 "$SECRET_READ" "$1" 2>/dev/null </dev/null || true
+    else
+        python3 "$SECRET_READ" "$1" 2>/dev/null </dev/null || true
+    fi
+}
+
 fetched=0
 for master in $MASTERS; do
-    key="$(python3 "$SECRET_READ" "${OP_ITEM}/public-key-${master}" 2>/dev/null </dev/null || true)"
+    key="$(read_key "${OP_ITEM}/public-key-${master}")"
     # Seule une cle publique ed25519 bien formee est acceptee : type + blob.
     # Le commentaire eventuel est ecarte (il est remplace par fleet-master-<master>).
     type="$(printf '%s' "$key" | awk 'NR == 1 { print $1 }')"
     blob="$(printf '%s' "$key" | awk 'NR == 1 { print $2 }')"
     if [ "$type" != "ssh-ed25519" ] || ! printf '%s' "$blob" | grep -Eq '^[A-Za-z0-9+/]+={0,2}$'; then
-        warn "cle publique de '${master}' introuvable ou invalide dans 1Password (${OP_ITEM}/public-key-${master}) : ligne existante conservee."
+        defer "cle publique de '${master}' illisible (${OP_ITEM}/public-key-${master}), ligne existante conservee"
         continue
     fi
     drop_suffix "$TMP_DIR/ak.new" " fleet-master-${master}"
@@ -136,9 +179,7 @@ for master in $MASTERS; do
     fetched=$((fetched + 1))
 done
 
-if cmp -s "$TMP_DIR/ak.new" "$AK"; then
-    say "authorized_keys deja a jour"
-else
+if ! cmp -s "$TMP_DIR/ak.new" "$AK"; then
     # Ecriture atomique : fichier temporaire dans le MEME repertoire (meme
     # filesystem), chmod 600, puis rename. Jamais de troncature en place : une
     # coupure en cours d'ecriture ne peut pas laisser authorized_keys vide ou
@@ -149,7 +190,7 @@ else
         AK_REAL="$(readlink -f "$AK" 2>/dev/null || true)"
     fi
     if [ -z "$AK_REAL" ]; then
-        warn "authorized_keys est un lien symbolique irresoluble : fichier inchange."
+        defer "authorized_keys est un lien symbolique irresoluble, fichier inchange"
         exit 0
     fi
     AK_TMP="$(mktemp "$(dirname "$AK_REAL")/.authorized_keys.XXXXXX" 2>/dev/null || true)"
@@ -157,10 +198,10 @@ else
        && cat "$TMP_DIR/ak.new" > "$AK_TMP" \
        && chmod 600 "$AK_TMP" \
        && mv -f "$AK_TMP" "$AK_REAL"; then
-        say "authorized_keys mis a jour (${fetched} cle(s) master, commande imposee ${AGENT_DEST})"
+        say "authorized_keys mis a jour (${fetched} cle(s) master lue(s), commande imposee ${AGENT_DEST})"
     else
         [ -z "$AK_TMP" ] || command rm -f -- "$AK_TMP"
-        warn "ecriture de ${AK_REAL} impossible : authorized_keys inchange."
+        defer "ecriture de ${AK_REAL} impossible, authorized_keys inchange"
     fi
 fi
 exit 0
