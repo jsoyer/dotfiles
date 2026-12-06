@@ -181,18 +181,19 @@ sync-mcp-servers --dry-run # Preview changes (chezmoi diff)
 
 ### cmupgrade
 
-**Purpose:** Manual package/system upgrade entry point. This keeps unattended `chezmoi-autoupdate` lightweight while preserving an explicit command for full upgrades.
+**Purpose:** Manual full-upgrade entry point. It is a thin wrapper of `sysup`, the single update path (OS packages, Flatpak, Homebrew, AI CLIs, mise, herdr). Unattended `chezmoi-autoupdate` does not call it.
 
 **Usage:**
 ```bash
-cmupgrade --dry-run
-cmupgrade --yes
+cmupgrade --dry-run      # list what sysup would run; executes nothing
+cmupgrade                # same as: sysup
+cmupgrade --reboot       # other options go straight to sysup
 ```
 
 **What it does:**
-1. Runs available platform package upgrades (`brew`, `apt`, `dnf`, `pacman`, `rpm-ostree`, `flatpak`).
-2. Updates selected developer tools when present (`uv`, `claude`).
-3. Requires confirmation unless `--yes` or `--dry-run` is used.
+1. Prints `cmupgrade now runs sysup` to stderr, then `exec sysup` with the remaining arguments.
+2. `--yes` / `-y` are accepted and dropped: `sysup` never prompts.
+3. Never escalates privileges itself: `sysup` owns the sudoers rule.
 
 ### tailscale (macOS shim)
 
@@ -1168,6 +1169,7 @@ agent-host-setup --check
 | Step | Why |
 |------|-----|
 | one mise template | the same exact versions everywhere; `agents-update` bumps, smoke-tests and rolls back per host |
+| one channel per CLI | claude, copilot, codex, grok, pi, omp and agy belong to `install-ai` (`install-ai --list-owned`), never to mise. `agent-host-setup` runs `install-ai`, then removes an old mise copy and its pin only once the native binary answers `--version`; if the native install failed the mise copy stays, the script exits non-zero and names `install-ai --only <cli>`. Re-running is safe |
 | merge, never overwrite | re-running `agent-host-setup` adds tools new to the template, keeps every existing pin |
 | `~/.bashrc` block | shims + `MISE_*_DIR` for login shells; units get the same values from their own drop-ins |
 | `--vendor` | grok / agy have no package feed: their official installers (`curl … | bash`) |
