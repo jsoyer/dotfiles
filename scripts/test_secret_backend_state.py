@@ -17,20 +17,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".chezmoiscripts/03-configure"
-CONSUMERS = ("generate-secrets", "install-fleet-agent")
+CONSUMERS = {
+    "generate-secrets": "run_onchange_after_generate-secrets.sh.tmpl",
+    "install-fleet-agent": "run_always_after_install-fleet-agent.sh.tmpl",
+}
 SECRET_TOKEN = "ops_SUPERSECRETTOKENVALUE123"
 MARKER_RE = re.compile(r"^# .*secret backend state: ([0-9a-f]{64})$", re.M)
 
 
 class ScriptOrdering(unittest.TestCase):
     def test_consumers_run_after_files(self):
-        for name in CONSUMERS:
-            self.assertTrue((SCRIPTS / f"run_onchange_after_{name}.sh.tmpl").is_file(), name)
+        for name, fname in CONSUMERS.items():
+            self.assertTrue((SCRIPTS / fname).is_file(), name)
             self.assertFalse((SCRIPTS / f"run_onchange_{name}.sh.tmpl").exists(), name)
 
     def test_no_stale_references_to_old_names(self):
         out = subprocess.run(
-            ["git", "grep", "-nE", r"run_onchange_(generate-secrets|install-fleet-agent)",
+            ["git", "grep", "-nE", r"run_onchange_(generate-secrets|install-fleet-agent)|run_onchange_after_install-fleet-agent",
              "--", ".", ":!docs/tasks", ":!docs/archive", ":!scripts/test_secret_backend_state.py"],
             cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(out.stdout, "")
@@ -85,8 +88,8 @@ class RetryMarker(unittest.TestCase):
         self.assertNotEqual(self.partial(""), self.partial("https://connect.example.invalid"))
 
     def test_scripts_embed_marker_and_never_the_token(self):
-        for name in CONSUMERS:
-            src = (SCRIPTS / f"run_onchange_after_{name}.sh.tmpl").read_text()
+        for name, fname in CONSUMERS.items():
+            src = (SCRIPTS / fname).read_text()
             self.assertIn('includeTemplate "secret-backend-state"', src, name)
             for present in (False, True):
                 token = self.home / ".config/secret-read/connect-token"
@@ -99,8 +102,8 @@ class RetryMarker(unittest.TestCase):
                 self.assertNotIn(SECRET_TOKEN, out, name)
 
     def test_script_marker_differs_with_token_presence(self):
-        for name in CONSUMERS:
-            src = (SCRIPTS / f"run_onchange_after_{name}.sh.tmpl").read_text()
+        for name, fname in CONSUMERS.items():
+            src = (SCRIPTS / fname).read_text()
             token = self.home / ".config/secret-read/connect-token"
             if token.exists():
                 token.unlink()
