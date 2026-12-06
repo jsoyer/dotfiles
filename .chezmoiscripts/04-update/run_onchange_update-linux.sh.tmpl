@@ -7,7 +7,7 @@
 {{- $isArch         := or (eq $mp "arch-desktop") (eq $mp "arch-server") -}}
 {{- $isArchDesktop  := eq $mp "arch-desktop" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_update-linux.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_update-linux.sh'
 # Update Linux packages
 
 set -euo pipefail

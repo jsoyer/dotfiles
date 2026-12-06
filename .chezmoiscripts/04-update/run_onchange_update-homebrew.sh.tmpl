@@ -1,6 +1,6 @@
 {{- if eq .chezmoi.os "darwin" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_update-homebrew.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_update-homebrew.sh'
 # Update Homebrew packages
 # filter: {{ include "dot_local/bin/executable_brewfile-filter-bottled" | sha256sum }}
 # wrapper: {{ include "dot_local/bin/executable_breww" | sha256sum }}

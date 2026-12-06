@@ -3,8 +3,11 @@
 # Script guard, sourced (not rendered) by every script in .chezmoiscripts as the
 # line right after the shebang:
 #
-#   . "<sourceDir>/.chezmoitemplates/script-guard.sh" && guard_start '<name>'
+#   [ -r "<g>" ] && . "<g>" && guard_start '<name>'
 #
+# with <g> = <sourceDir>/.chezmoitemplates/script-guard.sh (an unreadable guard
+# leaves the script unguarded instead of failing it: `.` of a missing file
+# would abort sh/dash).
 # where <name> is the script's file name without .tmpl. Plain POSIX sh (bash
 # 3.2, dash, busybox): keep this file free of template delimiters, chezmoi
 # parses .chezmoitemplates/ as templates.
@@ -56,12 +59,16 @@ _sg_exit() {
     _sg_rc=$?
     trap - EXIT INT TERM
     set +eu
+    # Interrupted during the state lookup: drop its temp copy of the state.
+    if [ -n "${_sg_copy:-}" ]; then
+        rm -f "$_sg_copy" 2>/dev/null
+    fi
     [ -z "${_sg_signal:-}" ] || _sg_rc="$_sg_signal"
     if [ -n "${_sg_cleanup:-}" ]; then
         eval "$_sg_cleanup"
     fi
     if [ "$_sg_rc" -eq 0 ]; then
-        rm -f "$_sg_dir/$_sg_name.attempts" 2>/dev/null
+        rm -f "$_sg_dir/$_sg_name.retry" 2>/dev/null
         exit 0
     fi
     _sg_note='retried on the next apply'
@@ -95,7 +102,7 @@ _sg_ran_before_guard() {
     _sg_nl=0
     [ -n "$(tail -c 1 "$0")" ] || _sg_nl=1
     _sg_hash="$(LC_ALL=C awk -v nl="$_sg_nl" '
-        /^\. ".*\/\.chezmoitemplates\/script-guard\.sh" && guard_start / { next }
+        /^(\[ -r ".*\/\.chezmoitemplates\/script-guard\.sh" \] && )?\. ".*\/\.chezmoitemplates\/script-guard\.sh" && guard_start / { next }
         { if (n++) printf "\n"; printf "%s", $0 }
         END { if (nl) printf "\n" }' "$0" | _sg_sha256)" \
         && [ -n "$_sg_hash" ] || return 1
@@ -126,6 +133,7 @@ _sg_ran_before_guard() {
         esac
     fi
     rm -f "$_sg_copy"
+    _sg_copy=''
     [ -n "$_sg_seen" ]
 }
 
@@ -157,9 +165,9 @@ guard_start() {
     if [ -e "$_sg_dir/$_sg_name" ] || [ -e "$_sg_dir/$_sg_name.apply" ]; then
         rm -f "$_sg_dir/$_sg_name" "$_sg_dir/$_sg_name.apply" 2>/dev/null || true
     fi
-    # A new run by chezmoi (not a retry) starts a fresh retry budget.
+    # A new run by chezmoi (not a retry) starts a fresh retry schedule.
     if [ "${DOTFILES_GUARD_RETRY:-}" != 1 ]; then
-        rm -f "$_sg_dir/$_sg_name.attempts" 2>/dev/null || true
+        rm -f "$_sg_dir/$_sg_name.retry" 2>/dev/null || true
     fi
     case "$_sg_name" in
         run_once_*|run_onchange_*)

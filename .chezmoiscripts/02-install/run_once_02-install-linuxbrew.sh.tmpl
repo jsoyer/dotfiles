@@ -7,7 +7,7 @@
 {{- $isOMV := or (hasPrefix "omv-" .chezmoi.hostname) (hasPrefix "bbh-network" .chezmoi.hostname) -}}
 {{- if and (eq .chezmoi.os "linux") (not (has $mp $skipProfiles)) $brewArch (not $isOMV) (eq (includeTemplate "can-sudo" .) "true") -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_02-install-linuxbrew.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_02-install-linuxbrew.sh'
 # =============================================================================
 # Linuxbrew (Homebrew for Linux) Installation
 # =============================================================================

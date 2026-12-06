@@ -293,8 +293,11 @@ its shebang (checked by `scripts/test_chezmoi_scripts_nonblocking.py`):
 
 ```bash
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_name.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_name.sh'
 ```
+
+(`[ -r ... ] &&`: an unreadable guard leaves the script unguarded instead of
+aborting it, since `.` of a missing file kills sh/dash.)
 
 ```powershell
 . '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_onchange_name.ps1' $PSCommandPath
@@ -316,12 +319,21 @@ its shebang (checked by `scripts/test_chezmoi_scripts_nonblocking.py`):
   made during the same apply waits for the next one; the copy of a script
   removed from the source is dropped). Only the exact content that failed is
   retried: the runner renders the current template and drops the copy when it
-  differs (chezmoi runs a changed script itself) or is empty on this host. Each
-  retry reads no stdin (`/dev/null`), lasts at most `DOTFILES_RETRY_TIMEOUT`
-  seconds (default 3600; `timeout`/`gtimeout`, else a watchdog subshell), and a
-  script gets at most `DOTFILES_RETRY_MAX` retries (default 5); after that it is
-  reported once per apply until chezmoi runs a new version of it. The pending
-  dir and its parent are `0700`, copies `0600`. Every-apply scripts (`run_`, `run_always_`, `run_after_`) get no copy:
+  differs (chezmoi runs a changed script itself) or is empty on this host.
+  - Bounds: each retry reads no stdin (`/dev/null`) and has no controlling
+    terminal (`setsid`; elsewhere its own process group, killed at once if it
+    stops on a terminal read); it lasts at most `DOTFILES_RETRY_TIMEOUT`
+    seconds (default 900), after which its whole process group (or, on
+    Windows, process tree) is killed. No new retry starts once
+    `DOTFILES_RETRY_BUDGET` seconds (default 1800) are used in one apply:
+    the rest stay pending.
+  - Schedule: first retry on the next apply, then at most once per
+    `DOTFILES_RETRY_INTERVAL` seconds (default 6 h); after
+    `DOTFILES_RETRY_MAX_AGE` seconds of failures (default 14 days) it is only
+    reported, once per apply. A new version run by chezmoi starts a fresh
+    schedule (`<name>.retry` holds the first and last attempt times).
+  - The pending dir and its parent are `0700`, copies and state files `0600`
+    (umask 077). Every-apply scripts (`run_`, `run_always_`, `run_after_`) get no copy:
   chezmoi reruns them anyway.
 - Upgrade path: the script minus its guard line is looked up where chezmoi
   itself decides (a copy of `chezmoistate.boltdb`, since the apply holds its

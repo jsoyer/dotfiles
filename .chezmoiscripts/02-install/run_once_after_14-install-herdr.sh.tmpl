@@ -1,7 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if eq .chezmoi.os "linux" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_after_14-install-herdr.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_after_14-install-herdr.sh'
 # =============================================================================
 # Linux: install herdr via the official one-liner (https://herdr.dev/install.sh).
 # macOS keeps the Homebrew formula (Brewfile overlays + bup); this script is

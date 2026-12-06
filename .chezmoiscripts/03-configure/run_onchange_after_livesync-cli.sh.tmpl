@@ -11,7 +11,7 @@
 {{- if or (eq $os "linux") (eq $os "darwin") -}}
 {{- if $deny -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_livesync-cli.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_livesync-cli.sh'
 # LiveSync CLI: this host is denied (data.livesync.deny = true). Drop the marker and do
 # nothing else. The marker is never removed automatically (remove it by hand).
 set -u

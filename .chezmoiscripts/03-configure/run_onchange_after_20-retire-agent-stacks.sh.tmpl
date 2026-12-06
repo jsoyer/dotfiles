@@ -1,7 +1,7 @@
 {{- $mp := index . "machine_profile" | default "" -}}
 {{- if and (or (eq .chezmoi.os "linux") (eq .chezmoi.os "darwin")) (ne $mp "toolbox") -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_20-retire-agent-stacks.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_20-retire-agent-stacks.sh'
 # =============================================================================
 # Retire cursor-agent/cursor-worker, Orca and Happy on this machine (decision
 # 2026-12-02: only Paseo and T3 Code stay, plus moshi). The work is done by

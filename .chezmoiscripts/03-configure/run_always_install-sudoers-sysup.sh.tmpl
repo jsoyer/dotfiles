@@ -1,6 +1,6 @@
 {{- if eq .chezmoi.os "linux" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_always_install-sudoers-sysup.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_always_install-sudoers-sysup.sh'
 # Installe /etc/sudoers.d/sysup pour que `sysup` tourne sans mot de passe.
 #
 # Pourquoi un script et pas un fichier gere directement : chezmoi gere $HOME,
