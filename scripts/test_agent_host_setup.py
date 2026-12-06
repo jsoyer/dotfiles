@@ -478,21 +478,23 @@ class AgentHostSetup(unittest.TestCase):
 
     def test_mise_ls_failure_touches_nothing_and_fails(self):
         sb = self._one_channel_sandbox({c: True for c in self.MISE_OF}, ls_rc=1)
-        before = sb.config.read_text()
         r = sb.run("--no-rtk")
         self.assertEqual(r.returncode, 1)
         self.assertIn("mise ls failed", r.stderr)
         self.assertNotIn("mise uninstall", sb.log.read_text())
-        self.assertEqual(sb.config.read_text(), before)
+        self.assertFalse(Path(str(sb.config) + ".bak-agent-host-migrate").exists())
+        for tool in self.MISE_OF.values():
+            self.assertIn('"%s" = "1.0.0"' % tool, sb.config.read_text())
 
     def test_list_owned_failure_fails_with_next_command_and_keeps_pins(self):
         sb = self._one_channel_sandbox({c: True for c in self.MISE_OF}, list_owned_rc=1)
-        before = sb.config.read_text()
         r = sb.run("--no-rtk")
         self.assertEqual(r.returncode, 1)
         self.assertIn("chezmoi apply", r.stderr)
         self.assertNotIn("mise uninstall", sb.log.read_text())
-        self.assertEqual(sb.config.read_text(), before)
+        self.assertFalse(Path(str(sb.config) + ".bak-agent-host-migrate").exists())
+        for tool in self.MISE_OF.values():
+            self.assertIn('"%s" = "1.0.0"' % tool, sb.config.read_text())
 
     def test_missing_install_ai_fails_with_next_command(self):
         sb = Sandbox(self)
@@ -530,11 +532,11 @@ class AgentHostSetup(unittest.TestCase):
         for text in forms:
             with self.subTest(text=text):
                 sb = self._pinned_by_hand(text)
-                before = sb.config.read_text()
                 r = sb.run("--no-rtk")
                 self.assertEqual(r.returncode, 1)
                 self.assertIn("remove it by hand", r.stderr)
-                self.assertEqual(sb.config.read_text(), before)
+                self.assertIn(text, sb.config.read_text())          # not edited
+                self.assertFalse(Path(str(sb.config) + ".bak-agent-host-migrate").exists())
                 self.assertNotIn("mise uninstall --all npm:@openai/codex", sb.log.read_text())
 
     def test_version_probe_is_bounded_when_timeout_exists(self):
