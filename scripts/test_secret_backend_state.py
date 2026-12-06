@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".chezmoiscripts/03-configure"
 CONSUMERS = {
-    "generate-secrets": "run_onchange_after_generate-secrets.sh.tmpl",
+    "generate-secrets": "run_always_after_generate-secrets.sh.tmpl",
     "install-fleet-agent": "run_always_after_install-fleet-agent.sh.tmpl",
 }
 SECRET_TOKEN = "ops_SUPERSECRETTOKENVALUE123"
