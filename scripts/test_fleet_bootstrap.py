@@ -184,6 +184,27 @@ class PreflightBackends(Sandbox):
         cause, nxt = preflight(self.env)
         self.assertEqual(nxt, "secret-read --status")
 
+    def fake_status(self, connect):
+        fake = self.tmp / "fake-secret-read"
+        fake.write_text("#!/bin/sh\nprintf 'backend=auto\\nconnect=%s\\ncloud=none\\nsession=terminal\\n'\n"
+                        % connect)
+        fake.chmod(0o755)
+        return {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home"), "FLEET_SECRET_READ": str(fake)}
+
+    def test_auto_backend_connect_unreachable_points_to_the_connect_token_check(self):
+        cause, nxt = preflight(self.fake_status("unreachable"))
+        self.assertEqual(nxt, bootstrap.CONNECT_NEXT)
+        self.assertIn("unreachable", cause)
+        self.assertNotIn("connect-enroll", nxt)
+        self.assertNotIn("op signin", nxt)
+
+    def test_auto_backend_connect_auth_failure_points_to_the_connect_token_check(self):
+        cause, nxt = preflight(self.fake_status("auth"))
+        self.assertEqual(nxt, bootstrap.CONNECT_NEXT)
+        self.assertIn("auth", cause)
+        self.assertNotIn("connect-enroll", nxt)
+        self.assertNotIn("op signin", nxt)
+
     def test_bad_permissions_config_is_not_configured(self):
         self.config("OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n")
         (self.tmp / "cfg" / "config").chmod(0o666)
