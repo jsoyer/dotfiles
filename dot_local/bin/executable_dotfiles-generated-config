@@ -230,14 +230,19 @@ def secret_values(raw: bytes) -> dict[str, str]:
                 f"Invalid 1Password field {label}; existing secrets were preserved"
             )
         values[label] = value
-    if "GITHUB_TOKEN" in values:
-        values["HOMEBREW_GITHUB_API_TOKEN"] = values["GITHUB_TOKEN"]
     return values
 
 
 def secrets_files(home: Path, values: dict[str, str], stem: str) -> dict[Path, bytes]:
+    # GITHUB_TOKEN is deliberately never exported: gh and git's gh credential
+    # helper prefer it over `gh auth login`. The 1Password field (a read-only
+    # PAT) is exported only as HOMEBREW_GITHUB_API_TOKEN.
+    exported = {
+        ("HOMEBREW_GITHUB_API_TOKEN" if name == "GITHUB_TOKEN" else name): value
+        for name, value in values.items()
+    }
     exports = "".join(
-        f"export {name}={shlex.quote(value)}\n" for name, value in values.items()
+        f"export {name}={shlex.quote(value)}\n" for name, value in exported.items()
     )
     files = {}
     for shell, directory in (("zsh", ".zsh"), ("bash", ".bash")):

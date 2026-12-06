@@ -44,7 +44,14 @@ _check_env() {
     fi
 }
 
-_check_env "github" "GITHUB_TOKEN"
+# GITHUB_TOKEN is not exported by the dotfiles; `gh auth login` also counts.
+if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    _check "github (GITHUB_TOKEN)" "ok"
+elif command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then
+    _check "github (gh auth)" "ok"
+else
+    _check "github (GITHUB_TOKEN)" "fail" "not set and gh not logged in"
+fi
 _check_env "slack" "SLACK_BOT_TOKEN"
 _check_env "slack" "SLACK_TEAM_ID"
 _check_env "brave-search" "BRAVE_API_KEY"

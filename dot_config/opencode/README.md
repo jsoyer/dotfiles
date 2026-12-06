@@ -20,7 +20,7 @@ OpenCode is a desktop AI code tool with MCP (Model Context Protocol) server supp
 ### MCP Servers (19 configured)
 Mirrored from Claude Code, includes:
 - **Core:** context7 (library docs), fetch (URL fetching)
-- **GitHub:** Issue/PR management via `${GITHUB_TOKEN}`
+- **GitHub:** Issue/PR management via `${GITHUB_TOKEN}` (the zsh `opencode` wrapper sets it from `gh auth token`)
 - **Thinking:** sequential-thinking, memory servers
 - **Tools:** 1Password, Playwright (browser automation)
 - **Communication:** Slack, Discord (with token env vars)
@@ -55,7 +55,7 @@ Installed via: `run_once_install-claude-plugins.sh`
 ## Environment Variables
 
 Requires at runtime:
-- `GITHUB_TOKEN` — GitHub API access
+- `GITHUB_TOKEN` — GitHub API access (not exported globally; the zsh `opencode` wrapper provides it from `gh auth token`)
 - `SLACK_BOT_TOKEN`, `SLACK_TEAM_ID` — Slack integration
 - `BRAVE_API_KEY` — Search API
 - `LINEAR_ACCESS_TOKEN`, `DISCORD_TOKEN`, `OBSIDIAN_API_KEY`, `NOTION_API_KEY`
