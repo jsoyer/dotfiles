@@ -1,5 +1,6 @@
 {{- if eq .chezmoi.os "darwin" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_after_setup-nushell-macos.sh'
 # =============================================================================
 # Nushell config location fix (macOS)
 # =============================================================================

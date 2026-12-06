@@ -10,6 +10,7 @@
 {{- if or $isFedoraAtomic $isFedoraDesktop $isUbuntuDesktop $isRpi -}}
 {{- $hostOverlayPath := printf "%s/dot_private/Flatpakfile_%s" .chezmoi.sourceDir .chezmoi.hostname -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_05-install-linux-flatpak.sh'
 # run_onchange hash sources (reruns when any relevant file changes):
 {{- if $isFedoraAtomic }}
 {{- $atomicBase := printf "%s/dot_private/Flatpakfile_fedora_atomic" .chezmoi.sourceDir -}}

@@ -1,6 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if eq .chezmoi.os "linux" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_configure-noxys-tracker-cron.sh'
 # Noxys tracker-audit cron — weekly tracker-vs-staging reconciliation review.
 # Managed by chezmoi — reruns automatically when this script changes.
 # Idempotent: drops any prior entry, then re-adds. Linux-only (cron; macOS uses launchd).

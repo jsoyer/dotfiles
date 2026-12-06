@@ -1,5 +1,6 @@
 {{- if and (ne .chezmoi.os "windows") (index . "install_docker") (or (eq .chezmoi.os "darwin") (eq (includeTemplate "can-sudo" .) "true")) -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_15-install-docker.sh'
 # =============================================================================
 # Container engine — opt-in per machine (install_docker in chezmoi.toml).
 # Delegates to ~/.local/bin/install-docker (Docker Engine, Podman on Fedora,
