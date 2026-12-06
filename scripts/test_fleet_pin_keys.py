@@ -120,6 +120,22 @@ class PinKeysTests(unittest.TestCase):
     def pinned_line(self, name, blob):
         return "%s ssh-ed25519 %s\n" % (name, blob)
 
+    def test_tailscale_status_larger_than_the_agent_output_cap_is_parsed(self):
+        # real run_capped path (no injected run): a 66 KB `tailscale status --json` must not be truncated
+        peers = [peer("gamma", online=False)] + [peer("p%d" % i, ip="100.64.1.%d" % (i % 250)) for i in range(600)]
+        raw = json.dumps(status(*peers))
+        self.assertGreater(len(raw), pin_keys.orchestrate.OUT_CAP)
+        fake = self.tmp / "tailscale"
+        fake.write_text("#!/bin/sh\ncat %s\n" % (self.tmp / "status.json"))
+        (self.tmp / "status.json").write_text(raw)
+        fake.chmod(0o755)
+        self.env["FLEET_TAILSCALE"] = str(fake)
+        out, err = io.StringIO(), io.StringIO()
+        rc = pin_keys.main(["gamma"], env=self.env, out=out, err=err)
+        self.assertNotIn("unavailable", err.getvalue())
+        self.assertEqual(rc, 0)
+        self.assertIn("offline", out.getvalue())
+
     def test_unknown_host_is_pinned_under_the_ssh_target_name(self):
         self.scanned[IPS["gamma"]] = self.blob1
         rc, out, _ = self.go("gamma")
