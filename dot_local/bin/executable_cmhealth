@@ -186,14 +186,22 @@ fi
 # 7. Required environment variables
 # ============================================================================
 section "Environment variables"
-required_vars=("GITHUB_TOKEN")
-for var in "${required_vars[@]}"; do
+required_vars=()
+for var in ${required_vars[@]+"${required_vars[@]}"}; do
     if [[ -n "${!var:-}" ]]; then
         ok "${var} is set"
     else
         warn "${var} is not set — some features may not work"
     fi
 done
+# GITHUB_TOKEN is not exported by the dotfiles; `gh auth login` also counts.
+if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    ok "GITHUB_TOKEN is set"
+elif command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then
+    ok "GitHub credentials available via gh auth"
+else
+    warn "GitHub not authenticated (GITHUB_TOKEN unset, gh not logged in) — some features may not work"
+fi
 
 # ============================================================================
 # 8. Nerd Fonts

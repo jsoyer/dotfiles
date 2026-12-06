@@ -156,8 +156,8 @@ Loaded last, all guarded with `command -v` checks:
 Loaded from 1Password at shell login. Gitignored, never tracked.
 
 ```zsh
-GITHUB_TOKEN              # GitHub API + Homebrew rate limit
-HOMEBREW_GITHUB_API_TOKEN # (= GITHUB_TOKEN)
+HOMEBREW_GITHUB_API_TOKEN # Homebrew rate limit (from the 1Password GITHUB_TOKEN field;
+                          # GITHUB_TOKEN itself is not exported, it would override `gh auth login`)
 NOTION_API_KEY            # Notion MCP server
 LINEAR_ACCESS_TOKEN       # Linear MCP server
 ```
