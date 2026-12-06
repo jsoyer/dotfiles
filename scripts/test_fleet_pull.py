@@ -151,7 +151,7 @@ class NotAVerb(PullCase):
 
     def test_verb_list_and_pull_source(self):
         text = agent_text()
-        self.assertIn("check|update|reboot-status|reboot|report)", text)
+        self.assertIn("check|update|reboot-status|reboot|report|packages)", text)
         self.assertIsNone(re.search(r"^\s*'?pull'?\)", text, re.M | re.I))
         self.assertIsNone(re.search(r"^\s*'?ping'?\)", text, re.M | re.I))
 
