@@ -94,9 +94,11 @@ class PinKeysTests(unittest.TestCase):
         self.blob2 = keygen_blob(self.tmp, "k2")
         self.scanned = {}            # ip -> blob the fake ssh-keyscan returns
         self.scans = []              # ips actually scanned
+        self.scan_ports = []         # -p value of each scan (None = default)
+        self.ssh_g = {}              # alias name -> `ssh -G` stdout (default: port 22); None = failure
         self.ts = status(peer("alpha"), peer("beta"), peer("gamma"), peer("delta"))
         self.env = {"FLEET_YML": str(self.yml), "FLEET_KNOWN_HOSTS": str(self.kh), "FLEET_HOSTNAME": "alpha",
-                    "FLEET_SSH_KEYSCAN": "FAKE-keyscan", "FLEET_TAILSCALE": "FAKE-tailscale",
+                    "FLEET_SSH_KEYSCAN": "FAKE-keyscan", "FLEET_SSH": "FAKE-ssh", "FLEET_TAILSCALE": "FAKE-tailscale",
                     "HOME": str(self.tmp), "PATH": os.environ["PATH"]}
 
     def run_fake(self, argv, timeout):
@@ -104,8 +106,13 @@ class PinKeysTests(unittest.TestCase):
             if self.ts is None:
                 return 1, "", "not running"
             return 0, json.dumps(self.ts), ""
+        if argv[0] == "FAKE-ssh":
+            name = argv[-1].split("@")[-1]
+            out = self.ssh_g.get(name, "port 22\n")
+            return (0, out, "") if out is not None else (255, "", "bad config")
         if argv[0] == "FAKE-keyscan":
             ip = argv[-1]
+            self.scan_ports.append(argv[argv.index("-p") + 1] if "-p" in argv else None)
             self.scans.append(ip)
             blob = self.scanned.get(ip)
             return (0, "%s ssh-ed25519 %s\n" % (ip, blob), "") if blob else (1, "", "timeout")
@@ -148,6 +155,54 @@ class PinKeysTests(unittest.TestCase):
         self.assertEqual(self.scans, [IPS["gamma"]])
         ssh = subprocess.run(["ssh-keygen", "-F", "gamma", "-f", str(self.kh)], capture_output=True, text=True)
         self.assertEqual(ssh.returncode, 0)
+
+    def test_custom_port_scans_that_port_and_pins_bracketed_name(self):
+        self.ssh_g["gamma"] = "user j\nhostname gamma\nport 42719\n"
+        self.scanned[IPS["gamma"]] = self.blob1
+        rc, out, _ = self.go("gamma")
+        self.assertEqual(rc, 0)
+        self.assertIn("pinned", out)
+        self.assertEqual(self.scan_ports, ["42719"])
+        self.assertEqual(self.kh.read_text(), self.pinned_line("[gamma]:42719", self.blob1))
+        self.assertNotIn(IPS["gamma"], out)
+
+    def test_custom_port_already_known_is_known(self):
+        self.ssh_g["gamma"] = "port 42719\n"
+        self.kh.write_text(self.pinned_line("[gamma]:42719", self.blob1))
+        before = self.kh.read_text()
+        self.scanned[IPS["gamma"]] = self.blob1
+        rc, out, _ = self.go("gamma")
+        self.assertEqual((rc, out.split()[1]), (0, "known"))
+        self.assertEqual(self.scan_ports, ["42719"])
+        self.assertEqual(self.kh.read_text(), before)
+
+    def test_custom_port_mismatch_is_reported(self):
+        self.ssh_g["gamma"] = "port 42719\n"
+        self.kh.write_text(self.pinned_line("[gamma]:42719", self.blob1))
+        self.scanned[IPS["gamma"]] = self.blob2
+        rc, out, _ = self.go("gamma")
+        self.assertEqual(rc, 1)
+        self.assertIn("mismatch", out)
+
+    def test_port_22_scans_without_p_and_pins_plain_name(self):
+        self.scanned[IPS["gamma"]] = self.blob1
+        self.go("gamma")
+        self.assertEqual(self.scan_ports, [None])
+        self.assertEqual(self.kh.read_text(), self.pinned_line("gamma", self.blob1))
+
+    def test_ssh_g_failure_falls_back_to_port_22(self):
+        self.ssh_g["gamma"] = None
+        self.scanned[IPS["gamma"]] = self.blob1
+        rc, out, _ = self.go("gamma")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.scan_ports, [None])
+        self.assertEqual(self.kh.read_text(), self.pinned_line("gamma", self.blob1))
+
+    def test_host_key_alias_is_honoured(self):
+        self.ssh_g["gamma"] = "port 2222\nhostkeyalias gamma-alias\n"
+        self.scanned[IPS["gamma"]] = self.blob1
+        self.go("gamma")
+        self.assertEqual(self.kh.read_text(), self.pinned_line("gamma-alias", self.blob1))
 
     def test_known_key_leaves_the_file_byte_identical(self):
         content = "# mine\n" + self.pinned_line("gamma", self.blob1)
