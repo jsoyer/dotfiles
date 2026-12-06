@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -869,10 +870,10 @@ sys.exit(int(os.environ.get("STUB_" + sys.argv[1].upper() + "_RC", "0")))
 
 
 class GenerateSecretsScript(unittest.TestCase):
-    """Render run_onchange_after_generate-secrets.sh.tmpl in a sandbox source and run it."""
+    """Render run_always_after_generate-secrets.sh.tmpl in a sandbox source and run it."""
 
-    TMPL = ROOT / ".chezmoiscripts/03-configure/run_onchange_after_generate-secrets.sh.tmpl"
-    TOOLS = ("bash", "sed", "tail", "tr", "grep", "cat", "env")
+    TMPL = ROOT / ".chezmoiscripts/03-configure/run_always_after_generate-secrets.sh.tmpl"
+    TOOLS = ("bash", "sed", "tail", "tr", "grep", "cat", "env", "dirname", "mkdir", "mv")
 
     @classmethod
     def setUpClass(cls):
@@ -967,16 +968,63 @@ class GenerateSecretsScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.generator_calls(), ["secrets", "alert"])
 
-    def test_connect_host_secrets_read_failure_is_nonzero(self):
+    def stamp_file(self):
+        return self.home / ".local/state/dotfiles/generate-secrets.stamp"
+
+    def test_connect_host_secrets_read_failure_exits_zero_without_stamp(self):
         script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
         result = self.run_script(script, with_op=False, STUB_SECRETS_RC="1")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count("Warning:"), 1, result.stderr)
+        self.assertFalse(self.stamp_file().exists())
 
-    def test_connect_host_alert_read_failure_is_nonzero(self):
+    def test_connect_host_alert_read_failure_exits_zero_without_stamp(self):
         script, _ = self.render({"op_connect_host": "https://c.example.ts.net"}, with_op=False)
         result = self.run_script(script, with_op=False, STUB_ALERT_RC="1")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("agent-alert config NOT generated", result.stdout)
+        self.assertFalse(self.stamp_file().exists())
+
+    def test_no_connect_secrets_failure_exits_zero_without_stamp(self):
+        script, _ = self.render()
+        result = self.run_script(script, STUB_SECRETS_RC="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.stamp_file().exists())
+
+    def test_success_writes_private_stamp_and_next_run_skips_generator(self):
+        script, _ = self.render()
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stamp = self.stamp_file()
+        self.assertTrue(stamp.is_file())
+        self.assertEqual(stamp.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.generator_calls(), ["secrets", "alert"])
+        again = self.run_script(script)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(again.stdout, "")
+        self.assertEqual(self.generator_calls(), ["secrets", "alert"])
+
+    def test_failed_run_is_retried_then_stamped(self):
+        script, _ = self.render()
+        self.run_script(script, STUB_SECRETS_RC="1")
+        self.assertEqual(self.generator_calls(), ["secrets", "alert"])
+        self.run_script(script)
+        self.assertEqual(self.generator_calls(), ["secrets", "alert"] * 2)
+        self.assertTrue(self.stamp_file().is_file())
+
+    def test_changed_inputs_invalidate_stamp(self):
+        script, _ = self.render()
+        self.run_script(script)
+        other, _ = self.render({"op_service_account": "svc"})
+        self.run_script(other)
+        self.assertEqual(self.generator_calls(), ["secrets", "alert"] * 2)
+
+    def test_skipped_paths_never_write_stamp(self):
+        script, _ = self.render()
+        (self.opbin / "op").write_text("#!/bin/sh\nexit 1\n")  # not signed in
+        result = self.run_script(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.stamp_file().exists())
 
     def test_no_connect_alert_failure_keeps_exit_zero(self):
         script, _ = self.render()
@@ -984,10 +1032,20 @@ class GenerateSecretsScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("agent-alert config NOT generated", result.stdout)
 
-    def test_no_connect_secrets_failure_stays_nonzero_like_before(self):
-        script, _ = self.render()
-        result = self.run_script(script, STUB_SECRETS_RC="1")
-        self.assertNotEqual(result.returncode, 0)
+    def test_script_is_run_always_and_every_exit_is_zero(self):
+        self.assertTrue(self.TMPL.name.startswith("run_always_"))
+        src = self.TMPL.read_text()
+        exits = re.findall(r"^\s*exit\b(.*)$", src, re.M)
+        self.assertTrue(exits)
+        for tail in exits:
+            self.assertEqual(tail.strip(), "0", tail)
+
+    def test_stamp_fast_path_precedes_any_secret_call(self):
+        src = self.TMPL.read_text()
+        fast = src.index('== "${STAMP}"')
+        for needle in ("op whoami", "op account", "generated-config\" secrets", "generated-config\" alert", "SECRET_READ_BIN"):
+            first = src.find(needle, src.index("set -uo pipefail"))
+            self.assertGreater(first, fast, needle)
 
     def test_mac_pro_skips_alert(self):
         script, _ = self.render({"machine_profile": "mac-pro"})
