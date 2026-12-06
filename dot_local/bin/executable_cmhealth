@@ -194,13 +194,20 @@ for var in ${required_vars[@]+"${required_vars[@]}"}; do
         warn "${var} is not set — some features may not work"
     fi
 done
-# GITHUB_TOKEN is not exported by the dotfiles; `gh auth login` also counts.
-if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    ok "GITHUB_TOKEN is set"
-elif command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then
-    ok "GitHub credentials available via gh auth"
+# GITHUB_TOKEN is not exported by the dotfiles: gh and git use the keyring login.
+if command -v gh >/dev/null 2>&1; then
+    if env -u GITHUB_TOKEN -u GH_TOKEN gh auth token >/dev/null 2>&1; then
+        ok "GitHub keyring login available via gh auth"
+    else
+        warn "cmhealth: gh: no keyring login on $(hostname -s 2>/dev/null || hostname). Next: gh auth login"
+    fi
+    if [[ -n "${GITHUB_TOKEN:-}" || -n "${GH_TOKEN:-}" ]]; then
+        warn "GITHUB_TOKEN/GH_TOKEN is set and overrides the gh keyring login for gh and git"
+    fi
+elif [[ -n "${GITHUB_TOKEN:-}" || -n "${GH_TOKEN:-}" ]]; then
+    ok "GitHub token is set (gh not installed)"
 else
-    warn "GitHub not authenticated (GITHUB_TOKEN unset, gh not logged in) — some features may not work"
+    warn "GitHub not authenticated (gh not installed, no token) — some features may not work"
 fi
 
 # ============================================================================
