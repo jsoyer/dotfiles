@@ -8,7 +8,8 @@ known under the name ssh uses, this runs ``ssh-keyscan -t ed25519`` against the 
 address and appends the key to known_hosts under that name. Fleet passes no port itself, but the
 user's ssh config may set one (Port, HostKeyAlias): both are read with ``ssh -G`` for the same
 target fleet connects to (``user@tailnet_name``), the scan uses that port and the key is pinned as
-``name`` (port 22) or ``[name]:port`` (any other port), exactly what ssh looks up. If ``ssh -G``
+``name`` (port 22) or ``[name]:port`` (any other port), or the bare HostKeyAlias when one is set
+(ssh never brackets an alias), exactly what ssh looks up. If ``ssh -G``
 fails, port 22 and the plain name are assumed. The address comes from ``tailscale status --json`` and is used only if the
 peer's MagicDNS label equals ``tailnet_name`` and the address is in the tailnet ranges; the host
 name itself is never resolved or scanned.
@@ -124,7 +125,7 @@ def resolve_ssh(name: str, user: Optional[str], run: bootstrap.Runner,
         return 22, name
     if rc != 0:
         return 22, name
-    port, alias = 22, name
+    port, alias = 22, None
     for raw in out.splitlines():
         key, _, value = raw.partition(" ")
         value = value.strip()
@@ -132,7 +133,8 @@ def resolve_ssh(name: str, user: Optional[str], run: bootstrap.Runner,
             port = int(value)
         elif key == "hostkeyalias" and value and value.lower() != "none":
             alias = value.lower()
-    label = alias if port == 22 else "[%s]:%d" % (alias, port)
+    # OpenSSH: an alias is looked up as-is (any port); otherwise [name]:port for a non-22 port
+    label = alias or (name if port == 22 else "[%s]:%d" % (name, port))
     if not bootstrap.HOSTKEY_LINE.fullmatch("%s ssh-ed25519 AAAA" % label):
         return 22, name
     return port, label
