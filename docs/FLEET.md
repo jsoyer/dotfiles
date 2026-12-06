@@ -384,6 +384,15 @@ reason `timeout` (`timeout` itself is a master-only status). Test overrides
 (`FLEET_AGENT_TEST`, `FLEET_AGENT_STATE_DIR`, `FLEET_AGENT_CONF_DIR`) are honoured only with
 `FLEET_AGENT_TEST=1` and a path under `%TEMP%`.
 
+## Package reports over Taildrop
+
+Macs, Windows PCs and hosts without the fleet agent cannot be polled by `fleet packages`, so they push their report (`package-plan report --json`: no secrets, never an `installed` list) to a master with `tailscale file cp`.
+
+- Sender (every non-master machine, `lib/package_taildrop.py send`, run by `.chezmoiscripts/03-configure/run_after_send-package-report.{sh,ps1}.tmpl` after every `chezmoi apply`/`update`, hence also after chezmoi-autoupdate): sends `<hostname>.package-report.json` only when the report differs from the last successfully sent one (`~/.local/state/package-report/last-sent.sha256`, written after the send, so a failure retries on the next run), to the first reachable master (the `master_priority` master of the machine's own site first). Silent when `tailscale`, `package-plan` or `fleet.yml` is absent, on masters, and on the work MacBook (profile `mac-pro`). Log of the latest run: `~/.local/state/package-report/send.log`.
+- Receiver (masters only, `fleet package-receive`, chezmoi-autoupdate phase B4): `tailscale file get` into `~/.local/state/fleet/taildrop-staging` (0700). A `*.package-report.json` file is accepted only if it is at most 64 KiB, passes the fleet schema (the validator of `package_rollout.py`) and its `hostname` equals the file stem (case-insensitive); it is written 0600 to `~/.local/state/fleet/packages/taildrop/<hostname>.json` (latest wins). Invalid reports are logged and discarded. Any other received file is moved to `~/Downloads` (created if needed, never overwritten: `name-2.ext`, `name-3.ext`). Received content is never executed or sourced.
+- Never fatal: both sides always exit 0, every external call is bounded (Python deadline `FLEET_TAILDROP_DEADLINE`, default 120 s, plus a watchdog in the shell / `WaitForExit` in the PowerShell wrapper; no GNU `timeout`), failures are logged locally (no Telegram/ntfy) and retried on the next run.
+- `scripts/package_rollout.py --reports ~/.local/state/fleet/packages/*` includes the Taildrop reports; the newest report per host wins (Taildrop files are ranked by mtime).
+
 ## Where things live
 
 | What | Where |

@@ -393,6 +393,15 @@ if command -v fleet >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
+# Phase B4 — fleet masters only: collect package reports pushed over Taildrop
+# (`fleet package-receive` is a silent no-op off the masters, always exits 0 and is bounded
+# inside package_taildrop.py; no GNU timeout needed on macOS). Other received files go to ~/Downloads.
+# ---------------------------------------------------------------------------
+if command -v fleet >/dev/null 2>&1; then
+    fleet package-receive >>"${LOG_FILE}" 2>&1 </dev/null || log "Phase B4: fleet package-receive failed (see above)"
+fi
+
+# ---------------------------------------------------------------------------
 # Phase C — Write status JSON
 # ---------------------------------------------------------------------------
 log "Phase C: writing status.json"
