@@ -602,6 +602,15 @@ alert() { # alert <message>: never a secret
 
 if db_is_empty "$DB" && vault_is_empty "$VAULT"; then bootstrap_fetch; fi
 
+# Bootstrap may rewrite settings.json; migrate the final file before activation.
+SETTINGS_TOOL="$(find_tool livesync-settings)" || die "livesync-settings not found"
+"$SETTINGS_TOOL" migrate-daemon --instance "$INSTANCE" </dev/null
+migration_rc=$?
+case "$migration_rc" in
+  0 | 10) ;;
+  *) die "daemon settings migration failed (exit $migration_rc): no activation attempted" ;;
+esac
+
 ensure_xdg
 UDIR="$HOME/.config/systemd/user"
 [ -f "$SHARE/livesync-mirror@.service" ] || die "unit template missing: $SHARE/livesync-mirror@.service"
@@ -614,12 +623,19 @@ systemctl --user daemon-reload || die "systemctl --user daemon-reload failed"
 
 LINGER_OK=1
 ensure_linger || LINGER_OK=0
+# try-restart leaves a stopped unit stopped; enable --now starts it only once.
+if [ "$migration_rc" = 10 ]; then
+  systemctl --user try-restart "$UNIT" || die "cannot reload settings for $UNIT; rerun livesync-setup"
+fi
 systemctl --user enable --now "$UNIT" || die "cannot enable $UNIT"
 sleep "${LIVESYNC_ACTIVATE_WAIT:-2}"
 ACTIVE=1
 systemctl --user is-active --quiet "$UNIT" || ACTIVE=0
 if [ "$ACTIVE" = 0 ]; then
   warn "$UNIT is not active: see journalctl --user -u $UNIT -n 20"
+fi
+if [ "$ACTIVE" = 1 ] && [ "$migration_rc" = 10 ]; then
+  rm -f "$STATE/$INSTANCE.daemon-settings-pending" || die "cannot clear pending daemon settings marker"
 fi
 if [ "$LINGER_OK" = 0 ]; then
   say "linger is off: the daemon stops at logout and is not started at boot. Run:"
