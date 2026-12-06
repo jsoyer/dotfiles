@@ -3,6 +3,7 @@
 # Enable chezmoi-autoupdate — Windows Task Scheduler
 # =============================================================================
 
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_once_enable-chezmoi-autoupdate.ps1' $PSCommandPath
 $ErrorActionPreference = "Stop"
 
 $taskName = "chezmoi-autoupdate"

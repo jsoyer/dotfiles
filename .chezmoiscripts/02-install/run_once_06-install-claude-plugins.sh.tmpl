@@ -3,6 +3,7 @@
 {{- $desktopProfiles := list "mac-personal" "fedora-desktop" "toolbox" "ubuntu-desktop" "arch-desktop" -}}
 {{- if has $mp $desktopProfiles -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_06-install-claude-plugins.sh'
 set -euo pipefail
 
 # =============================================================================

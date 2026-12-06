@@ -3,6 +3,7 @@
 # Container engine on Windows — Docker Desktop via winget.
 # Opt-in per machine (install_docker in chezmoi.toml). Never aborts the apply.
 # =============================================================================
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_onchange_after_15-install-docker.ps1' $PSCommandPath
 $ErrorActionPreference = 'Continue'
 
 if (Get-Command docker -ErrorAction SilentlyContinue) {

@@ -5,6 +5,7 @@
 # Do NOT set ErrorActionPreference = 'Stop' — a single failed package must never
 # abort chezmoi apply and block the rest of the config. Failures are collected and
 # reported at the end instead.
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_onchange_04-install-windows-packages.ps1' $PSCommandPath
 $ErrorActionPreference = 'Continue'
 Set-StrictMode -Version Latest
 
@@ -86,8 +87,8 @@ if ($pkgFailures.Count -gt 0) {
     Write-Host ""
     Write-Host "⚠️  Some packages failed to install (your dotfiles config was still applied):" -ForegroundColor Yellow
     foreach ($f in $pkgFailures) { Write-Host "   - $f" -ForegroundColor Yellow }
-    Write-Host "   Fix the cause and re-run: chezmoi apply" -ForegroundColor Yellow
-    exit 1
+    Write-Host "   Fixed causes are retried on the next chezmoi apply" -ForegroundColor Yellow
+    Exit-DotfilesScript 1 'some packages failed to install'
 }
 
 Write-Host "Scoop setup complete." -ForegroundColor Green

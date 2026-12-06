@@ -3,6 +3,7 @@
 # No-ops when RustDesk is not installed.
 
 #Requires -Version 5.1
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_once_08-remove-rustdesk.ps1' $PSCommandPath
 $ErrorActionPreference = 'Continue'
 
 function Test-RustDeskInstalled {

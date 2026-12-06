@@ -1,5 +1,6 @@
 {{- if eq .chezmoi.os "darwin" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_setup-macos.sh'
 # =============================================================================
 # macOS Setup - Xcode Command Line Tools + Homebrew
 # =============================================================================

@@ -1,0 +1,94 @@
+{{- if eq .chezmoi.os "windows" -}}
+#Requires -Version 5.1
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_after_retry-failed-scripts.ps1' $PSCommandPath
+# =============================================================================
+# Windows twin of run_after_retry-failed-scripts.sh: rerun the run_once_/
+# run_onchange_ .ps1 scripts that failed on an earlier apply (recorded by the
+# script guard). Skips a record made during this apply (same chezmoi process);
+# drops one whose script left the source or whose current rendering is not the
+# exact content that failed. Each run: stdin from an empty file, at most
+# DOTFILES_RETRY_TIMEOUT seconds (default 3600), at most DOTFILES_RETRY_MAX
+# retries (default 5). Never fails the apply (guard).
+# =============================================================================
+$ErrorActionPreference = 'Continue'
+if (-not (Test-Path -LiteralPath $DotfilesGuardDir)) { exit 0 }
+$sourceDir = '{{ .chezmoi.sourceDir }}'
+$source = Join-Path $sourceDir '.chezmoiscripts'
+$chezmoi = if ($env:CHEZMOI_EXECUTABLE) { $env:CHEZMOI_EXECUTABLE } else { 'chezmoi' }
+$config = if ($env:CHEZMOI_CONFIG_FILE) { $env:CHEZMOI_CONFIG_FILE } else { '{{ .chezmoi.configFile }}' }
+$limit = 3600
+if ($env:DOTFILES_RETRY_TIMEOUT -match '^\d+$') { $limit = [int]$env:DOTFILES_RETRY_TIMEOUT }
+$max = 5
+if ($env:DOTFILES_RETRY_MAX -match '^\d+$') { $max = [int]$env:DOTFILES_RETRY_MAX }
+$self = ''
+try { $self = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId } catch { }
+$exe = (Get-Process -Id $PID).Path
+
+function Remove-Record([string]$Path, [string]$Name, [string]$Why) {
+    Remove-Item -LiteralPath $Path, "$Path.apply", "$Path.attempts" -Force -ErrorAction SilentlyContinue
+    Write-Host "retry: $Name $Why, dropped"
+}
+
+foreach ($f in @(Get-ChildItem -LiteralPath $DotfilesGuardDir -File | Where-Object { $_.Name -like 'run_*.ps1' })) {
+    $name = $f.Name
+    $marker = "$($f.FullName).apply"
+    $recorded = ''
+    if (Test-Path -LiteralPath $marker) { $recorded = ([string](Get-Content -LiteralPath $marker -Raw)).Trim() }
+    if ($self -and $recorded -eq $self) { continue }
+    $inSource = Get-ChildItem -LiteralPath $source -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq "$name.tmpl" -or $_.Name -eq $name } | Select-Object -First 1
+    if (-not $inSource) { Remove-Record $f.FullName $name 'is no longer in the source'; continue }
+    $attemptsFile = "$($f.FullName).attempts"
+    $attempts = 0
+    if (Test-Path -LiteralPath $attemptsFile) {
+        $raw = ([string](Get-Content -LiteralPath $attemptsFile -Raw)).Trim()
+        if ($raw -match '^\d+$') { $attempts = [int]$raw }
+    }
+    if ($attempts -ge $max) {
+        [Console]::Error.WriteLine("Warning: retry: $name still failed after $max retries, not retried; fix it (a new version reruns it) or delete $($f.FullName)")
+        continue
+    }
+    $base = Join-Path ([IO.Path]::GetTempPath()) ('dotfiles-retry-' + [guid]::NewGuid().ToString('N'))
+    $tmp = "$base.ps1"
+    $stdin = "$base.in"
+    try {
+        # Only the exact content that failed, and only while it is still current.
+        if ($inSource.Name -like '*.tmpl') {
+            & $chezmoi execute-template --source $sourceDir --config $config --file --output $tmp $inSource.FullName 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmp)) {
+                [Console]::Error.WriteLine("Warning: retry: cannot render $name, left for the next apply")
+                continue
+            }
+        } else {
+            Copy-Item -LiteralPath $inSource.FullName -Destination $tmp -Force -ErrorAction Stop
+        }
+        $now = [IO.File]::ReadAllBytes($tmp)
+        if (-not ([Text.Encoding]::UTF8.GetString($now).Trim())) { Remove-Record $f.FullName $name 'no longer applies to this host'; continue }
+        $then = [IO.File]::ReadAllBytes($f.FullName)
+        if ([Convert]::ToBase64String($now) -ne [Convert]::ToBase64String($then)) {
+            Remove-Record $f.FullName $name 'changed since it failed (chezmoi runs the new version)'
+            continue
+        }
+        Set-Content -LiteralPath $attemptsFile -Value ($attempts + 1)
+        Set-Content -LiteralPath $stdin -Value ''
+        Write-Host "retry: running $name again (it failed on an earlier apply, retry $($attempts + 1)/$max)"
+        $env:DOTFILES_GUARD_RETRY = '1'
+        $p = Start-Process -FilePath $exe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', "`"$tmp`"") `
+            -NoNewWindow -PassThru -RedirectStandardInput $stdin
+        if (-not $p.WaitForExit($limit * 1000)) {
+            try { $p.Kill() } catch { }
+            # Killed before its guard could record it: keep the record.
+            if (-not (Test-Path -LiteralPath $f.FullName)) { Copy-Item -LiteralPath $tmp -Destination $f.FullName -Force }
+            [Console]::Error.WriteLine("Warning: retry: $name timed out after ${limit}s, retried on the next apply")
+        } elseif (-not (Test-Path -LiteralPath $f.FullName)) {
+            Remove-Item -LiteralPath $attemptsFile -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        [Console]::Error.WriteLine("Warning: retry: could not rerun $name, left for the next apply")
+    } finally {
+        Remove-Item Env:\DOTFILES_GUARD_RETRY -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmp, $stdin -Force -ErrorAction SilentlyContinue
+    }
+}
+exit 0
+{{- end -}}

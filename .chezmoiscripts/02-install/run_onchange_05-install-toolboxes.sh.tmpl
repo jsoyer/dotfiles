@@ -1,6 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if and (lookPath "rpm-ostree") (not (stat "/.toolboxenv")) -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_05-install-toolboxes.sh'
 # =============================================================================
 # Toolbox Setup - Fedora Atomic
 # Creates a Fedora toolbox (latest = host version) and an Arch Linux toolbox.

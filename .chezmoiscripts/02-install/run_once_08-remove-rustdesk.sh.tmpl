@@ -1,5 +1,6 @@
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_08-remove-rustdesk.sh'
 # =============================================================================
 # One-time cleanup: remove RustDesk from all machines (macOS + Linux)
 # No-ops (no sudo, no "Removing..." line) when RustDesk is not installed.
