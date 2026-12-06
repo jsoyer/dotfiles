@@ -7,6 +7,8 @@
 # kind : chezmoi-linux chezmoi-macos omv pikvm homeassistant opnsense proxmox windows guardian
 # site : dijon nice garage cloud mobile
 # critical: true if and only if kind is opnsense or proxmox (validator enforces it)
+# tags: [no-chezmoi] (kinds chezmoi-linux, proxmox, guardian only): the host has no chezmoi;
+#   its agent comes from `fleet bootstrap` (apt helper) and it is out of the package-layer rollout
 # Do NOT put a trailing comment on kind:/site: lines (INVARIANTS.md greps them);
 # uncertain values are flagged by a "# UNCERTAIN" comment on the line above.
 #
@@ -106,7 +108,7 @@ hosts:
     kind: chezmoi-linux
     critical: false
     ssh_user: runner
-    tags: [no-connect]
+    tags: [no-connect, no-chezmoi]
   # UNCERTAIN: site inferred; probably a VM on a Proxmox host
   fedora-pve:
     tailnet_name: fedora-pve
@@ -143,6 +145,7 @@ hosts:
     kind: chezmoi-linux
     critical: false
     ssh_user: jeromesoyer
+    tags: [no-chezmoi]
   # UNCERTAIN: site inferred; infra host (tag infra), updated in phase 2 (serial)
   bbh-network:
     tailnet_name: bbh-network
@@ -157,7 +160,7 @@ hosts:
     kind: guardian
     critical: false
     ssh_user: dietpi
-    tags: [infra]
+    tags: [infra, no-chezmoi]
     canary: true
   bbh-nce-guardian:
     tailnet_name: bbh-nce-guardian
@@ -165,7 +168,7 @@ hosts:
     kind: guardian
     critical: false
     ssh_user: dietpi
-    tags: [infra]
+    tags: [infra, no-chezmoi]
   # ssh_user set by fleet bootstrap (sprint 3); Raspberry Pi: user pi
   omv-dijon:
     tailnet_name: omv-dijon
@@ -223,13 +226,14 @@ hosts:
     site: dijon
     kind: opnsense
     critical: true
-  # UNCERTAIN: site inferred; Proxmox host (apt dist-upgrade via sysup)
+  # UNCERTAIN: site inferred; Proxmox host, no chezmoi: agent + apt helper from `fleet bootstrap`
   multibox:
     tailnet_name: multibox
     site: dijon
     kind: proxmox
     critical: true
     ssh_user: jeromesoyer
+    tags: [no-chezmoi]
   # ---- WORKSTATIONS (macOS), sprint 5: low priority, often off, updated by hand until now.
   # No ssh_user yet: set it after installing the agent on the Mac (Remote Login on, sudoers
   # limited to the restart command, see docs/FLEET.md). macOS itself is updated by the native

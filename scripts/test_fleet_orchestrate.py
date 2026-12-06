@@ -1492,6 +1492,22 @@ class PackagesCliTest(Env):
             self.assertNotIn("jsoyer-macos", [c[0].lower() for c in self.tr.calls], argv)
             self.assertIn("jsoyer-macOS skipped excluded", out, argv)
 
+    def test_no_chezmoi_host_is_unsupported_without_any_call(self):
+        data = inv.load_inventory(str(self.yml))
+        data["hosts"]["nc"] = dict(data["hosts"]["l2"], tailnet_name="nc", tags=["no-chezmoi"])
+        data["hosts"]["ncpx"] = dict(data["hosts"]["px"], tailnet_name="ncpx", tags=["no-chezmoi"])
+        tr = FakeTransport(data)
+        out, err = io.StringIO(), io.StringIO()
+        rc = orchestrate.run_packages(data, self.st, "diabolo", ["l2", "nc", "ncpx"], tr, out, err,
+                                      now=self.clock.now)
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual([c[0] for c in tr.calls], ["l2"])
+        self.assertIn("nc unsupported\n", out.getvalue())
+        self.assertIn("ncpx unsupported\n", out.getvalue())
+        rc = orchestrate.run_packages(data, self.st, "diabolo", ["nc"], tr, io.StringIO(), io.StringIO(),
+                                      now=self.clock.now)
+        self.assertEqual(rc, 2)                       # nothing in the selection can receive the verb
+
     def test_mac_pro_excluded_case_insensitively_and_by_tailnet_name(self):
         data = inv.load_inventory(str(self.yml))
         data["hosts"]["JSOYER-MACOS"] = dict(data["hosts"]["m1"], tailnet_name="x")

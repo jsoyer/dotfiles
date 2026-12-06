@@ -50,6 +50,27 @@ hosts:
     site: garage
     kind: homeassistant
     critical: false
+  vps-bare:
+    tailnet_name: vps-bare
+    site: cloud
+    kind: chezmoi-linux
+    critical: false
+    ssh_user: tester
+    tags: [no-chezmoi]
+  bbh-guard:
+    tailnet_name: bbh-guard
+    site: nice
+    kind: guardian
+    critical: false
+    ssh_user: dietpi
+    tags: [infra, no-chezmoi]
+  pve-bare:
+    tailnet_name: pve-bare
+    site: dijon
+    kind: proxmox
+    critical: true
+    ssh_user: tester
+    tags: [no-chezmoi]
   win-box:
     tailnet_name: win-box
     site: dijon
@@ -473,6 +494,9 @@ class MapTests(ReportsFixture):
         self.assertEqual(hosts["ha-test"]["source"], "no-chezmoi")
         self.assertEqual(hosts["ha-test"]["proposed_usage"], "server")
         self.assertEqual(hosts["mini-m6"]["source"], "missing-report")
+        for alias in ("vps-bare", "bbh-guard", "pve-bare"):     # tag no-chezmoi: never waited for
+            self.assertEqual(hosts[alias]["source"], "no-chezmoi", alias)
+            self.assertEqual(hosts[alias]["note"].count("fleet packages"), 0, alias)
         self.assertEqual(hosts["win-box"]["proposed_usage"], "personal")
 
     def test_usage_rules(self):
