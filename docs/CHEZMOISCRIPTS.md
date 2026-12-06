@@ -305,20 +305,34 @@ its shebang (checked by `scripts/test_chezmoi_scripts_nonblocking.py`):
 - An EXIT trap turns any non-zero exit (`exit N`, `set -e`, `set -u`, a PowerShell
   terminating error) into `Warning: <name> failed (exit N), retried on the next
   apply` and exit 0. `exit 1` in a script therefore means "failed, retry later".
+  INT/TERM keep their status (130/143): Ctrl-C still stops the apply (the
+  script is recorded for retry as well). In PowerShell a bare `exit N` (N > 0)
+  bypasses the trap: use `Exit-DotfilesScript N 'reason'` or `throw`.
 - Retry: chezmoi records a `run_once_`/`run_onchange_` script that exits 0 as
   done, so on failure the guard copies the rendered script to
   `${XDG_STATE_HOME:-~/.local/state}/dotfiles/pending-scripts/` (Windows:
   `%LOCALAPPDATA%\dotfiles\pending-scripts`). `99-retry/run_after_retry-failed-scripts`
   reruns each copy at the end of every later apply until it succeeds (a copy
   made during the same apply waits for the next one; the copy of a script
-  removed from the source is dropped). A new version of the script supersedes
-  the copy. Every-apply scripts (`run_`, `run_always_`, `run_after_`) get no copy:
+  removed from the source is dropped). Only the exact content that failed is
+  retried: the runner renders the current template and drops the copy when it
+  differs (chezmoi runs a changed script itself) or is empty on this host. Each
+  retry reads no stdin (`/dev/null`), lasts at most `DOTFILES_RETRY_TIMEOUT`
+  seconds (default 3600; `timeout`/`gtimeout`, else a watchdog subshell), and a
+  script gets at most `DOTFILES_RETRY_MAX` retries (default 5); after that it is
+  reported once per apply until chezmoi runs a new version of it. The pending
+  dir and its parent are `0700`, copies `0600`. Every-apply scripts (`run_`, `run_always_`, `run_after_`) get no copy:
   chezmoi reruns them anyway.
-- Upgrade path: the script minus its guard line is looked up in chezmoi's
-  `scriptState`; when it already ran successfully, the guard skips the body, so
-  adding the guard reruns nothing (no surprise upgrades or bundles fleet-wide).
-- A guarded script must not set its own `trap ... EXIT`: register cleanups with
-  `guard_on_exit 'rm -f "$TMP"'` (they run on success and on failure).
+- Upgrade path: the script minus its guard line is looked up where chezmoi
+  itself decides (a copy of `chezmoistate.boltdb`, since the apply holds its
+  lock): `run_once_` in `scriptState` (key = content hash), `run_onchange_` in
+  `entryState` (key = target path `<dest>/.chezmoiscripts/<dir>/<name without
+  run_/onchange_/after_>`, field `contentsSHA256`). When it already ran, the
+  guard skips the body, so adding the guard reruns nothing (no surprise
+  upgrades or bundles fleet-wide).
+- A guarded script must not set its own `trap ... EXIT/INT/TERM` (register
+  cleanups with `guard_on_exit 'rm -f "$TMP"'`, run on success and failure)
+  nor `exec` another program (`exec >log` redirections are fine).
 - Under chezmoi-autoupdate the update scripts skip upgrades: a retried
   `update-*` script exits 0 on that path and its retry is cleared.
 

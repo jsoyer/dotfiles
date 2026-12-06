@@ -12,8 +12,12 @@
 # run_once_/run_onchange_ script is copied to the pending dir and rerun by
 # .chezmoiscripts/99-retry/run_after_retry-failed-scripts.ps1 on later applies
 # until it succeeds. As in the sh guard, a script whose content minus the guard
-# line already ran (chezmoi scriptState) is not run again when the guard
-# arrives. Checked by scripts/test_chezmoi_scripts_nonblocking.py.
+# line already ran (run_once_: scriptState; run_onchange_: entryState of its
+# target) is not run again when the guard arrives.
+# A bare `exit N` (N > 0) in the script body bypasses the trap and would fail
+# the apply: use `Exit-DotfilesScript N 'reason'` or `throw` instead.
+# Ctrl-C is not trapped (PowerShell stops the script, the apply stops).
+# Checked by scripts/test_chezmoi_scripts_nonblocking.py.
 # =============================================================================
 $DotfilesGuardName = 'unknown-script'
 $DotfilesGuardScript = ''
@@ -21,7 +25,9 @@ $DotfilesGuardDir = Join-Path $(if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } els
 
 function Exit-DotfilesScript {
     param([int]$Code = 0, [string]$Reason = '')
-    if ($Code -ne 0) {
+    if ($Code -eq 0) {
+        Remove-Item -LiteralPath (Join-Path $DotfilesGuardDir "$DotfilesGuardName.attempts") -Force -ErrorAction SilentlyContinue
+    } else {
         $note = 'retried on the next apply'
         if ($DotfilesGuardName -match '^run_(once|onchange)_') {
             try {
@@ -59,8 +65,18 @@ function Test-DotfilesRanBeforeGuard {
     $copy = [IO.Path]::GetTempFileName()
     try {
         Copy-Item -LiteralPath $state -Destination $copy -Force
-        $seen = & $chezmoi state get --persistent-state $copy --bucket=scriptState "--key=$hash" 2>$null
-        return ($LASTEXITCODE -eq 0 -and [string]$seen -ne '')
+        if ($DotfilesGuardName -match '^run_once_') {
+            $seen = & $chezmoi state get --persistent-state $copy --bucket=scriptState "--key=$hash" 2>$null
+            return ($LASTEXITCODE -eq 0 -and [string]$seen -ne '')
+        }
+        # run_onchange_: the hash chezmoi last ran for this script's target.
+        if (-not $env:CHEZMOI_DEST_DIR -or -not $env:CHEZMOI_SOURCE_FILE) { return $false }
+        $rel = $env:CHEZMOI_SOURCE_FILE -replace '\\', '/'
+        $base = ($rel -split '/')[-1] -replace '\.tmpl$', '' -replace '^run_', '' -replace '^(once|onchange)_', '' -replace '^(before|after)_', ''
+        $dir = if ($rel.Contains('/')) { $rel.Substring(0, $rel.LastIndexOf('/')) + '/' } else { '' }
+        $target = ($env:CHEZMOI_DEST_DIR -replace '\\', '/').TrimEnd('/') + '/' + $dir + $base
+        $entry = [string](& $chezmoi state get --persistent-state $copy --bucket=entryState "--key=$target" 2>$null)
+        return ($LASTEXITCODE -eq 0 -and $entry.Contains("""contentsSHA256"": ""$hash"""))
     } finally {
         Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
     }
@@ -70,8 +86,11 @@ function Start-DotfilesGuard {
     param([string]$Name, [string]$Path)
     $script:DotfilesGuardName = $Name
     $script:DotfilesGuardScript = $Path
-    foreach ($old in @((Join-Path $DotfilesGuardDir $Name), (Join-Path $DotfilesGuardDir "$Name.apply"))) {
-        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+    $old = @((Join-Path $DotfilesGuardDir $Name), (Join-Path $DotfilesGuardDir "$Name.apply"))
+    # A new run by chezmoi (not a retry) starts a fresh retry budget.
+    if ($env:DOTFILES_GUARD_RETRY -ne '1') { $old += Join-Path $DotfilesGuardDir "$Name.attempts" }
+    foreach ($o in $old) {
+        if (Test-Path -LiteralPath $o) { Remove-Item -LiteralPath $o -Force -ErrorAction SilentlyContinue }
     }
     if ($Name -match '^run_(once|onchange)_' -and $env:DOTFILES_GUARD_RETRY -ne '1') {
         $skip = $false

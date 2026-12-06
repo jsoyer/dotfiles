@@ -39,7 +39,11 @@ PS1_GUARD = (
     ". '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; "
     "trap { Exit-DotfilesScript 1 \"$_\" }; Start-DotfilesGuard '%s' $PSCommandPath"
 )
-OWN_EXIT_TRAP = re.compile(r"^\s*trap\s+.*\s(EXIT|0)\s*$")
+OWN_EXIT_TRAP = re.compile(r"^\s*trap\s+.*\s(EXIT|0|INT|TERM)\s*$")
+# `exec prog` replaces the shell and loses the guard's trap; `exec >log` is fine.
+EXEC_PROGRAM = re.compile(r"^\s*exec\s+(?![0-9]*[<>]|&>)\S")
+# In PowerShell a bare `exit N` bypasses the trap: use Exit-DotfilesScript N.
+PS1_EXIT_NONZERO = re.compile(r"^\s*exit\s+(?!0\b)\S", re.I)
 
 
 def scripts():
@@ -86,6 +90,39 @@ class StaticGuard(unittest.TestCase):
                 self.assertIsNone(
                     OWN_EXIT_TRAP.match(line),
                     "%s: %s (use guard_on_exit)" % (path, line),
+                )
+
+    def test_no_shell_script_execs_another_program(self):
+        for path in scripts() + [ROOT / ".chezmoitemplates" / n for n in LAYERED]:
+            if path.name.endswith(".ps1.tmpl"):
+                continue
+            for line in path.read_text().splitlines():
+                self.assertIsNone(EXEC_PROGRAM.match(line), "%s: %s" % (path, line))
+
+    def test_exec_pattern(self):
+        for line in ("exec foo", "  exec \"$@\"", "exec sudo -v"):
+            self.assertIsNotNone(EXEC_PROGRAM.match(line), line)
+        for line in ("exec >log 2>&1", "exec 3>&1", "exec 2>/dev/null", "exec &>x"):
+            self.assertIsNone(EXEC_PROGRAM.match(line), line)
+
+    def test_no_powershell_script_exits_non_zero_past_the_trap(self):
+        for path in scripts():
+            if not path.name.endswith(".ps1.tmpl"):
+                continue
+            lines = path.read_text().splitlines()
+            for n, line in enumerate(lines):
+                # Unreachable: under $ErrorActionPreference = 'Stop' the
+                # Write-Error just before it already throws into the trap.
+                # (Rewriting it would rerun the Scoop upgrade on every host.)
+                if (
+                    "$ErrorActionPreference = 'Stop'" in lines
+                    and n
+                    and lines[n - 1].lstrip().startswith("Write-Error ")
+                ):
+                    continue
+                self.assertIsNone(
+                    PS1_EXIT_NONZERO.match(line),
+                    "%s: %s (use Exit-DotfilesScript N or throw)" % (path, line),
                 )
 
     def test_script_names_are_unique(self):
@@ -202,36 +239,40 @@ class GuardBehaviour(unittest.TestCase):
         self.assertEqual((res.returncode, len(self.warnings(res))), (0, 1))
         self.assertTrue((self.pending / "run_onchange_p.sh").exists())
 
-    def stub_chezmoi(self, known):
+    def stub_chezmoi(self, bucket, key, out):
         stub = self.root / "chezmoi"
         stub.write_text(
             '#!/bin/sh\necho "$*" >> "%s/chezmoi.log"\n'
-            'for a; do case "$a" in --key=%s) echo \'{"name":"x"}\' ;; esac; done\n'
-            % (self.root, known)
+            'case "$*" in *"--bucket=%s --key=%s"*) echo \'%s\' ;; esac\n'
+            % (self.root, bucket, key, out)
         )
         stub.chmod(0o755)
         return stub
 
-    def test_body_already_run_before_the_guard_is_skipped(self):
+    def state_env(self, stub, **extra):
+        cfg = self.root / "cfg"
+        cfg.mkdir(exist_ok=True)
+        (cfg / "chezmoistate.boltdb").write_text("state")
+        env = dict(CHEZMOI_EXECUTABLE=str(stub), CHEZMOI_CONFIG_FILE=str(cfg / "chezmoi.toml"))
+        env.update(extra)
+        return env
+
+    def unguarded_hash(self, path):
+        text = "".join(
+            line for line in path.read_text().splitlines(True) if "guard_start" not in line
+        )
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def test_run_once_already_run_before_the_guard_is_skipped(self):
         for newline in (True, False):
             mark = self.root / "ran"
             path = self.script(
-                "run_onchange_m.sh", 'touch "%s"\necho done' % mark, newline=newline
+                "run_once_m.sh", 'touch "%s"\necho done' % mark, newline=newline
             )
-            unguarded = "".join(
-                line
-                for line in path.read_text().splitlines(True)
-                if "guard_start" not in line
+            stub = self.stub_chezmoi(
+                "scriptState", self.unguarded_hash(path), '{"name":"x"}'
             )
-            stub = self.stub_chezmoi(hashlib.sha256(unguarded.encode()).hexdigest())
-            cfg = self.root / "cfg"
-            cfg.mkdir(exist_ok=True)
-            (cfg / "chezmoistate.boltdb").write_text("state")
-            res = self.run_script(
-                path,
-                CHEZMOI_EXECUTABLE=str(stub),
-                CHEZMOI_CONFIG_FILE=str(cfg / "chezmoi.toml"),
-            )
+            res = self.run_script(path, **self.state_env(stub))
             self.assertEqual(
                 (res.returncode, res.stdout, res.stderr), (0, "", ""), newline
             )
@@ -239,20 +280,68 @@ class GuardBehaviour(unittest.TestCase):
             # Reads a copy: the running apply holds the lock of the real file.
             log = (self.root / "chezmoi.log").read_text()
             self.assertRegex(log, r"^state get --persistent-state \S+ --bucket=scriptState")
-            self.assertNotIn(str(cfg), log)
+            self.assertNotIn(str(self.root / "cfg"), log)
             # A retry, or a body that never ran, runs normally.
-            self.run_script(
-                path, CHEZMOI_EXECUTABLE=str(stub), DOTFILES_GUARD_RETRY="1"
-            )
+            self.run_script(path, **self.state_env(stub, DOTFILES_GUARD_RETRY="1"))
             self.assertTrue(mark.exists())
             mark.unlink()
-            self.stub_chezmoi("0" * 64)
-            self.run_script(path, CHEZMOI_EXECUTABLE=str(stub))
+            stub = self.stub_chezmoi("scriptState", "0" * 64, '{"name":"x"}')
+            self.run_script(path, **self.state_env(stub))
             self.assertTrue(mark.exists())
             mark.unlink()
 
+    def test_run_onchange_is_checked_against_its_target_entry(self):
+        mark = self.root / "ran"
+        path = self.script("run_onchange_after_update-x.sh", 'touch "%s"\n' % mark)
+        target = "/dest/.chezmoiscripts/04-update/update-x.sh"
+        where = dict(
+            CHEZMOI_DEST_DIR="/dest",
+            CHEZMOI_SOURCE_FILE=".chezmoiscripts/04-update/run_onchange_after_update-x.sh.tmpl",
+        )
+        entry = '{"type":"script","contentsSHA256": "%s"}'
+        stub = self.stub_chezmoi("entryState", target, entry % self.unguarded_hash(path))
+        res = self.run_script(path, **self.state_env(stub, **where))
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+        self.assertFalse(mark.exists())
+        self.assertIn("--bucket=entryState --key=%s" % target, (self.root / "chezmoi.log").read_text())
+        # The target last ran other content (or scriptState only knows it): run.
+        for stub in (
+            self.stub_chezmoi("entryState", target, entry % ("0" * 64)),
+            self.stub_chezmoi("scriptState", self.unguarded_hash(path), '{"name":"x"}'),
+        ):
+            self.run_script(path, **self.state_env(stub, **where))
+            self.assertTrue(mark.exists())
+            mark.unlink()
+
+    def test_interrupts_keep_their_status(self):
+        for sig, code in (("INT", 130), ("TERM", 143)):
+            path = self.script("run_onchange_i.sh", "kill -%s $$\nsleep 1\necho after\n" % sig)
+            res = self.run_script(path)
+            self.assertEqual(res.returncode, code, res.stderr)
+            self.assertNotIn("after", res.stdout)
+            self.assertIn("run_onchange_i.sh interrupted (exit %d)" % code, res.stderr)
+            self.assertTrue((self.pending / "run_onchange_i.sh").exists())
+
+    def test_records_are_private(self):
+        self.run_script(self.script("run_once_p.sh", "exit 1\n"))
+        for d in (self.pending, self.pending.parent):
+            self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
+        self.assertEqual((self.pending / "run_once_p.sh").stat().st_mode & 0o777, 0o600)
+
+    def test_retry_budget_survives_retries_and_resets_on_success_or_new_run(self):
+        self.pending.mkdir(parents=True)
+        attempts = self.pending / "run_once_b.sh.attempts"
+        attempts.write_text("2\n")
+        self.run_script(self.script("run_once_b.sh", "exit 1\n"), DOTFILES_GUARD_RETRY="1")
+        self.assertTrue(attempts.exists())
+        self.run_script(self.script("run_once_b.sh", "exit 1\n"))
+        self.assertFalse(attempts.exists())
+        attempts.write_text("2\n")
+        self.run_script(self.script("run_once_b.sh", "true\n"), DOTFILES_GUARD_RETRY="1")
+        self.assertFalse(attempts.exists())
+
     def test_every_apply_scripts_never_ask_chezmoi(self):
-        stub = self.stub_chezmoi("x")
+        stub = self.stub_chezmoi("scriptState", "x", "y")
         self.run_script(
             self.script("run_always_n.sh", "true\n"), CHEZMOI_EXECUTABLE=str(stub)
         )
@@ -298,8 +387,8 @@ class EndToEnd(unittest.TestCase):
             guard,
         )
 
-    def apply(self):
-        env = _env(self.home)
+    def apply(self, stdin="", **extra):
+        env = _env(self.home, **extra)
         env.pop("XDG_STATE_HOME")
         res = subprocess.run(
             [
@@ -315,12 +404,95 @@ class EndToEnd(unittest.TestCase):
                 str(self.config),
             ],
             env=env,
+            input=stdin,
             capture_output=True,
             text=True,
             timeout=120,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         return res
+
+    def chezmoi_state(self, *args):
+        subprocess.run(
+            ["chezmoi", "state", *args, "--config", str(self.config)],
+            env=_env(self.home),
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+    def counting(self, name, guard=True, extra=""):
+        return self.write(name, "echo x >> %s%s\n" % (self.count, extra), guard)
+
+    def test_run_onchange_guard_arrival_reruns_nothing_without_script_state(self):
+        # chezmoi decides run_onchange_ from entryState (target path), not
+        # scriptState: drop scriptState to prove the guard reads entryState.
+        name = "run_onchange_after_03-update-x.sh.tmpl"
+        self.counting(name, guard=False)
+        self.apply()
+        self.chezmoi_state("delete-bucket", "--bucket=scriptState")
+        self.counting(name)
+        self.apply()
+        self.assertEqual(self.runs(), 1)
+        self.counting(name, extra="\necho v2 >/dev/null")
+        self.apply()
+        self.assertEqual(self.runs(), 2)
+
+    def test_run_onchange_reruns_when_its_target_last_ran_other_content(self):
+        name = "run_onchange_flip.sh.tmpl"
+        self.counting(name, guard=False)  # content A
+        self.apply()
+        self.counting(name, guard=False, extra="\necho B >/dev/null")
+        self.apply()
+        self.counting(name)  # A again, now guarded: scriptState knows A, the target ran B
+        self.apply()
+        self.assertEqual(self.runs(), 3)
+
+    def test_run_once_guard_arrival_reruns_nothing(self):
+        name = "run_once_install-x.sh.tmpl"
+        self.counting(name, guard=False)
+        self.apply()
+        self.counting(name)
+        self.apply()
+        self.assertEqual(self.runs(), 1)
+
+    def test_retries_stop_after_the_budget(self):
+        self.flaky()
+        self.apply(DOTFILES_RETRY_MAX="2")
+        self.apply(DOTFILES_RETRY_MAX="2")
+        self.apply(DOTFILES_RETRY_MAX="2")
+        self.assertEqual(self.runs(), 3)  # first run + 2 retries
+        res = self.apply(DOTFILES_RETRY_MAX="2")
+        self.assertEqual(self.runs(), 3)
+        self.assertIn("still failed after 2 retries", res.stderr)
+        self.flaky(extra="\necho v2 >/dev/null")  # a new version: fresh budget
+        self.apply(DOTFILES_RETRY_MAX="2")
+        self.assertEqual(self.runs(), 4)
+        self.assertFalse((self.pending / "run_onchange_flaky.sh.attempts").exists())
+
+    def test_record_is_dropped_when_the_script_no_longer_renders_here(self):
+        path = self.flaky()
+        self.apply()
+        path.write_text("{{ if false }}" + path.read_text() + "{{ end }}")
+        res = self.apply()
+        self.assertIn("no longer applies to this host", res.stdout)
+        self.assertEqual(self.runs(), 1)
+        self.assertEqual(list(self.pending.iterdir()), [])
+
+    def test_retry_is_bounded_in_time_and_reads_no_stdin(self):
+        self.write(
+            "run_onchange_slow.sh.tmpl",
+            "echo x >> %s\n"
+            'if read -r line; then echo "stdin:$line"; else echo stdin-eof; fi\n'
+            "[ -e %s ] || exit 1\nsleep 30\n" % (self.count, self.flag),
+        )
+        self.apply()
+        self.flag.touch()
+        res = self.apply(stdin="secret\n", DOTFILES_RETRY_TIMEOUT="2")
+        self.assertIn("stdin-eof", res.stdout)
+        self.assertNotIn("stdin:secret", res.stdout)
+        self.assertIn("timed out after 2s", res.stderr)
+        self.assertTrue((self.pending / "run_onchange_slow.sh").exists())
 
     def runs(self):
         return len(self.count.read_text().splitlines()) if self.count.exists() else 0
