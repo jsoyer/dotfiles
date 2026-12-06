@@ -1,6 +1,6 @@
 {{- if lookPath "brew" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_03-brew-bundle.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_03-brew-bundle.sh'
 
 # Active layers only; changing another profile does not rerun this installer.
 # filter: {{ include "dot_local/bin/executable_brewfile-filter-bottled" | sha256sum }}

@@ -26,7 +26,7 @@ $DotfilesGuardDir = Join-Path $(if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } els
 function Exit-DotfilesScript {
     param([int]$Code = 0, [string]$Reason = '')
     if ($Code -eq 0) {
-        Remove-Item -LiteralPath (Join-Path $DotfilesGuardDir "$DotfilesGuardName.attempts") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $DotfilesGuardDir "$DotfilesGuardName.retry") -Force -ErrorAction SilentlyContinue
     } else {
         $note = 'retried on the next apply'
         if ($DotfilesGuardName -match '^run_(once|onchange)_') {
@@ -87,8 +87,8 @@ function Start-DotfilesGuard {
     $script:DotfilesGuardName = $Name
     $script:DotfilesGuardScript = $Path
     $old = @((Join-Path $DotfilesGuardDir $Name), (Join-Path $DotfilesGuardDir "$Name.apply"))
-    # A new run by chezmoi (not a retry) starts a fresh retry budget.
-    if ($env:DOTFILES_GUARD_RETRY -ne '1') { $old += Join-Path $DotfilesGuardDir "$Name.attempts" }
+    # A new run by chezmoi (not a retry) starts a fresh retry schedule.
+    if ($env:DOTFILES_GUARD_RETRY -ne '1') { $old += Join-Path $DotfilesGuardDir "$Name.retry" }
     foreach ($o in $old) {
         if (Test-Path -LiteralPath $o) { Remove-Item -LiteralPath $o -Force -ErrorAction SilentlyContinue }
     }

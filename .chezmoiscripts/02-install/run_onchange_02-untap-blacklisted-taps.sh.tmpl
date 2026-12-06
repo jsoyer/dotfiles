@@ -1,6 +1,6 @@
 {{- if lookPath "brew" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_02-untap-blacklisted-taps.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_02-untap-blacklisted-taps.sh'
 # Untap third-party taps listed in Brewfile_blacklist.
 # Homebrew 6 errors hard on stale cask DSL (sidneys/homebrew: macos :sierra).
 # blacklist: {{ include "dot_private/Brewfile_blacklist" | sha256sum }}

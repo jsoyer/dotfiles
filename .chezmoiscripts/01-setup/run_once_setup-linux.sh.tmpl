@@ -16,7 +16,7 @@
 {{- $isArchServer    := eq $mp "arch-server" -}}
 {{- $isArch          := or $isArchDesktop $isArchServer $isOmArchy -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_setup-linux.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_setup-linux.sh'
 # =============================================================================
 # Linux Setup - Locale, Repositories, Tailscale
 # =============================================================================

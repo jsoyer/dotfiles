@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -34,7 +35,11 @@ EXEMPT = {
     "run_after_generate-secrets.sh.tmpl",
 }
 
-SH_GUARD = """. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start '%s'"""
+SH_GUARD = (
+    '[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && '
+    '. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && '
+    "guard_start '%s'"
+)
 PS1_GUARD = (
     ". '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; "
     "trap { Exit-DotfilesScript 1 \"$_\" }; Start-DotfilesGuard '%s' $PSCommandPath"
@@ -142,7 +147,11 @@ class StaticGuard(unittest.TestCase):
 
     def test_guard_matches_every_include_it_strips(self):
         # The migration check removes exactly the include line: keep the patterns in step.
-        self.assertIn('script-guard\\.sh" && guard_start /', GUARD_SH.read_text())
+        self.assertIn(
+            '/^(\\[ -r ".*\\/\\.chezmoitemplates\\/script-guard\\.sh" \\] && )?'
+            '\\. ".*\\/\\.chezmoitemplates\\/script-guard\\.sh" && guard_start /',
+            GUARD_SH.read_text(),
+        )
         self.assertIn("script-guard\\.ps1''; ", GUARD_PS1.read_text())
 
 
@@ -166,8 +175,16 @@ class GuardBehaviour(unittest.TestCase):
         self.root = Path(tmp.name)
         self.pending = self.root / "state/dotfiles/pending-scripts"
 
-    def script(self, name, body, shell="/usr/bin/env bash", newline=True):
-        text = "#!%s\n. \"%s\" && guard_start '%s'\n%s" % (shell, GUARD_SH, name, body)
+    def script(
+        self, name, body, shell="/usr/bin/env bash", newline=True, guard=str(GUARD_SH)
+    ):
+        text = "#!%s\n[ -r \"%s\" ] && . \"%s\" && guard_start '%s'\n%s" % (
+            shell,
+            guard,
+            guard,
+            name,
+            body,
+        )
         text = text if newline else text.rstrip("\n")
         path = self.root / name
         path.write_text(text)
@@ -322,15 +339,32 @@ class GuardBehaviour(unittest.TestCase):
             self.assertIn("run_onchange_i.sh interrupted (exit %d)" % code, res.stderr)
             self.assertTrue((self.pending / "run_onchange_i.sh").exists())
 
+    def test_missing_guard_runs_the_script_unguarded(self):
+        for shell in ("/usr/bin/env bash", "/bin/sh"):
+            path = self.script(
+                "run_once_g.sh", "echo body\nexit 4\n", shell=shell, guard="/nonexistent/g.sh"
+            )
+            res = self.run_script(path)
+            self.assertEqual((res.returncode, res.stdout), (4, "body\n"), shell)
+
+    def test_state_lookup_leaves_no_temp_copy(self):
+        tmpdir = self.root / "tmp"
+        tmpdir.mkdir()
+        path = self.script("run_once_t.sh", "true\n")
+        for known in (self.unguarded_hash(path), "0" * 64):
+            stub = self.stub_chezmoi("scriptState", known, '{"name":"x"}')
+            self.run_script(path, TMPDIR=str(tmpdir), **self.state_env(stub))
+            self.assertEqual(list(tmpdir.iterdir()), [])
+
     def test_records_are_private(self):
         self.run_script(self.script("run_once_p.sh", "exit 1\n"))
         for d in (self.pending, self.pending.parent):
             self.assertEqual(d.stat().st_mode & 0o777, 0o700, d)
         self.assertEqual((self.pending / "run_once_p.sh").stat().st_mode & 0o777, 0o600)
 
-    def test_retry_budget_survives_retries_and_resets_on_success_or_new_run(self):
+    def test_retry_schedule_survives_retries_and_resets_on_success_or_new_run(self):
         self.pending.mkdir(parents=True)
-        attempts = self.pending / "run_once_b.sh.attempts"
+        attempts = self.pending / "run_once_b.sh.retry"
         attempts.write_text("2\n")
         self.run_script(self.script("run_once_b.sh", "exit 1\n"), DOTFILES_GUARD_RETRY="1")
         self.assertTrue(attempts.exists())
@@ -388,6 +422,7 @@ class EndToEnd(unittest.TestCase):
         )
 
     def apply(self, stdin="", **extra):
+        extra.setdefault("DOTFILES_RETRY_INTERVAL", "0")
         env = _env(self.home, **extra)
         env.pop("XDG_STATE_HOME")
         res = subprocess.run(
@@ -456,19 +491,34 @@ class EndToEnd(unittest.TestCase):
         self.apply()
         self.assertEqual(self.runs(), 1)
 
-    def test_retries_stop_after_the_budget(self):
+    def test_retries_back_off_then_give_up_until_a_new_version(self):
         self.flaky()
-        self.apply(DOTFILES_RETRY_MAX="2")
-        self.apply(DOTFILES_RETRY_MAX="2")
-        self.apply(DOTFILES_RETRY_MAX="2")
-        self.assertEqual(self.runs(), 3)  # first run + 2 retries
-        res = self.apply(DOTFILES_RETRY_MAX="2")
+        self.apply()
+        self.apply(DOTFILES_RETRY_INTERVAL="21600")  # first retry: next apply
+        self.assertEqual(self.runs(), 2)
+        self.apply(DOTFILES_RETRY_INTERVAL="21600")  # retried less than 6 h ago
+        self.assertEqual(self.runs(), 2)
+        retry = self.pending / "run_onchange_flaky.sh.retry"
+        self.assertEqual(retry.stat().st_mode & 0o777, 0o600)
+        first, last = (int(n) for n in retry.read_text().split())
+        retry.write_text("%d %d\n" % (first - 15 * 86400, last - 7 * 3600))
+        res = self.apply(DOTFILES_RETRY_INTERVAL="21600")
+        self.assertEqual(self.runs(), 2)
+        self.assertIn("kept failing for 15 days, no longer retried", res.stderr)
+        self.flaky(extra="\necho v2 >/dev/null")  # a new version: fresh schedule
+        self.apply(DOTFILES_RETRY_INTERVAL="21600")
         self.assertEqual(self.runs(), 3)
-        self.assertIn("still failed after 2 retries", res.stderr)
-        self.flaky(extra="\necho v2 >/dev/null")  # a new version: fresh budget
-        self.apply(DOTFILES_RETRY_MAX="2")
+        self.assertFalse(retry.exists())
+        self.apply(DOTFILES_RETRY_INTERVAL="21600")
         self.assertEqual(self.runs(), 4)
-        self.assertFalse((self.pending / "run_onchange_flaky.sh.attempts").exists())
+
+    def test_no_retry_starts_past_the_apply_budget(self):
+        self.flaky()
+        self.apply()
+        res = self.apply(DOTFILES_RETRY_BUDGET="0")
+        self.assertIn("time budget of 0s used, run_onchange_flaky.sh left", res.stdout)
+        self.assertEqual(self.runs(), 1)
+        self.assertTrue((self.pending / "run_onchange_flaky.sh").exists())
 
     def test_record_is_dropped_when_the_script_no_longer_renders_here(self):
         path = self.flaky()
@@ -484,7 +534,8 @@ class EndToEnd(unittest.TestCase):
             "run_onchange_slow.sh.tmpl",
             "echo x >> %s\n"
             'if read -r line; then echo "stdin:$line"; else echo stdin-eof; fi\n'
-            "[ -e %s ] || exit 1\nsleep 30\n" % (self.count, self.flag),
+            "[ -e %s ] || exit 1\nsleep 300 &\necho $! > %s\nsleep 30\n"
+            % (self.count, self.flag, self.root / "child"),
         )
         self.apply()
         self.flag.touch()
@@ -493,6 +544,17 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("stdin:secret", res.stdout)
         self.assertIn("timed out after 2s", res.stderr)
         self.assertTrue((self.pending / "run_onchange_slow.sh").exists())
+        # The whole process group goes: no orphaned child (brew, curl...).
+        child = int((self.root / "child").read_text())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(child, 9)
+            self.fail("child of the timed-out script survived")
 
     def runs(self):
         return len(self.count.read_text().splitlines()) if self.count.exists() else 0

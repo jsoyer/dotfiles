@@ -5,7 +5,7 @@
 {{- $isFedoraDesktop := eq $mp "fedora-desktop" -}}
 {{- if or $isUbuntuDesktop $isFedoraDesktop -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_07-cleanup-flatpak-to-native.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_07-cleanup-flatpak-to-native.sh'
 # =============================================================================
 # Flatpak Cleanup — Remove apps migrated to native packages (one-shot)
 # =============================================================================

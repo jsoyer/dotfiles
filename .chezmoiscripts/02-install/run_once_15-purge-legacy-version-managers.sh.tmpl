@@ -1,7 +1,7 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if ne .chezmoi.os "windows" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_15-purge-legacy-version-managers.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_15-purge-legacy-version-managers.sh'
 # =============================================================================
 # One-time cleanup: remove the legacy language version managers (pyenv, rbenv,
 # nvm, jenv) now that mise manages node/python/ruby/java/go/rust.

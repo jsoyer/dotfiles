@@ -1,6 +1,6 @@
 {{- if and (eq .chezmoi.os "linux") (ne (includeTemplate "can-sudo" .) "true") -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_before_00-sudo-preflight.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_before_00-sudo-preflight.sh'
 # =============================================================================
 # Sudo preflight - Linux
 # Renders only when sudo is unusable (see .chezmoitemplates/can-sudo). The

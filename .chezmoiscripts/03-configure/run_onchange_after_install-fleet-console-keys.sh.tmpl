@@ -1,6 +1,6 @@
 {{- if eq .chezmoi.os "linux" -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_install-fleet-console-keys.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_install-fleet-console-keys.sh'
 # Ajoute les cles publiques "console" (dot_local/share/fleet/console-keys) a
 # ~/.ssh/authorized_keys, UNIQUEMENT sur un master (hostname dans `masters:` de fleet.yml) :
 # une console (ex. REDACTED-HOST) peut ainsi ouvrir un shell sur le master avec sa propre cle,

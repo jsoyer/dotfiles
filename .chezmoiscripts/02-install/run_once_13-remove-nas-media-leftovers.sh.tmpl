@@ -1,6 +1,6 @@
 {{- if not (or (eq .chezmoi.hostname "REDACTED-HOST") (eq .chezmoi.hostname "REDACTED-HOST")) -}}
 #!/usr/bin/env bash
-. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_13-remove-nas-media-leftovers.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_13-remove-nas-media-leftovers.sh'
 # =============================================================================
 # One-time: delete leftover NAS-only media scripts off REDACTED-HOST / REDACTED-HOST.
 # .chezmoiignore stops chezmoi from re-applying them. chezmoiremove is not
