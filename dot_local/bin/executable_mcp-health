@@ -44,13 +44,20 @@ _check_env() {
     fi
 }
 
-# GITHUB_TOKEN is not exported by the dotfiles; `gh auth login` also counts.
-if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    _check "github (GITHUB_TOKEN)" "ok"
-elif command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then
-    _check "github (gh auth)" "ok"
+# GITHUB_TOKEN is not exported by the dotfiles: gh and git use the keyring login.
+if command -v gh >/dev/null 2>&1; then
+    if env -u GITHUB_TOKEN -u GH_TOKEN gh auth token >/dev/null 2>&1; then
+        _check "github (gh auth)" "ok"
+    else
+        _check "github (gh auth)" "warn" "gh: no keyring login on $(hostname -s 2>/dev/null || hostname). Next: gh auth login"
+    fi
+    if [[ -n "${GITHUB_TOKEN:-}" || -n "${GH_TOKEN:-}" ]]; then
+        _check "github (token env)" "warn" "GITHUB_TOKEN/GH_TOKEN overrides the gh keyring login for gh and git"
+    fi
+elif [[ -n "${GITHUB_TOKEN:-}" || -n "${GH_TOKEN:-}" ]]; then
+    _check "github (token env)" "ok"
 else
-    _check "github (GITHUB_TOKEN)" "fail" "not set and gh not logged in"
+    _check "github (gh auth)" "fail" "gh not installed and no token set"
 fi
 _check_env "slack" "SLACK_BOT_TOKEN"
 _check_env "slack" "SLACK_TEAM_ID"
