@@ -1,85 +1,28 @@
 #!/usr/bin/env bash
-# Manual system/package upgrade entry point. Unattended chezmoi autoupdate does not call this.
-
+# cmupgrade: thin wrapper of `sysup` (the one update path). Not called by autoupdate.
+# Usage: cmupgrade [--dry-run|-n] [--yes|-y] [sysup options, e.g. --reboot]
+#   --yes/-y   accepted and ignored: sysup is non-interactive
+#   --dry-run  print what sysup would run; execute nothing
 set -euo pipefail
 
-YES=false
 DRY_RUN=false
-
-usage() {
-    cat <<'EOF'
-Usage: cmupgrade [--yes] [--dry-run]
-
-Runs package upgrades manually for the current platform/profile.
-This is intentionally separate from chezmoi-autoupdate.
-EOF
-}
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --yes|-y) YES=true ;;
+ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --yes|-y) ;;
         --dry-run|-n) DRY_RUN=true ;;
-        --help|-h) usage; exit 0 ;;
-        *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+        -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) ARGS+=("$arg") ;;
     esac
-    shift
 done
 
-run() {
-    printf '+ %s\n' "$*"
-    if [[ "${DRY_RUN}" == "false" ]]; then
-        "$@"
-    fi
-}
-
-if [[ "${YES}" == "false" && "${DRY_RUN}" == "false" ]]; then
-    read -r -p "Run package upgrades on this machine? [y/N] " reply
-    case "${reply}" in
-        y|Y|yes|YES) ;;
-        *) printf 'Cancelled.\n'; exit 0 ;;
-    esac
+if [[ "${DRY_RUN}" == "true" ]]; then
+    printf 'cmupgrade --dry-run: sysup would update, in order (nothing is run):\n'
+    printf '  %s\n' "OS packages (apt, dnf, pacman, apk, rpm-ostree)" \
+        "Flatpak apps" "Homebrew / Linuxbrew, App Store (mas)" "oh-my-zsh" \
+        "AI CLIs" "mise tools" "herdr" "OS release check (notify only)"
+    exit 0
 fi
 
-if command -v brew >/dev/null 2>&1; then
-    if command -v breww >/dev/null 2>&1; then
-        run breww update
-        run breww upgrade
-    else
-        run brew update
-        run brew upgrade
-    fi
-    run brew cleanup
-fi
-
-if command -v apt >/dev/null 2>&1; then
-    run sudo apt update
-    run sudo apt dist-upgrade -y
-    run sudo apt autoremove -y
-fi
-
-if command -v dnf >/dev/null 2>&1; then
-    run sudo dnf upgrade -y
-fi
-
-if command -v pacman >/dev/null 2>&1; then
-    run sudo pacman -Syu --noconfirm
-    if command -v yay >/dev/null 2>&1; then
-        run yay -Sua --noconfirm
-    fi
-fi
-
-if command -v rpm-ostree >/dev/null 2>&1; then
-    run sudo rpm-ostree upgrade
-fi
-
-if command -v flatpak >/dev/null 2>&1; then
-    run flatpak update -y
-fi
-
-if command -v uv >/dev/null 2>&1; then
-    run uv self update
-fi
-
-if command -v claude >/dev/null 2>&1; then
-    run claude update
-fi
+printf 'cmupgrade now runs sysup\n' >&2
+exec sysup ${ARGS[@]+"${ARGS[@]}"}

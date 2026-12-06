@@ -1,5 +1,7 @@
 # ~/.config/mise/config.toml — agent host (T3 Code / Paseo server)
 # Written by agent-host-setup from ~/.local/share/agent-host/mise-agents.toml.
+# CLIs owned by install-ai (`install-ai --list-owned`) are NOT declared here:
+# one channel per CLI.
 # Agent CLIs are pinned as a tested set: agents-update.timer (05:00) bumps them,
 # smoke-tests every CLI and rolls the whole set back if one breaks. Paseo is an
 # opt-in exception (`agent-host-setup --paseo`) and follows the latest stable
@@ -10,16 +12,9 @@ node = "lts"
 bun = "1.4.5"
 uv = "0.13.9"
 # postinstall required (native binary): scripts allowed for THIS package only
-"npm:@anthropic-ai/claude-code" = { version = "2.1.330", npm_args = "--ignore-scripts=false" }
-"npm:@openai/codex" = "0.171.0"
-"npm:@github/copilot" = "1.0.114"
-# postinstall required (native binary): scripts allowed for THIS package only
 "npm:opencode-ai" = { version = "1.19.6", npm_args = "--ignore-scripts=false" }
 # OpenCode 2 (binary opencode2). Listed AFTER opencode-ai: `opencode` stays v1.
 "npm:@opencode/cli" = { version = "2.4.0", npm_args = "--ignore-scripts=false" }
-# pi: the @mariozechner scope is deprecated (May 2026, last 0.73.1).
-"npm:@earendil-works/pi-coding-agent" = "1.6.0"
-"npm:@oh-my-pi/pi-coding-agent" = "19.1.0"
 "npm:cline" = "3.0.75"
 # Obsidian CLI (`ob`, Node >= 22); skills: npx skills add obsidianmd/obsidian-skills -g
 "npm:obsidian-headless" = "0.0.14"
