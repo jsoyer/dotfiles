@@ -202,7 +202,7 @@ class PinKeysTests(unittest.TestCase):
         self.ssh_g["gamma"] = "port 2222\nhostkeyalias gamma-alias\n"
         self.scanned[IPS["gamma"]] = self.blob1
         self.go("gamma")
-        self.assertEqual(self.kh.read_text(), self.pinned_line("[gamma-alias]:2222", self.blob1))
+        self.assertEqual(self.kh.read_text(), self.pinned_line("gamma-alias", self.blob1))
 
     def test_known_key_leaves_the_file_byte_identical(self):
         content = "# mine\n" + self.pinned_line("gamma", self.blob1)
