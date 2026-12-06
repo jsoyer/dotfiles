@@ -1,0 +1,48 @@
+{{- if ne .chezmoi.os "windows" -}}
+#!/bin/sh
+. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_retry-failed-scripts.sh'
+# =============================================================================
+# Retry the run_once_/run_onchange_ scripts that failed on an earlier apply.
+# The script guard (.chezmoitemplates/script-guard.sh) turns a failure into one
+# warning + exit 0 (chezmoi records the script as done and goes on) and copies
+# the rendered script to the pending dir. This script runs last (run_after_,
+# last directory) and reruns each pending copy; the copy clears its record
+# when it succeeds and records itself again when it fails.
+# Cheap when nothing is pending (one test). Never fails the apply (guard).
+# Skipped: a record made during THIS apply (same chezmoi process: the next
+# apply retries it). Dropped: a script no longer in the source.
+# POSIX sh: also runs where only /bin/sh exists (Alpine, FreeBSD).
+# =============================================================================
+set -u
+
+_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles/pending-scripts"
+[ -d "$_dir" ] || exit 0
+_src='{{ .chezmoi.sourceDir }}/.chezmoiscripts'
+
+for _f in "$_dir"/run_*; do
+    [ -f "$_f" ] || continue
+    case "$_f" in *.apply|*.tmp.*) continue ;; esac
+    _name="${_f##*/}"
+    if [ "$(cat "$_f.apply" 2>/dev/null)" = "$PPID" ]; then
+        continue
+    fi
+    if [ -z "$(find "$_src" \( -name "$_name.tmpl" -o -name "$_name" \) -print 2>/dev/null | head -n 1)" ]; then
+        rm -f "$_f" "$_f.apply"
+        echo "retry: ${_name} is no longer in the source, dropped"
+        continue
+    fi
+    if ! _tmp="$(mktemp "${TMPDIR:-/tmp}/dotfiles-retry.XXXXXX")"; then
+        echo "Warning: retry: no temp file, ${_name} left for the next apply" >&2
+        continue
+    fi
+    if cp "$_f" "$_tmp"; then
+        echo "retry: running ${_name} again (it failed on an earlier apply)"
+        case "$(head -n 1 "$_tmp")" in
+            '#!/bin/sh'*) DOTFILES_GUARD_RETRY=1 sh "$_tmp" ;;
+            *) DOTFILES_GUARD_RETRY=1 bash "$_tmp" ;;
+        esac
+    fi
+    rm -f "$_tmp"
+done
+exit 0
+{{- end -}}
