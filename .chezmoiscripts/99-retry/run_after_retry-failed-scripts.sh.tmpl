@@ -40,10 +40,18 @@ _start="$(date +%s)"
 DOTFILES_GUARD_RETRY=1
 export DOTFILES_GUARD_RETRY
 
+# _kill_group SIGNAL PID: signal PID's whole process group (PID leads it),
+# else PID alone. `kill -s SIG -- -PGID`: dash rejects `kill -SIG -- -PGID`.
+_kill_group() {
+    kill -s "$1" -- "-$2" 2>/dev/null || kill -s "$1" "$2" 2>/dev/null
+}
+
 # _bounded MARKER SECONDS CMD...: run CMD detached from the terminal (stdin
 # /dev/null, own session or process group) for at most SECONDS; on timeout
-# (or a stop on a terminal read) kill its whole process group and create
-# MARKER. Returns CMD's status.
+# (or a stop on a terminal read) create MARKER, TERM its whole process group,
+# then KILL what is left of it 5 s later: a descendant that ignores TERM would
+# otherwise keep chezmoi's output pipe open and hang the apply.
+# Returns CMD's status.
 _bounded() {
     _mark="$1"
     _secs="$2"
@@ -61,25 +69,29 @@ _bounded() {
         _i=0
         while [ "$_i" -lt "$_secs" ]; do
             sleep 1
-            kill -0 "$_job" 2>/dev/null || exit 0
+            kill -s 0 "$_job" 2>/dev/null || exit 0
             case "$(ps -o stat= -p "$_job" 2>/dev/null)" in
                 T*) break ;;  # stopped on a terminal read: it would never finish
             esac
             _i=$((_i + 1))
         done
         : >"$_mark"
-        kill -TERM -- "-$_job" 2>/dev/null || kill -TERM "$_job" 2>/dev/null
-        kill -CONT -- "-$_job" 2>/dev/null
-        sleep 5
-        if kill -0 "$_job" 2>/dev/null; then
-            kill -KILL -- "-$_job" 2>/dev/null || kill -KILL "$_job" 2>/dev/null
-        fi
+        _kill_group TERM "$_job"
+        _kill_group CONT "$_job"
     ) </dev/null >/dev/null 2>&1 &
     _watchdog=$!
     wait "$_job"
     _rc=$?
     kill "$_watchdog" 2>/dev/null
     wait "$_watchdog" 2>/dev/null
+    if [ -e "$_mark" ]; then
+        _i=0
+        while [ "$_i" -lt 5 ] && kill -s 0 -- "-$_job" 2>/dev/null; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        _kill_group KILL "$_job"
+    fi
     return "$_rc"
 }
 
