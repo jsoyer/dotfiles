@@ -8,7 +8,7 @@ Chemins relatifs à la racine du dépôt dotfiles.
 - **Owner:** `dot_local/share/fleet/agent/fleet-agent.sh` (et `fleet-agent.ps1`)
 - **Preconditions:** l'appelant passe par la clé `fleet-master-<master>` à commande imposée ; `SSH_ORIGINAL_COMMAND` = un verbe seul.
 - **Postconditions:** verbe inconnu ou argument supplémentaire ⇒ code 1, rien exécuté, refus journalisé.
-- **Invariants:** liste exacte `check update reboot-status reboot report`, identique dans les agents Unix et Windows ; `ping` n'est jamais un verbe agent.
+- **Invariants:** liste exacte `check update reboot-status reboot report` dans les agents Unix et Windows, plus `packages` dans l'agent Unix seul (`schema.UNIX_ONLY_VERBS`, jamais envoyé à un hôte Windows) ; `ping` n'est jamais un verbe agent.
 - **Verify:** `for f in dot_local/share/fleet/agent/fleet-agent.sh dot_local/share/fleet/agent/fleet-agent.ps1; do test ! -f $f && continue; for v in check update reboot-status reboot report; do grep -q "$v" $f || exit 1; done; ! grep -qiE "^[[:space:]]*'?ping'?\)" $f || exit 1; done`
 - **Fix:** réaligner la liste blanche sur §12 dans les deux agents.
 
@@ -16,7 +16,7 @@ Chemins relatifs à la racine du dépôt dotfiles.
 - **Owner:** contrat JSON v1 (§12), validé par `dot_local/share/fleet/lib/schema.py`
 - **Preconditions:** toute sortie d'agent ou de module API passe par `schema.py` avant rendu.
 - **Postconditions:** sortie invalide ⇒ `failed`.
-- **Invariants:** agent : `started running updated up-to-date degraded failed busy skipped unsupported` ; master seul : `offline unreachable timeout held`.
+- **Invariants:** agent : `started running updated up-to-date degraded failed busy skipped unsupported` (verbe `packages` : `reported failed unsupported` seulement, `schema.PACKAGES_STATUSES`) ; master seul : `offline unreachable timeout held`.
 - **Verify:** `f=dot_local/share/fleet/lib/schema.py; test ! -f $f || for s in started running updated up-to-date degraded failed busy skipped unsupported offline unreachable timeout held; do grep -q "\"$s\"" $f || exit 1; done`
 - **Fix:** corriger `schema.py` et les producteurs pour revenir à la liste §12.
 
