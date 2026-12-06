@@ -157,6 +157,10 @@ def ssh_failure(cmd):
         return None, proc.stdout
     err = proc.stderr.lower()
     if proc.returncode == 255:
+        if "host key verification failed" in err:
+            return "host key unknown: ssh %s once to accept it" % cmd[-2].split("@")[-1], ""
+        if "too many authentication failures" in err:
+            return "ssh key refused (too many keys offered: set IdentitiesOnly)", ""
         if "permission denied" in err:
             return "ssh key refused", ""
         if "connection refused" in err:
