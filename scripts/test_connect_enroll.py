@@ -40,6 +40,7 @@ host="${target#*@}"
 export HOME="$FAKE_ROOT/$host/home"
 mkdir -p "$HOME"
 [ -f "$FAKE_ROOT/$host/down" ] && { echo "ssh: connect to host $host port 22: Connection timed out" >&2; exit 255; }
+[ -f "$FAKE_ROOT/$host/unknownkey" ] && { echo "Host key verification failed." >&2; exit 255; }
 [ -f "$FAKE_ROOT/$host/denied" ] && { echo "$host: Permission denied (publickey)." >&2; exit 255; }
 case "$*" in
   *install-token*) [ "$FAKE_FAIL_INSTALL" = "$host" ] && { cat >/dev/null; exit 1; } ;;
@@ -277,6 +278,12 @@ class EnrollTests(Case):
         (self.root / "bravo/denied").write_text("")
         proc = self.enroll("bravo")
         self.assertIn("bravo: FAILED (ssh key refused)", proc.stdout)
+
+    def test_unknown_host_key_is_named(self):
+        (self.root / "bravo").mkdir()
+        (self.root / "bravo/unknownkey").write_text("")
+        proc = self.enroll("bravo")
+        self.assertIn("bravo: FAILED (host key unknown: ssh bravo once to accept it)", proc.stdout)
 
     def test_missing_secret_read_is_named(self):
         (self.root / "bravo").mkdir()
