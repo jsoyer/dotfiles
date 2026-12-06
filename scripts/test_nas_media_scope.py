@@ -5,6 +5,8 @@ serie_renommer.py was added after the ignore list and leaked onto Mac Pro.
 These checks fail if another bin/ sibling is introduced without the same scope.
 """
 
+from __future__ import annotations
+
 import unittest
 from pathlib import Path
 
