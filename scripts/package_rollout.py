@@ -17,6 +17,12 @@ two editable TSV tables (hosts.tsv, manifests.tsv) and ingested report files.
       the tables hold no tailnet name, 100.x address, `@`, bot token or chat id.
       Exit 1 on any problem (and, with --require-validated, on any `no` row).
 
+Reports come from `fleet packages` (run dirs ~/.local/state/fleet/packages/<UTC>/<alias>.json)
+and from Taildrop (~/.local/state/fleet/packages/taildrop/<hostname>.json, pushed by Macs,
+Windows PCs and agent-less hosts, see lib/package_taildrop.py), so
+`--reports ~/.local/state/fleet/packages/*` now includes the Taildrop reports; the newest of
+both wins per host (Taildrop files rank by their mtime).
+
 Library: classify_manifests(source, reports) -> list of row dicts (class, read_by,
 lines, unique_entries, proposed_action, note). `reports` may be empty: the machine
 registry alone is then the only reader.
@@ -30,6 +36,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +82,7 @@ EXPECTED_KINDS = (
 NO_CHEZMOI_KINDS = ("homeassistant", "opnsense")
 SERVER_PREFIXES = ("omv-", "ha-", "bbh-", "opnsense")
 LAYER_KEYS = ("base", "personal", "professional", "server")
+TAILDROP_DIR = "taildrop"  # ~/.local/state/fleet/packages/taildrop, filled by package_taildrop.py
 FLEET_DIR_STAMP = re.compile(r"(\d{8}T\d{6}Z)(?:-(\d+))?")
 SAFE_FILE = re.compile(r"[A-Za-z0-9-]{1,63}")
 DECIDE = "à décider"
@@ -475,7 +483,12 @@ def collect_reports(inputs, fleet, err):
                 continue
             alias, source, note = _resolve(report, path, fleet)
             report = dict(report, fleet_alias=alias)
-            key = (_stamp_key(path.parent.name), path.stat().st_mtime)
+            mtime = path.stat().st_mtime
+            stamp = _stamp_key(path.parent.name)
+            if path.parent.name == TAILDROP_DIR:
+                # Taildrop reports have no run stamp: rank them by the time they arrived.
+                stamp = (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(mtime)), 1)
+            key = (stamp, mtime)
             candidates.append(
                 {
                     "identity": alias or report["hostname"],

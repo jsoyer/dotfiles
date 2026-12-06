@@ -1,0 +1,28 @@
+{{- if and (ne .chezmoi.os "windows") (ne (index . "machine_profile" | default "") "mac-pro") -}}
+#!/usr/bin/env bash
+# Sends this machine's package-report/1 to a fleet master over Taildrop when it changed
+# (lib/package_taildrop.py send; no-op on masters, without tailscale/package-plan/fleet.yml).
+# Runs after every chezmoi apply/update (also the ones chezmoi-autoupdate starts).
+#
+# HARD RULE: never fails or blocks chezmoi: no errexit, always exit 0, the python run is
+# bounded by its own deadline AND by the watchdog below (stock macOS has no GNU `timeout`).
+# Output is kept (latest run only) in ~/.local/state/package-report/send.log.
+
+LIB="{{ .chezmoi.homeDir }}/.local/share/fleet/lib/package_taildrop.py"
+STATE="{{ .chezmoi.homeDir }}/.local/state/package-report"
+LIMIT=150
+
+PY="$(command -v python3 2>/dev/null || true)"
+if [ -n "$PY" ] && [ -r "$LIB" ]; then
+  mkdir -p "$STATE" 2>/dev/null || true
+  "$PY" -I "$LIB" send >"$STATE/send.log" 2>&1 </dev/null &
+  worker=$!
+  ( sleep "$LIMIT" & nap=$!; trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    wait "$nap"; kill "$worker" 2>/dev/null; sleep 2; kill -9 "$worker" 2>/dev/null ) >/dev/null 2>&1 &
+  watchdog=$!
+  wait "$worker" 2>/dev/null
+  kill "$watchdog" 2>/dev/null
+  wait "$watchdog" 2>/dev/null
+fi
+exit 0
+{{- end -}}

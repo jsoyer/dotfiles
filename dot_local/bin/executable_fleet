@@ -11,6 +11,8 @@
 #   fleet hold HOST --reason R --until D | unhold HOST | holds
 #   fleet reminder                 notification if no `fleet up` for 14 days (timer; opens no connection)
 #   fleet notify-test [--event summary|stale|not-back|refused|pull|reminder]   send a [TEST] notification
+#   fleet pin-keys [-q] [--if-master] [host...]   pin missing SSH host keys over Tailscale (trust on first use)
+#   fleet package-send | package-receive   package reports over Taildrop (sender everywhere, receiver on masters; always exit 0)
 #   fleet bootstrap HOST --user U [--apply]   install the agent on an OMV / PiKVM (dry run by default)
 #   fleet help
 #
@@ -30,7 +32,7 @@
 # down, no connection tried), unreachable (peer online but SSH fails).
 #
 # Environment: FLEET_DIR (default ~/.local/share/fleet), FLEET_YML, FLEET_PYTHON,
-# FLEET_SSH, FLEET_SSH_IDENTITY (private key path; default = ~/.ssh/fleet_ed25519 when
+# FLEET_SSH, FLEET_KNOWN_HOSTS (pin-keys, bootstrap), FLEET_SSH_IDENTITY (private key path; default = ~/.ssh/fleet_ed25519 when
 # it exists, else ssh config/agent).
 # Must run on stock macOS bash 3.2 / Python 3.9.
 
@@ -49,6 +51,8 @@ fi
 INVENTORY="$FLEET_DIR/lib/inventory.py"
 ORCHESTRATE="$FLEET_DIR/lib/orchestrate.py"
 BOOTSTRAP="$FLEET_DIR/lib/bootstrap.py"
+PIN_KEYS="$FLEET_DIR/lib/pin_keys.py"
+PACKAGE_TAILDROP="$FLEET_DIR/lib/package_taildrop.py"
 
 die() { printf 'fleet: %s\n' "$1" >&2; exit 2; }
 
@@ -84,6 +88,10 @@ Commands:
   hold      HOST --reason TEXT --until DATE ; unhold HOST ; holds
   reminder  notification reminder when no `fleet up` ran for 14 days (used by the timer)
   notify-test [--event E]   send a [TEST] notification to every channel (summary|stale|not-back|refused|pull|reminder)
+  pin-keys  [hosts] [--quiet] [--if-master]   record the SSH host key of every online host whose key
+            is unknown (ssh-keyscan at its Tailscale address; never replaces a key; prints aliases only)
+  package-send | package-receive   push this machine's package report to a master over Taildrop /
+            collect the ones pushed to this master (always exit 0; run by chezmoi / chezmoi-autoupdate)
   bootstrap HOST --user U [--apply] [--path NAME=/abs]   install the agent on omv/pikvm:
             dry run by default; --apply shows the sudoers fragment and asks for confirmation
   help   this text
@@ -229,6 +237,12 @@ main() {
     bootstrap)
       [ -r "$BOOTSTRAP" ] || die "bootstrap library not found: $BOOTSTRAP"
       exec "$FLEET_PYTHON" -I "$BOOTSTRAP" ${1+"$@"} ;;
+    pin-keys)
+      [ -r "$PIN_KEYS" ] || die "pin-keys library not found: $PIN_KEYS"
+      exec "$FLEET_PYTHON" -I "$PIN_KEYS" ${1+"$@"} ;;
+    package-send|package-receive)
+      [ -r "$PACKAGE_TAILDROP" ] || exit 0
+      exec "$FLEET_PYTHON" -I "$PACKAGE_TAILDROP" "${cmd#package-}" ;;
     help|-h|--help) usage ;;
     *) printf 'fleet: unknown command %s\n' "$(clean "$cmd")" >&2; usage >&2; exit 2 ;;
   esac

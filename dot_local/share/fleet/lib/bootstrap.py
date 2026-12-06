@@ -220,13 +220,19 @@ def authorized_lines(masters: Sequence[str], env: Dict[str, str],
     return lines, missing
 
 
-def scan_host_key(run: Runner, env: Dict[str, str], name: str) -> str:
-    """The target's ed25519 host key as a known_hosts line (ssh-keyscan, read-only)."""
-    rc, out, _ = run([env.get("FLEET_SSH_KEYSCAN", "ssh-keyscan"), "-t", "ed25519", "-T", "10", name], 30)
+def scan_host_key(run: Runner, env: Dict[str, str], name: str, label: Optional[str] = None,
+                  timeout: int = 10) -> str:
+    """The target's ed25519 host key as a known_hosts line (ssh-keyscan, read-only).
+
+    ``name`` is what gets scanned; ``label`` (default ``name``) is the name written in the line,
+    so a peer can be scanned at its tailnet address and pinned under the name ssh will use."""
+    label = label or name
+    rc, out, _ = run([env.get("FLEET_SSH_KEYSCAN", "ssh-keyscan"), "-t", "ed25519", "-T", str(timeout),
+                      name], timeout + 20)
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 3 and parts[1] == "ssh-ed25519":
-            candidate = "%s %s %s" % (name, parts[1], parts[2])
+            candidate = "%s %s %s" % (label, parts[1], parts[2])
             if HOSTKEY_LINE.fullmatch(candidate):
                 return candidate
     raise BootstrapError("cannot read the ed25519 host key of %s (rc %d)" % (name, rc))
@@ -363,24 +369,31 @@ def apply_script(kind: str, masters: Sequence[str], paths: Dict[str, str], agent
     return "\n".join(out) + "\n"
 
 
+def known_entries(path: Path, name: str, run: Runner, env: Dict[str, str]) -> List[Tuple[str, str]]:
+    """(key type, blob) of every key known for ``name`` in ``path`` (`ssh-keygen -F`, hashed or not)."""
+    if not path.exists():
+        return []
+    rc, out, _ = run([env.get("FLEET_SSH_KEYGEN", "ssh-keygen"), "-F", name, "-f", str(path)], 15)
+    found = []
+    for entry in out.splitlines():
+        parts = entry.split()
+        if rc == 0 and len(parts) >= 3 and not entry.startswith("#"):
+            found.append((parts[-2], parts[-1]))
+    return found
+
+
 def pin_known_host(path: Path, line: str, run: Runner, env: Dict[str, str], write: bool = True) -> bool:
     """Pin the verified host key in known_hosts (0600). True if added, False if already there.
 
     Refuses (BootstrapError "host key mismatch") when a DIFFERENT key is already pinned for the
     name (`ssh-keygen -F`). ``write=False`` only performs the check."""
     name, keytype, blob = line.split(" ")
-    if path.exists():
-        rc, out, _ = run([env.get("FLEET_SSH_KEYGEN", "ssh-keygen"), "-F", name, "-f", str(path)], 15)
-        found = []
-        for entry in out.splitlines():
-            parts = entry.split()
-            if rc == 0 and len(parts) >= 3 and not entry.startswith("#"):
-                found.append((parts[-2], parts[-1]))
-        if (keytype, blob) in found:
-            return False
-        if found:
-            raise BootstrapError("host key mismatch: a different key is already pinned for %s in %s"
-                                 % (name, path))
+    found = known_entries(path, name, run, env)
+    if (keytype, blob) in found:
+        return False
+    if found:
+        raise BootstrapError("host key mismatch: a different key is already pinned for %s in %s"
+                             % (name, path))
     if not write:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
