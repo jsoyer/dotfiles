@@ -9,7 +9,8 @@
 # exact content that failed. Same schedule and bounds as the sh runner:
 # first retry on the next apply, then once per DOTFILES_RETRY_INTERVAL (6 h),
 # given up after DOTFILES_RETRY_MAX_AGE (14 days); stdin from an empty file,
-# at most DOTFILES_RETRY_TIMEOUT seconds per script (900, process tree killed),
+# output through files, at most DOTFILES_RETRY_TIMEOUT seconds per script
+# (900, process tree killed),
 # no new retry once DOTFILES_RETRY_BUDGET seconds (1800) are used.
 # Never fails the apply (guard).
 # =============================================================================
@@ -29,8 +30,7 @@ $interval = Get-Setting $env:DOTFILES_RETRY_INTERVAL 21600
 $maxAge = Get-Setting $env:DOTFILES_RETRY_MAX_AGE 1209600
 function Get-Now { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 $start = Get-Now
-$self = ''
-try { $self = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId } catch { }
+$self = Get-DotfilesApplyId
 $exe = (Get-Process -Id $PID).Path
 
 function Remove-Record([string]$Path, [string]$Name, [string]$Why) {
@@ -77,6 +77,8 @@ foreach ($f in @(Get-ChildItem -LiteralPath $DotfilesGuardDir -File | Where-Obje
     $base = Join-Path ([IO.Path]::GetTempPath()) ('dotfiles-retry-' + [guid]::NewGuid().ToString('N'))
     $tmp = "$base.ps1"
     $stdin = "$base.in"
+    $out = "$base.out"
+    $err = "$base.err"
     try {
         # Only the exact content that failed, and only while it is still current.
         if ($inSource.Name -like '*.tmpl') {
@@ -99,8 +101,10 @@ foreach ($f in @(Get-ChildItem -LiteralPath $DotfilesGuardDir -File | Where-Obje
         Set-Content -LiteralPath $stdin -Value ''
         Write-Host "retry: running $name again (it failed on an earlier apply)"
         $env:DOTFILES_GUARD_RETRY = '1'
+        # Output through files: chezmoi waits for EOF on the script's output,
+        # so a leftover descendant must never hold chezmoi's pipe.
         $p = Start-Process -FilePath $exe -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', "`"$tmp`"") `
-            -NoNewWindow -PassThru -RedirectStandardInput $stdin
+            -NoNewWindow -PassThru -RedirectStandardInput $stdin -RedirectStandardOutput $out -RedirectStandardError $err
         if (-not $p.WaitForExit([int]($limit * 1000))) {
             Stop-Tree $p
             # Killed before its guard could record it: keep the record.
@@ -109,11 +113,13 @@ foreach ($f in @(Get-ChildItem -LiteralPath $DotfilesGuardDir -File | Where-Obje
         } elseif (-not (Test-Path -LiteralPath $f.FullName)) {
             Remove-Item -LiteralPath $scheduleFile -Force -ErrorAction SilentlyContinue
         }
+        try { [Console]::Out.Write([IO.File]::ReadAllText($out)) } catch { }
+        try { [Console]::Error.Write([IO.File]::ReadAllText($err)) } catch { }
     } catch {
         [Console]::Error.WriteLine("Warning: retry: could not rerun $name, left for the next apply")
     } finally {
         Remove-Item Env:\DOTFILES_GUARD_RETRY -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $tmp, $stdin -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmp, $stdin, $out, $err -Force -ErrorAction SilentlyContinue
     }
 }
 exit 0

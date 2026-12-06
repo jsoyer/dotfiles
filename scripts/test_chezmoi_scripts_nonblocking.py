@@ -27,6 +27,8 @@ GUARD_PS1 = ROOT / ".chezmoitemplates/script-guard.ps1"
 RUNNER_SH = SCRIPTS / "99-retry/run_after_retry-failed-scripts.sh.tmpl"
 RUNNER_PS1 = SCRIPTS / "99-retry/run_after_retry-failed-scripts.ps1.tmpl"
 # Templates rendered as the whole body of run_onchange_04-install-linux-packages.
+CHEZMOI = shutil.which("chezmoi") or ""
+PWSH = shutil.which("pwsh") or ""
 LAYERED = ["install-layered-linux", "install-layered-alpine", "install-layered-freebsd"]
 
 # Handled by their own self-healing design (exit 0 everywhere, run_after_ + stamp).
@@ -166,6 +168,7 @@ def _env(home, **extra):
     return env
 
 
+@unittest.skipIf(os.name == "nt", "POSIX shells (Windows runs the .ps1 scripts)")
 class GuardBehaviour(unittest.TestCase):
     """Source the real guard in small scripts (bash and POSIX sh)."""
 
@@ -382,6 +385,7 @@ class GuardBehaviour(unittest.TestCase):
         self.assertFalse((self.root / "chezmoi.log").exists())
 
 
+@unittest.skipIf(os.name == "nt", "POSIX shells (Windows runs the .ps1 scripts)")
 @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi needed for end-to-end applies")
 class EndToEnd(unittest.TestCase):
     """Real `chezmoi apply` runs against a throwaway source, state and home."""
@@ -529,7 +533,44 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.runs(), 1)
         self.assertEqual(list(self.pending.iterdir()), [])
 
-    def test_retry_is_bounded_in_time_and_reads_no_stdin(self):
+    def path_without_setsid(self):
+        """A PATH holding everything on PATH but setsid (as on macOS, FreeBSD)."""
+        bindir = self.root / "no-setsid-bin"
+        bindir.mkdir()
+        for folder in os.environ.get("PATH", "").split(os.pathsep):
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                link = bindir / name
+                src = os.path.join(folder, name)
+                if name == "setsid" or os.path.lexists(str(link)):
+                    continue
+                if os.path.isfile(src) and os.access(src, os.X_OK):
+                    os.symlink(src, str(link))
+        return str(bindir)
+
+    def own_group_without_setsid(self):
+        # The runner is #!/bin/sh. Without setsid it needs job control for a
+        # process group of its own; dash has none without a terminal, so a
+        # descendant can outlive the timeout there (it no longer holds the
+        # apply: the output goes through files).
+        return not os.path.realpath("/bin/sh").endswith("dash")
+
+    def assert_gone(self, pidfile, what, must=True):
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, 9)
+        if must:
+            self.fail("%s survived the timeout" % what)
+
+    def bounded_in_time_and_reads_no_stdin(self, **extra):
         self.write(
             "run_onchange_slow.sh.tmpl",
             "echo x >> %s\n"
@@ -539,24 +580,22 @@ class EndToEnd(unittest.TestCase):
         )
         self.apply()
         self.flag.touch()
-        res = self.apply(stdin="secret\n", DOTFILES_RETRY_TIMEOUT="2")
+        res = self.apply(stdin="secret\n", DOTFILES_RETRY_TIMEOUT="2", **extra)
         self.assertIn("stdin-eof", res.stdout)
         self.assertNotIn("stdin:secret", res.stdout)
         self.assertIn("timed out after 2s", res.stderr)
         self.assertTrue((self.pending / "run_onchange_slow.sh").exists())
         # The whole process group goes: no orphaned child (brew, curl...).
-        child = int((self.root / "child").read_text())
-        for _ in range(50):
-            try:
-                os.kill(child, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            os.kill(child, 9)
-            self.fail("child of the timed-out script survived")
+        return self.root / "child"
 
-    def test_timeout_kills_a_descendant_that_ignores_term_and_holds_stdout(self):
+    def test_retry_is_bounded_in_time_and_reads_no_stdin(self):
+        self.assert_gone(self.bounded_in_time_and_reads_no_stdin(), "child")
+
+    def test_retry_is_bounded_in_time_without_setsid(self):
+        child = self.bounded_in_time_and_reads_no_stdin(PATH=self.path_without_setsid())
+        self.assert_gone(child, "child", must=self.own_group_without_setsid())
+
+    def stuck_descendant(self, **extra):
         # A grandchild that ignores TERM and keeps the output pipe open must not
         # hang the apply: chezmoi waits for EOF on the script's stdout.
         self.write(
@@ -568,20 +607,20 @@ class EndToEnd(unittest.TestCase):
         self.apply()
         self.flag.touch()
         began = time.monotonic()
-        res = self.apply(DOTFILES_RETRY_TIMEOUT="2")
+        res = self.apply(DOTFILES_RETRY_TIMEOUT="2", **extra)
         elapsed = time.monotonic() - began
         self.assertIn("timed out after 2s", res.stderr)
         self.assertLess(elapsed, 2 + 5 + 15, "apply waited for the stuck descendant")
-        stuck = int((self.root / "stuck").read_text())
-        for _ in range(50):
-            try:
-                os.kill(stuck, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            os.kill(stuck, 9)
-            self.fail("descendant that ignores TERM survived")
+        return self.root / "stuck"
+
+    def test_timeout_kills_a_descendant_that_ignores_term_and_holds_stdout(self):
+        self.assert_gone(self.stuck_descendant(), "descendant ignoring TERM")
+
+    def test_timeout_without_setsid_never_waits_for_a_descendant(self):
+        stuck = self.stuck_descendant(PATH=self.path_without_setsid())
+        self.assert_gone(
+            stuck, "descendant ignoring TERM", must=self.own_group_without_setsid()
+        )
 
     def runs(self):
         return len(self.count.read_text().splitlines()) if self.count.exists() else 0
@@ -653,11 +692,13 @@ class PowerShellGuard(unittest.TestCase):
             "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1",
             str(GUARD_PS1),
         )
-        path.write_text(
-            "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n"
-            + guard % name
-            + "\n"
-            + body
+        path.write_bytes(
+            (
+                "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n"
+                + guard % name
+                + "\n"
+                + body
+            ).encode()
         )
         return subprocess.run(
             ["pwsh", "-NoLogo", "-NoProfile", "-File", str(path)],
@@ -691,21 +732,34 @@ class PowerShellGuard(unittest.TestCase):
         self.assertFalse((self.pending / "run_once_s.ps1").exists())
 
     def ps1_stub(self, bucket, key, out):
-        stub = self.root / "chezmoi"
-        stub.write_text(
-            '#!/bin/sh\ncase "$*" in *"--bucket=%s --key=%s"*) echo \'%s\' ;; esac\n'
-            % (bucket, key, out)
-        )
-        stub.chmod(0o755)
+        """A real chezmoi state file holding one entry (works on every OS)."""
         cfg = self.root / "cfg"
         cfg.mkdir(exist_ok=True)
-        (cfg / "chezmoistate.boltdb").write_text("state")
-        return dict(CHEZMOI_EXECUTABLE=str(stub), CHEZMOI_CONFIG_FILE=str(cfg / "chezmoi.toml"))
+        state = cfg / "chezmoistate.boltdb"
+        if state.exists():
+            state.unlink()
+        subprocess.run(
+            [
+                CHEZMOI,
+                "state",
+                "set",
+                "--persistent-state",
+                str(state),
+                "--bucket=" + bucket,
+                "--key=" + key,
+                "--value=" + out,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        return dict(CHEZMOI_EXECUTABLE=CHEZMOI, CHEZMOI_CONFIG_FILE=str(cfg / "chezmoi.toml"))
 
     def body_hash(self, body):
         unguarded = "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n" + body
         return hashlib.sha256(unguarded.encode()).hexdigest()
 
+    @unittest.skipUnless(CHEZMOI, "chezmoi needed for its state file")
     def test_body_already_run_before_the_guard_is_skipped(self):
         # run_once_: chezmoi's scriptState, keyed by the content hash.
         mark = self.root / "ran"
@@ -717,6 +771,7 @@ class PowerShellGuard(unittest.TestCase):
         self.run_ps1("run_once_m.ps1", body, DOTFILES_GUARD_RETRY="1", **env)
         self.assertTrue(mark.exists())
 
+    @unittest.skipUnless(CHEZMOI, "chezmoi needed for its state file")
     def test_run_onchange_is_checked_against_its_target_entry(self):
         mark = self.root / "ran"
         body = "New-Item -ItemType File -Path '%s' | Out-Null\n" % mark
@@ -733,6 +788,148 @@ class PowerShellGuard(unittest.TestCase):
         env = self.ps1_stub("entryState", target, entry % ("0" * 64))
         self.run_ps1("run_onchange_update-m.ps1", body, **env, **where)
         self.assertTrue(mark.exists())
+
+def _ps1_alive(pid):
+    res = subprocess.run(
+        [
+            PWSH,
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            "if (Get-Process -Id %d -ErrorAction SilentlyContinue) { 'alive' }" % pid,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return "alive" in res.stdout
+
+
+def _ps1_kill(pid):
+    subprocess.run(
+        [PWSH, "-NoLogo", "-NoProfile", "-Command", "Stop-Process -Id %d -Force" % pid],
+        capture_output=True,
+        timeout=60,
+    )
+
+
+@unittest.skipUnless(PWSH and CHEZMOI, "pwsh and chezmoi needed for PowerShell applies")
+class PowerShellEndToEnd(unittest.TestCase):
+    """Real `chezmoi apply` of guarded .ps1 scripts and the .ps1 retry runner.
+
+    On Windows chezmoi runs them with its default .ps1 interpreter (Windows
+    PowerShell 5.1, as on the fleet); elsewhere with pwsh, the runner's
+    Windows-only gate removed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        self.src = self.root / "src"
+        self.home.mkdir()
+        (self.src / ".chezmoitemplates").mkdir(parents=True)
+        shutil.copy(GUARD_PS1, self.src / ".chezmoitemplates/script-guard.ps1")
+        (self.src / ".chezmoiscripts/99-retry").mkdir(parents=True)
+        runner = RUNNER_PS1.read_text()
+        if os.name != "nt":
+            lines = runner.splitlines(True)
+            self.assertIn('eq .chezmoi.os "windows"', lines[0])
+            self.assertIn("end", lines[-1])
+            runner = "".join(lines[1:-1])
+        (self.src / ".chezmoiscripts/99-retry" / RUNNER_PS1.name).write_bytes(runner.encode())
+        (self.src / ".chezmoiscripts/02-install").mkdir()
+        self.config = self.root / "config/chezmoi.toml"
+        self.config.parent.mkdir()
+        self.config.write_text(
+            "" if os.name == "nt"
+            else '[interpreters.ps1]\n    command = "pwsh"\n    args = ["-NoLogo", "-NoProfile"]\n'
+        )
+        self.count = self.root / "count"
+        self.flag = self.root / "ok"
+        self.pending = self.root / "appdata/dotfiles/pending-scripts"
+
+    def write(self, name, body):
+        guard = PS1_GUARD % name[: -len(".tmpl")]
+        text = "$ErrorActionPreference = 'Stop'\n" + guard + "\n" + body
+        path = self.src / ".chezmoiscripts/02-install" / name
+        path.write_bytes(text.encode())
+        return path
+
+    def apply(self, **extra):
+        env = _env(self.home, LOCALAPPDATA=str(self.root / "appdata"), **extra)
+        env.pop("XDG_STATE_HOME")
+        env.setdefault("DOTFILES_RETRY_INTERVAL", "0")
+        return subprocess.run(
+            [
+                CHEZMOI,
+                "apply",
+                "--no-tty",
+                "--force",
+                "--source",
+                str(self.src),
+                "--destination",
+                str(self.home),
+                "--config",
+                str(self.config),
+            ],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+
+    def runs(self):
+        return len(self.count.read_text().split()) if self.count.exists() else 0
+
+    def test_failure_warns_and_is_retried_on_a_later_apply(self):
+        self.write(
+            "run_onchange_flaky.ps1.tmpl",
+            "Add-Content -LiteralPath '%s' -Value x\n"
+            "if (-not (Test-Path -LiteralPath '%s')) { throw 'not yet' }\n"
+            "Write-Output flaky-ok\n" % (self.count, self.flag),
+        )
+        res = self.apply()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Warning: run_onchange_flaky.ps1 failed", res.stderr)
+        self.assertEqual(self.runs(), 1, "retried during the apply that recorded it")
+        self.assertTrue((self.pending / "run_onchange_flaky.ps1").exists())
+        self.flag.touch()
+        res = self.apply()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.runs(), 2)
+        self.assertIn("flaky-ok", res.stdout)
+        self.assertFalse((self.pending / "run_onchange_flaky.ps1").exists())
+
+    def test_retry_timeout_kills_the_process_tree(self):
+        self.write(
+            "run_onchange_slow.ps1.tmpl",
+            "if (-not (Test-Path -LiteralPath '%s')) { throw 'not yet' }\n"
+            "$exe = (Get-Process -Id $PID).Path\n"
+            "$c = Start-Process -FilePath $exe -NoNewWindow -PassThru"
+            " -ArgumentList @('-NoLogo', '-NoProfile', '-Command', 'Start-Sleep 300')\n"
+            "Set-Content -LiteralPath '%s' -Value $c.Id\n"
+            "Start-Sleep 300\n" % (self.flag, self.root / "child"),
+        )
+        self.apply()
+        self.flag.touch()
+        began = time.monotonic()
+        res = self.apply(DOTFILES_RETRY_TIMEOUT="2")
+        elapsed = time.monotonic() - began
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("timed out after 2s", res.stderr)
+        self.assertLess(elapsed, 60, "apply waited past the retry bound")
+        self.assertTrue((self.pending / "run_onchange_slow.ps1").exists())
+        child = int(self.root.joinpath("child").read_text().strip())
+        for _ in range(20):
+            if not _ps1_alive(child):
+                break
+            time.sleep(0.5)
+        else:
+            _ps1_kill(child)
+            self.fail("child of the timed-out script survived")
+
 
 if __name__ == "__main__":
     unittest.main()
