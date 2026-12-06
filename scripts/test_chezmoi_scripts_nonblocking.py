@@ -28,11 +28,10 @@ RUNNER_PS1 = SCRIPTS / "99-retry/run_after_retry-failed-scripts.ps1.tmpl"
 # Templates rendered as the whole body of run_onchange_04-install-linux-packages.
 LAYERED = ["install-layered-linux", "install-layered-alpine", "install-layered-freebsd"]
 
-# Handled by their own self-healing design (exit 0 everywhere, run_always_ + stamp).
+# Handled by their own self-healing design (exit 0 everywhere, run_after_ + stamp).
 EXEMPT = {
-    "run_always_after_install-fleet-agent.sh.tmpl",
-    "run_onchange_after_generate-secrets.sh.tmpl",
-    "run_always_after_generate-secrets.sh.tmpl",
+    "run_after_install-fleet-agent.sh.tmpl",
+    "run_after_generate-secrets.sh.tmpl",
 }
 
 SH_GUARD = """. "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start '%s'"""
