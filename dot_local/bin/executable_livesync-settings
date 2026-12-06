@@ -5,6 +5,7 @@ Usage:
   livesync-settings render --instance <vault> (--from-op [ITEM] | --from-stdin)
                            [--no-remote-tweaks]
   livesync-settings check  --instance <vault>
+  livesync-settings migrate-daemon --instance <vault>
 
   render   build ~/.config/livesync-cli/<vault>/settings.json (0600) from the
            non-secret common model (settings.base.json) plus the CouchDB and
@@ -26,6 +27,10 @@ Usage:
            on an existing settings.json: exit 4, nothing written (the local database must be reinitialised).
   check    print settings=0600|bad|missing, uri=<scheme>://<host>[:port] (no
            credentials, no path), dbname=, encrypt=, passphrase=set|missing.
+  migrate-daemon
+           enable only the two runtime sync flags in existing local settings.
+           No network calls. Exit 10 if the daemon must reload the settings;
+           livesync-setup handles the restart and clears the pending marker.
 
 ITEM is an item name, never a URI (exit 2); default LiveSync-<Name> with
 an initial capital (noxys -> LiveSync-Noxys). The vault name is [a-z0-9][a-z0-9-]{0,31}.
@@ -448,6 +453,39 @@ def publish(p: dict, settings: dict) -> None:
 
 
 # ---------------------------------------------------------------- commands
+def cmd_migrate_daemon(args: argparse.Namespace) -> int:
+    """Update daemon flags under the same lock as render, without fetching secrets."""
+    p = paths(args.instance)
+    final = os.path.join(p["conf"], "settings.json")
+    pending = os.path.join(p["state"], args.instance + ".daemon-settings-pending")
+    try:
+        ensure_dir(p["state"])
+        ensure_dir(p["confroot"])
+        ensure_dir(p["conf"])
+        fd = os.open(os.path.join(p["state"], "settings.lock"),
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "r+") as lock:
+            os.fchmod(lock.fileno(), 0o600)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    raise Fail("daemon settings are not a regular file; nothing written")
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                raise Fail("daemon settings must be a JSON object; nothing written")
+            if data.get("liveSync") is True and data.get("syncOnStart") is True:
+                return 10 if os.path.lexists(pending) else 0
+            data.update(liveSync=True, syncOnStart=True)
+            payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
+            # Record pending work first, so an interrupted or failed activation can retry.
+            write_private(pending, b"", p["state"])
+            write_private(final, payload, p["conf"])
+            return 10
+    except (OSError, ValueError):
+        raise Fail("cannot migrate daemon settings; restart not attempted")
+
+
 def cmd_render(args: argparse.Namespace) -> int:
     if args.from_op is not None and args.from_stdin:
         raise Fail("choose one of --from-op and --from-stdin", 2)
@@ -537,6 +575,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-remote-tweaks", action="store_true")
     c = sub.add_parser("check", add_help=False)
     c.add_argument("--instance", required=True)
+    m = sub.add_parser("migrate-daemon")
+    m.add_argument("--instance", required=True)
     return ap
 
 
@@ -549,7 +589,8 @@ def main(argv: list) -> int:
             return 2
         if not INSTANCE_RE.match(args.instance):
             raise Fail("invalid instance name (expected [a-z0-9][a-z0-9-]{0,31})", 2)
-        return cmd_render(args) if args.cmd == "render" else cmd_check(args)
+        return {"render": cmd_render, "check": cmd_check,
+                "migrate-daemon": cmd_migrate_daemon}[args.cmd](args)
     except Fail as exc:
         print("livesync-settings: %s" % exc, file=sys.stderr)
         return exc.code
