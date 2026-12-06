@@ -85,7 +85,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 ABS_PATH = re.compile(r"/[A-Za-z0-9_./+-]{1,200}")
 PROGRAM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,40}")
 KEY_BLOB = re.compile(r"[A-Za-z0-9+/]+={0,2}")
-HOSTKEY_LINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]* ssh-ed25519 [A-Za-z0-9+/]+={0,2}")
+HOSTKEY_LINE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9_.-]*|\[[A-Za-z0-9][A-Za-z0-9_.-]*\]:[0-9]{1,5}) ssh-ed25519 [A-Za-z0-9+/]+={0,2}")
 REMOTE_TMP = re.compile(r"/(?:var/)?tmp/[A-Za-z0-9._-]{1,100}")
 VERIFY_OK = re.compile(r"OK (/[A-Za-z0-9_./+-]{1,200}) (/[A-Za-z0-9_./+-]{1,200})")
 VERIFY_BAD = re.compile(r"BAD (/[A-Za-z0-9_./+-]{1,200})")
@@ -366,14 +366,16 @@ def key_messages(rows: Sequence[Tuple[str, str, Optional[str]]], probe_skipped: 
 
 
 def scan_host_key(run: Runner, env: Dict[str, str], name: str, label: Optional[str] = None,
-                  timeout: int = 10) -> str:
+                  timeout: int = 10, port: int = 22) -> str:
     """The target's ed25519 host key as a known_hosts line (ssh-keyscan, read-only).
 
     ``name`` is what gets scanned; ``label`` (default ``name``) is the name written in the line,
-    so a peer can be scanned at its tailnet address and pinned under the name ssh will use."""
+    so a peer can be scanned at its tailnet address and pinned under the name ssh will use.
+    ``port`` (default 22) is passed as ``-p`` only when it is not 22."""
     label = label or name
-    rc, out, _ = run([env.get("FLEET_SSH_KEYSCAN", "ssh-keyscan"), "-t", "ed25519", "-T", str(timeout),
-                      name], timeout + 20)
+    port_args = ["-p", str(port)] if port != 22 else []
+    rc, out, _ = run([env.get("FLEET_SSH_KEYSCAN", "ssh-keyscan"), "-t", "ed25519"] + port_args
+                     + ["-T", str(timeout), name], timeout + 20)
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 3 and parts[1] == "ssh-ed25519":
