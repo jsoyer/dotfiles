@@ -175,6 +175,7 @@ jobs:
         run: |
           python3 scripts/test_package_layers.py
           python3 scripts/test_package_report.py
+          python3 scripts/test_package_rollout.py
 
       - name: Package updates never silently leave outdated formulae
         run: |
