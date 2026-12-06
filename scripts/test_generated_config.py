@@ -870,9 +870,9 @@ sys.exit(int(os.environ.get("STUB_" + sys.argv[1].upper() + "_RC", "0")))
 
 
 class GenerateSecretsScript(unittest.TestCase):
-    """Render run_always_after_generate-secrets.sh.tmpl in a sandbox source and run it."""
+    """Render run_after_generate-secrets.sh.tmpl in a sandbox source and run it."""
 
-    TMPL = ROOT / ".chezmoiscripts/03-configure/run_always_after_generate-secrets.sh.tmpl"
+    TMPL = ROOT / ".chezmoiscripts/03-configure/run_after_generate-secrets.sh.tmpl"
     TOOLS = ("bash", "sed", "tail", "tr", "grep", "cat", "env", "dirname", "mkdir", "mv")
 
     @classmethod
@@ -1032,8 +1032,8 @@ class GenerateSecretsScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("agent-alert config NOT generated", result.stdout)
 
-    def test_script_is_run_always_and_every_exit_is_zero(self):
-        self.assertTrue(self.TMPL.name.startswith("run_always_"))
+    def test_script_is_run_after_and_every_exit_is_zero(self):
+        self.assertTrue(self.TMPL.name.startswith("run_after_"))
         src = self.TMPL.read_text()
         exits = re.findall(r"^\s*exit\b(.*)$", src, re.M)
         self.assertTrue(exits)

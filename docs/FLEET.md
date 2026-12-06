@@ -37,7 +37,7 @@ The expected items and fields are described in [SECRETS.md](SECRETS.md).
 
 | Kind | Agent install | Prerequisites on the host |
 |------|---------------|---------------------------|
-| `chezmoi-linux` | chezmoi (`run_always_after_install-fleet-agent`) | passwordless sudo for the `sysup` commands (`/etc/sudoers.d/sysup`, `run_always_install-sudoers-sysup`), `~/.local/bin/sysup`, `op` signed in at apply time so the master keys are written |
+| `chezmoi-linux` | chezmoi (`run_after_install-fleet-agent`) | passwordless sudo for the `sysup` commands (`/etc/sudoers.d/sysup`, `run_always_install-sudoers-sysup`), `~/.local/bin/sysup`, `op` signed in at apply time so the master keys are written |
 | `proxmox` (`multibox`) | chezmoi, same as above | same; agent detects `pveversion`; `critical: true` |
 | `guardian` | chezmoi, same as above | same; updated only if the rest of its site is healthy |
 | `omv` | `fleet bootstrap HOST --user U --apply` | first bootstrap needs root or NOPASSWD sudo; `omv-upgrade` present |
@@ -73,10 +73,10 @@ and only if the kind is `opnsense` or `proxmox` (the validator enforces it).
 
 ### What the chezmoi script does (Linux)
 
-`.chezmoiscripts/03-configure/run_always_after_install-fleet-agent.sh.tmpl`: installs the
+`.chezmoiscripts/03-configure/run_after_install-fleet-agent.sh.tmpl`: installs the
 agent root-owned, enables lingering, and rewrites the `fleet-master-*` lines of
 `~/.ssh/authorized_keys`. See `docs/CHEZMOISCRIPTS.md`. It never fails `chezmoi apply`
-(exit 0 everywhere). It is `run_always` and self-healing: a silent fast path (agent
+(exit 0 everywhere). It is `run_after_` (every apply, after the targets) and self-healing: a silent fast path (agent
 current and every master line present, no sudo, no secret read), otherwise it retries what is
 missing on each apply, printing at most one stderr line when work is deferred.
 
@@ -617,7 +617,7 @@ Nothing below has been done by the code.
   `upgrade` state, to be confirmed on the real box (firmware endpoints are named
   constants). Major releases are never applied. Home Assistant Core failure is
   reported `failed` (not `degraded`) and blocks the OS update.
-- `run_always_after_install-fleet-agent` retries on every apply until the agent and the master
+- `run_after_install-fleet-agent` retries on every apply until the agent and the master
   keys are in place; while sudo needs a password without a terminal (chezmoi-autoupdate) or
   `secret-read` fails, it defers with one stderr line and the next apply tries again.
 - Masking limits: `basic`/`bearer` prose can be over-masked, `user@host` with dotted

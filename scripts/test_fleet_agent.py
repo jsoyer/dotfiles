@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "dot_local/share/fleet/agent/fleet-agent.sh"
 SYSUP = ROOT / "dot_local/bin/executable_sysup"
 SUDOERS_TMPL = ROOT / ".chezmoiscripts/03-configure/run_always_install-sudoers-sysup.sh.tmpl"
-INSTALL_TMPL = ROOT / ".chezmoiscripts/03-configure/run_always_after_install-fleet-agent.sh.tmpl"
+INSTALL_TMPL = ROOT / ".chezmoiscripts/03-configure/run_after_install-fleet-agent.sh.tmpl"
 
 V1_KEYS = {
     "schema", "host", "verb", "status", "reason", "packages", "changes",
@@ -1160,11 +1160,11 @@ class InstallScript(unittest.TestCase):
         self.assertIn("fleet-master-diabolo", self.ak())
         self.assertNotEqual(ak.stat().st_ino, inode_before)
 
-    def test_script_is_run_always_so_deferrals_are_retried(self):
-        self.assertEqual(INSTALL_TMPL.name, "run_always_after_install-fleet-agent.sh.tmpl")
+    def test_script_is_run_after_so_deferrals_are_retried(self):
+        self.assertEqual(INSTALL_TMPL.name, "run_after_install-fleet-agent.sh.tmpl")
         self.assertEqual(list(INSTALL_TMPL.parent.glob("run_onchange*install-fleet-agent*")), [])
         header = INSTALL_TMPL.read_text().split("set -uo pipefail")[0]
-        self.assertIn("run_always", header)
+        self.assertIn("run_after", header)
         self.assertNotIn("scriptState", header)
 
     def _ready_keys(self):
@@ -1463,8 +1463,9 @@ class InstallScriptStatic(unittest.TestCase):
         self.body = self.text.split("set -uo pipefail", 1)[1]
         self.code = "\n".join(ln for ln in self.body.splitlines() if not ln.lstrip().startswith("#"))
 
-    def test_file_is_run_always(self):
-        self.assertTrue(INSTALL_TMPL.name.startswith("run_always_"))
+    def test_file_is_run_after(self):
+        # run_after_: every apply, after the targets (secret-read config written).
+        self.assertTrue(INSTALL_TMPL.name.startswith("run_after_"))
 
     def test_fast_path_precedes_any_sudo_or_secret_read(self):
         fast = self.code.index("if agent_ok && keys_ok; then")
