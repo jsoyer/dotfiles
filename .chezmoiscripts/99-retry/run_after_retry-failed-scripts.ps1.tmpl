@@ -1,0 +1,43 @@
+{{- if eq .chezmoi.os "windows" -}}
+#Requires -Version 5.1
+. '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_after_retry-failed-scripts.ps1' $PSCommandPath
+# =============================================================================
+# Windows twin of run_after_retry-failed-scripts.sh: rerun the run_once_/
+# run_onchange_ .ps1 scripts that failed on an earlier apply (recorded by the
+# script guard). Skips a record made during this apply (same chezmoi process)
+# and drops one whose script left the source. Never fails the apply (guard).
+# =============================================================================
+$ErrorActionPreference = 'Continue'
+if (-not (Test-Path -LiteralPath $DotfilesGuardDir)) { exit 0 }
+$source = Join-Path '{{ .chezmoi.sourceDir }}' '.chezmoiscripts'
+$self = ''
+try { $self = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId } catch { }
+$exe = (Get-Process -Id $PID).Path
+foreach ($f in @(Get-ChildItem -LiteralPath $DotfilesGuardDir -File | Where-Object { $_.Name -like 'run_*.ps1' })) {
+    $name = $f.Name
+    $marker = "$($f.FullName).apply"
+    $recorded = ''
+    if (Test-Path -LiteralPath $marker) { $recorded = ([string](Get-Content -LiteralPath $marker -Raw)).Trim() }
+    if ($self -and $recorded -eq $self) { continue }
+    $inSource = Get-ChildItem -LiteralPath $source -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq "$name.tmpl" -or $_.Name -eq $name } | Select-Object -First 1
+    if (-not $inSource) {
+        Remove-Item -LiteralPath $f.FullName, $marker -Force -ErrorAction SilentlyContinue
+        Write-Host "retry: $name is no longer in the source, dropped"
+        continue
+    }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('dotfiles-retry-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    try {
+        Copy-Item -LiteralPath $f.FullName -Destination $tmp -Force -ErrorAction Stop
+        Write-Host "retry: running $name again (it failed on an earlier apply)"
+        $env:DOTFILES_GUARD_RETRY = '1'
+        & $exe -NoLogo -NoProfile -File $tmp
+    } catch {
+        [Console]::Error.WriteLine("Warning: retry: could not rerun $name, left for the next apply")
+    } finally {
+        Remove-Item Env:\DOTFILES_GUARD_RETRY -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+exit 0
+{{- end -}}
