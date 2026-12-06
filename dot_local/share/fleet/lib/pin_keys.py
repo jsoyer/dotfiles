@@ -26,6 +26,7 @@ import json
 import os
 import socket
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -42,6 +43,7 @@ import selector  # noqa: E402
 API_KINDS = orchestrate.API_KINDS
 TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 SCAN_TIMEOUT = 8
+DEADLINE = 90.0   # seconds for the whole run (FLEET_PINKEYS_DEADLINE overrides)
 KEYTYPE = "ssh-ed25519"
 
 
@@ -131,13 +133,38 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str], env: Optional[Dict[str, str]] = None, run: Optional[bootstrap.Runner] = None,
          out: Any = None, err: Any = None) -> int:
+    """With --if-master (the automatic hook) the exit code is ALWAYS 0: it must never fail or
+    block chezmoi apply / update / autoupdate. Problems are written to stderr (the caller logs)."""
+    err = err or sys.stderr
+    if "--if-master" not in argv:
+        return _main(argv, env, run, out, err)
+    try:
+        rc = _main(argv, env, run, out, err)
+        if rc:
+            err.write("fleet pin-keys: exit %d ignored (--if-master never fails)\n" % rc)
+    except Exception as exc:  # noqa: BLE001 (hook: log, never abort)
+        err.write("fleet pin-keys: %s: %s\n" % (type(exc).__name__, str(exc)[:120]))
+    return 0
+
+
+def _main(argv: Sequence[str], env: Optional[Dict[str, str]], run: Optional[bootstrap.Runner],
+          out: Any, err: Any) -> int:
     env = dict(os.environ) if env is None else env
-    out, err = out or sys.stdout, err or sys.stderr
+    out = out or sys.stdout
     try:
         args = build_parser().parse_args(list(argv))
     except SystemExit as exc:
         return int(exc.code or 0) if isinstance(exc.code, int) else 2
-    run = run or (lambda cmd, timeout: orchestrate.run_capped(cmd, timeout, env=env))
+    try:
+        budget = float(env.get("FLEET_PINKEYS_DEADLINE") or DEADLINE)
+    except ValueError:
+        budget = DEADLINE
+    end = time.monotonic() + budget
+    real = run or (lambda cmd, timeout: orchestrate.run_capped(cmd, timeout, env=env))
+
+    def run(cmd: List[str], timeout: float) -> Tuple[int, str, str]:  # every external call is bounded
+        return real(cmd, max(1.0, min(timeout, end - time.monotonic())))
+
     yml = env.get("FLEET_YML") or os.path.join(
         env.get("FLEET_DIR") or os.path.join(env.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
                                              "fleet"), "fleet.yml")
@@ -173,6 +200,9 @@ def main(argv: Sequence[str], env: Optional[Dict[str, str]] = None, run: Optiona
     kh = Path(env.get("FLEET_KNOWN_HOSTS") or os.path.expanduser("~/.ssh/known_hosts"))
     worst = 0
     for alias in targets:
+        if time.monotonic() >= end:
+            out.write("%-22s failed   deadline reached, retried on the next run\n" % alias)
+            continue
         name = data["hosts"][alias]["tailnet_name"].lower()
         status, detail = pin_one(name, peers, kh, run, env)
         if status == "mismatch":

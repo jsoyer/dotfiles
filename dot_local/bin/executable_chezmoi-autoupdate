@@ -388,7 +388,8 @@ fi
 # logged and never counts as an update error (it must not break autoupdate).
 # ---------------------------------------------------------------------------
 if command -v fleet >/dev/null 2>&1; then
-    timeout 120s fleet pin-keys --if-master --quiet >>"${LOG_FILE}" 2>&1 </dev/null || log "Phase B3: fleet pin-keys failed or reported a mismatch (see above)"
+    # Bounded inside pin_keys.py (overall deadline, no GNU timeout needed on stock macOS); always exit 0.
+    fleet pin-keys --if-master --quiet >>"${LOG_FILE}" 2>&1 </dev/null || log "Phase B3: fleet pin-keys failed (see above)"
 fi
 
 # ---------------------------------------------------------------------------
