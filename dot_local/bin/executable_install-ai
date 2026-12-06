@@ -18,12 +18,18 @@
 #   install-ai --status      presence + version of each CLI
 #   install-ai --only <cli>  install a single one (claude|copilot|codex|grok|pi|omp|agy)
 #   install-ai --dry-run     print without executing
+#   install-ai --list-owned  print the CLIs this script owns, one per line
+#                            (no network; agent-host-setup reads it to keep
+#                            those CLIs out of mise: one channel per CLI)
 #
 # Opt-out: ~/.local/state/install-ai/opt-out/<cli> makes a plain `install-ai`
 # skip that CLI so it does not come back. `install-ai --only <cli>` reinstalls
 # it and clears the marker.
 #
 set -uo pipefail
+
+# The CLIs install-ai owns: the only channel for them on every host.
+INSTALL_AI_CLIS=(claude copilot codex grok pi omp agy)
 
 DRY_RUN=0
 ONLY=""
@@ -42,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --status)  ACTION="status" ;;
     --only)    ONLY="${2:?cli missing}"; shift ;;
     --dry-run) DRY_RUN=1 ;;
+    --list-owned) printf '%s\n' "${INSTALL_AI_CLIS[@]}"; exit 0 ;;
     -h|--help) usage; exit 0 ;;
     *)         die "Unknown option: $1 (see --help)" ;;
   esac

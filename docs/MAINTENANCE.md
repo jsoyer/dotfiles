@@ -21,7 +21,7 @@ This repository is the source of truth for chezmoi-managed dotfiles. Keep it foc
 - Binary upgrades should be reproducible: pin source, release/version, asset URL, and SHA-256 before replacing tracked binaries.
 - Keep provenance in `docs/PROVENANCE.md` when adding or updating vendored resources or binary artifacts.
 - Audit tracked file size with `docs/LARGE_FILES.md` before adding new binaries or large vendored assets.
-- Use `cmupgrade` for manual package upgrades; unattended autoupdate must stay lightweight.
+- Use `cmupgrade` (a thin wrapper of `sysup`) for manual package upgrades; unattended autoupdate must stay lightweight.
 - Use `chezmoi-test-scripts` before changing `.chezmoiscripts/` behavior.
 - Use `ai-resource-dedup-report` before removing duplicated `dot_claude` or `dot_aictx` resources.
 - Review `.chezmoi.toml.tmpl` auto-commit behavior with `docs/CHEZMOI_AUTOCOMMIT_PLAN.md` before changing defaults.
