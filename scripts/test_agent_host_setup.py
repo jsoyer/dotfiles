@@ -283,7 +283,8 @@ class AgentHostSetup(unittest.TestCase):
         f.write_text("#!/bin/sh\n" + body)
         f.chmod(0o755)
 
-    def _one_channel_sandbox(self, native, install_rc=0):
+    def _one_channel_sandbox(self, native, install_rc=0, uninstall_rc=0, reshim_rc=0,
+                             mise_install_rc=0):
         """mise stub with state (ls/uninstall), install-ai stub, native stubs."""
         sb = Sandbox(self)
         sb.installed = sb.tmp / "installed.txt"
@@ -293,8 +294,12 @@ class AgentHostSetup(unittest.TestCase):
             'echo "mise $*" >> "%s"\n'
             'case "$1" in\n'
             '  ls) cat "%s" ;;\n'
-            '  uninstall) awk -v t="$3" \'$1 != t\' "%s" > "%s.n" && mv "%s.n" "%s" ;;\n'
-            'esac\n' % ((sb.log, sb.installed) + (sb.installed,) * 4)))
+            '  uninstall) [ %d -eq 0 ] || exit %d\n'
+            '    awk -v t="$3" \'$1 != t\' "%s" > "%s.n" && mv "%s.n" "%s" ;;\n'
+            '  reshim) exit %d ;;\n'
+            '  install) exit %d ;;\n'
+            'esac\n' % ((sb.log, sb.installed, uninstall_rc, uninstall_rc) + (sb.installed,) * 4
+                        + (reshim_rc, mise_install_rc))))
         self._stub(sb, "install-ai", (
             'if [ "$1" = --list-owned ]; then printf "%%s\\n" %s; exit 0; fi\n'
             'echo "install-ai $*" >> "%s"\nexit %d\n'
@@ -356,6 +361,86 @@ class AgentHostSetup(unittest.TestCase):
         for tool in self.MISE_OF.values():
             self.assertIn(tool, sb.installed.read_text())
             self.assertIn('"%s"' % tool, sb.config.read_text())
+
+    def test_migration_runs_before_mise_install_even_if_that_fails(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF}, mise_install_rc=1)
+        sb.run("--no-rtk")
+        log = sb.log.read_text()
+        self.assertIn("mise uninstall --all npm:@anthropic-ai/claude-code", log)
+        self.assertLess(log.index("mise uninstall"), log.index("mise install -y"))
+
+    def test_uninstall_failure_keeps_pin_fails_and_names_next_command(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF}, uninstall_rc=1)
+        r = sb.run("--no-rtk")
+        self.assertNotEqual(r.returncode, 0)
+        for tool in self.MISE_OF.values():
+            self.assertIn('"%s"' % tool, sb.config.read_text())   # no pin dropped
+        self.assertIn("claude", r.stderr)
+        self.assertIn("uninstall", r.stderr)
+        self.assertIn("install-ai --only claude", r.stderr)
+
+    def test_pin_dropped_after_uninstall_then_reshim_nonfatal(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF}, reshim_rc=1)
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = sb.log.read_text()
+        self.assertIn("mise reshim", log)
+        self.assertGreater(log.rindex("mise reshim"), log.index("mise uninstall"))
+        self.assertNotIn("npm:@openai/codex", sb.config.read_text())
+
+    def test_drop_pin_backs_up_and_only_touches_tools_section(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF})
+        sb.config.write_text('[tools]\n"npm:@openai/codex" = "1.0.0"\nnode = "22"\n'
+                             '[env]\n"npm:@openai/codex" = "keep-me"\n')
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sb.config.read_text(), '[tools]\nnode = "22"\n'
+                         '[env]\n"npm:@openai/codex" = "keep-me"\n')
+        bak = Path(str(sb.config) + ".bak-agent-host")
+        self.assertIn('"npm:@openai/codex" = "1.0.0"', bak.read_text())
+
+    def test_owned_pin_left_in_chezmoi_managed_config_fails_loudly(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF})
+        self._chezmoi_managed(sb)
+        r = sb.run("--no-rtk")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(str(sb.config), r.stderr)
+        self.assertIn("npm:@openai/codex", r.stderr)
+        self.assertIn("config.toml.tmpl", r.stderr)
+        self.assertIn('"npm:@openai/codex"', sb.config.read_text())   # never edited
+
+    def test_unquoted_leftover_pin_is_found_too(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF})
+        self._chezmoi_managed(sb)
+        sb.config.write_text("[tools]\nnpm:@openai/codex = '1'\n")
+        r = sb.run("--no-rtk")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("npm:@openai/codex", r.stderr)
+
+    def test_kept_cli_is_reported_once_not_as_leftover_pin(self):
+        native = {c: True for c in self.MISE_OF}
+        native["claude"] = False
+        sb = self._one_channel_sandbox(native)
+        r = sb.run("--no-rtk")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("remove the pin", r.stderr)
+
+    def test_version_probe_is_bounded_when_timeout_exists(self):
+        sb = self._one_channel_sandbox({c: True for c in self.MISE_OF})
+        self._stub(sb, "timeout", 'echo "timeout $*" >> "%s"\nshift\nexec "$@"\n' % sb.log)
+        r = sb.run("--no-rtk")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(sb.log.read_text(), r"timeout \d+ claude --version")
+
+    def test_mise_owned_names_are_all_owned_by_install_ai(self):
+        out = subprocess.run(["bash", str(ROOT / "dot_local/bin/executable_install-ai"),
+                              "--list-owned"], capture_output=True, text=True, timeout=30)
+        owned = set(out.stdout.split())
+        block = SCRIPT.read_text().split("MISE_OWNED=(", 1)[1].split("\n)", 1)[0]
+        names = [l.strip().strip('"').split("|")[0] for l in block.splitlines() if "|" in l]
+        self.assertTrue(names)
+        for n in names:
+            self.assertIn(n, owned)
 
     def test_rejects_unknown_option(self):
         r = Sandbox(self).run("--bogus")
