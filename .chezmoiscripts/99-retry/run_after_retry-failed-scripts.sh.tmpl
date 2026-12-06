@@ -17,7 +17,8 @@
 #   DOTFILES_RETRY_INTERVAL seconds (default 6 h); after DOTFILES_RETRY_MAX_AGE
 #   seconds of failures (default 14 days) it is only reported, once per apply.
 #   A new version of the script (run by chezmoi) starts a fresh schedule.
-# - Bounded: stdin is /dev/null, no controlling terminal (setsid; elsewhere its
+# - Bounded: stdin is /dev/null, output through files (a leftover descendant
+#   cannot hold chezmoi's pipe), no controlling terminal (setsid; elsewhere its
 #   own process group, killed at once if it stops on a terminal read), at most
 #   DOTFILES_RETRY_TIMEOUT seconds per script (default 900; the whole process
 #   group is killed), and no new retry starts once DOTFILES_RETRY_BUDGET
@@ -49,21 +50,23 @@ _kill_group() {
 # _bounded MARKER SECONDS CMD...: run CMD detached from the terminal (stdin
 # /dev/null, own session or process group) for at most SECONDS; on timeout
 # (or a stop on a terminal read) create MARKER, TERM its whole process group,
-# then KILL what is left of it 5 s later: a descendant that ignores TERM would
-# otherwise keep chezmoi's output pipe open and hang the apply.
+# then KILL what is left of it 5 s later. CMD writes to files, copied to our
+# stdout/stderr when it is done: chezmoi waits for EOF on the script's output,
+# so a descendant that survives (ignores TERM, or no process group: dash
+# without setsid has no job control) must never hold chezmoi's pipe.
 # Returns CMD's status.
 _bounded() {
     _mark="$1"
     _secs="$2"
     shift 2
     if command -v setsid >/dev/null 2>&1; then
-        setsid "$@" </dev/null &
+        setsid "$@" </dev/null >"$_mark.out" 2>"$_mark.err" &
         _job=$!
     else
-        set -m
-        "$@" </dev/null &
+        { set -m; } 2>/dev/null
+        "$@" </dev/null >"$_mark.out" 2>"$_mark.err" &
         _job=$!
-        set +m
+        { set +m; } 2>/dev/null
     fi
     (
         _i=0
@@ -78,6 +81,14 @@ _bounded() {
         : >"$_mark"
         _kill_group TERM "$_job"
         _kill_group CONT "$_job"
+        # A shell defers its TERM trap until its foreground child exits; when
+        # that child is not in the group (no job control), KILL it after 5 s.
+        _i=0
+        while [ "$_i" -lt 5 ] && kill -s 0 "$_job" 2>/dev/null; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        _kill_group KILL "$_job"
     ) </dev/null >/dev/null 2>&1 &
     _watchdog=$!
     wait "$_job"
@@ -92,6 +103,9 @@ _bounded() {
         done
         _kill_group KILL "$_job"
     fi
+    cat "$_mark.out" 2>/dev/null
+    cat "$_mark.err" >&2 2>/dev/null
+    rm -f "$_mark.out" "$_mark.err"
     return "$_rc"
 }
 

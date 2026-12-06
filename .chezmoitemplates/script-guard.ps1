@@ -23,6 +23,13 @@ $DotfilesGuardName = 'unknown-script'
 $DotfilesGuardScript = ''
 $DotfilesGuardDir = Join-Path $(if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $HOME }) 'dotfiles\pending-scripts'
 
+# The chezmoi process running this apply: the parent of every script it runs.
+function Get-DotfilesApplyId {
+    try { return [string](Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId } catch { }
+    try { return [string](Get-Process -Id $PID).Parent.Id } catch { }  # pwsh off Windows
+    return ''
+}
+
 function Exit-DotfilesScript {
     param([int]$Code = 0, [string]$Reason = '')
     if ($Code -eq 0) {
@@ -33,8 +40,7 @@ function Exit-DotfilesScript {
             try {
                 [IO.Directory]::CreateDirectory($DotfilesGuardDir) | Out-Null
                 Copy-Item -LiteralPath $DotfilesGuardScript -Destination (Join-Path $DotfilesGuardDir $DotfilesGuardName) -Force -ErrorAction Stop
-                $parent = ''
-                try { $parent = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId } catch { }
+                $parent = Get-DotfilesApplyId
                 Set-Content -LiteralPath (Join-Path $DotfilesGuardDir "$DotfilesGuardName.apply") -Value $parent -ErrorAction Stop
             } catch { $note = "NOT recorded for retry (cannot write $DotfilesGuardDir)" }
         }

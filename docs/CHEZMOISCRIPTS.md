@@ -324,7 +324,10 @@ aborting it, since `.` of a missing file kills sh/dash.)
     terminal (`setsid`; elsewhere its own process group, killed at once if it
     stops on a terminal read); it lasts at most `DOTFILES_RETRY_TIMEOUT`
     seconds (default 900), after which its whole process group (or, on
-    Windows, process tree) is killed. No new retry starts once
+    Windows, process tree) is killed. Its output goes through files, copied out
+    when it ends: chezmoi waits for EOF on a script's output, so a leftover
+    descendant (ignoring TERM, or no process group: dash without `setsid` has
+    no job control) can never hang the apply. No new retry starts once
     `DOTFILES_RETRY_BUDGET` seconds (default 1800) are used in one apply:
     the rest stay pending.
   - Schedule: first retry on the next apply, then at most once per
