@@ -707,7 +707,9 @@ Claude Code and OpenCode MCP servers reference environment variables -- never ha
 "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
 ```
 
-Required env vars: `GITHUB_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_TEAM_ID`, `BRAVE_API_KEY`, `LINEAR_API_KEY`, `DISCORD_TOKEN`, `OBSIDIAN_API_KEY`, `NOTION_API_KEY`.
+`GITHUB_TOKEN` is not exported globally (it would override `gh auth login`); the zsh `opencode` wrapper sets it from `gh auth token`.
+
+Required env vars: `SLACK_BOT_TOKEN`, `SLACK_TEAM_ID`, `BRAVE_API_KEY`, `LINEAR_API_KEY`, `DISCORD_TOKEN`, `OBSIDIAN_API_KEY`, `NOTION_API_KEY`.
 
 ### Adding Encrypted Files
 
