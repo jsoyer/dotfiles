@@ -755,6 +755,20 @@ class PowerShellGuard(unittest.TestCase):
         )
         return dict(CHEZMOI_EXECUTABLE=CHEZMOI, CHEZMOI_CONFIG_FILE=str(cfg / "chezmoi.toml"))
 
+    def diagnose(self, res, body):
+        dump = subprocess.run(
+            [CHEZMOI, "state", "dump", "--persistent-state", str(self.root / "cfg/chezmoistate.boltdb")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return "expected hash %s\nguard stderr:\n%s\nstate dump:\n%s%s" % (
+            self.body_hash(body),
+            res.stderr,
+            dump.stdout,
+            dump.stderr,
+        )
+
     def body_hash(self, body):
         unguarded = "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\n" + body
         return hashlib.sha256(unguarded.encode()).hexdigest()
@@ -765,9 +779,9 @@ class PowerShellGuard(unittest.TestCase):
         mark = self.root / "ran"
         body = "New-Item -ItemType File -Path '%s' | Out-Null\n" % mark
         env = self.ps1_stub("scriptState", self.body_hash(body), '{"name":"x"}')
-        res = self.run_ps1("run_once_m.ps1", body, **env)
+        res = self.run_ps1("run_once_m.ps1", body, DOTFILES_GUARD_DEBUG="1", **env)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(mark.exists())
+        self.assertFalse(mark.exists(), self.diagnose(res, body))
         self.run_ps1("run_once_m.ps1", body, DOTFILES_GUARD_RETRY="1", **env)
         self.assertTrue(mark.exists())
 
@@ -782,9 +796,9 @@ class PowerShellGuard(unittest.TestCase):
         target = "/dest/.chezmoiscripts/04-update/update-m.ps1"
         entry = '{"type":"script","contentsSHA256": "%s"}'
         env = self.ps1_stub("entryState", target, entry % self.body_hash(body))
-        res = self.run_ps1("run_onchange_update-m.ps1", body, **env, **where)
+        res = self.run_ps1("run_onchange_update-m.ps1", body, DOTFILES_GUARD_DEBUG="1", **env, **where)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(mark.exists())
+        self.assertFalse(mark.exists(), self.diagnose(res, body))
         env = self.ps1_stub("entryState", target, entry % ("0" * 64))
         self.run_ps1("run_onchange_update-m.ps1", body, **env, **where)
         self.assertTrue(mark.exists())
@@ -901,6 +915,32 @@ class PowerShellEndToEnd(unittest.TestCase):
         self.assertEqual(self.runs(), 2)
         self.assertIn("flaky-ok", res.stdout)
         self.assertFalse((self.pending / "run_onchange_flaky.ps1").exists())
+
+    def test_adding_the_guard_reruns_nothing_that_already_ran(self):
+        # The fleet upgrade path, with chezmoi's real entryState key and hash
+        # on this OS: an unguarded run_onchange_ ran; adding the guard line
+        # must not rerun it (no fleet-wide Scoop upgrade).
+        name = "run_onchange_after_04-update-x.ps1.tmpl"
+        body = "Add-Content -LiteralPath '%s' -Value x\n" % self.count
+        path = self.src / ".chezmoiscripts/02-install" / name
+        path.write_bytes(("$ErrorActionPreference = 'Stop'\n" + body).encode())
+        res = self.apply()
+        self.assertEqual((res.returncode, self.runs()), (0, 1), res.stderr)
+        self.write(name, body)
+        res = self.apply(DOTFILES_GUARD_DEBUG="1")
+        dump = subprocess.run(
+            [CHEZMOI, "state", "dump", "--config", str(self.config)],
+            env=_env(self.home),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            self.runs(), 1, "guard reran it:\n%s\nstate:\n%s" % (res.stderr, dump.stdout)
+        )
+        self.write(name, body + "Write-Output v2\n")
+        self.apply()
+        self.assertEqual(self.runs(), 2)
 
     def test_retry_timeout_kills_the_process_tree(self):
         self.write(

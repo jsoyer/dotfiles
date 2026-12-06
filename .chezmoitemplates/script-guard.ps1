@@ -51,6 +51,28 @@ function Exit-DotfilesScript {
     exit 0
 }
 
+# DOTFILES_GUARD_DEBUG=1: say how the "already ran" lookup decided (stderr).
+function Write-DotfilesGuardDebug([string]$Message) {
+    if ($env:DOTFILES_GUARD_DEBUG -eq '1') { [Console]::Error.WriteLine("guard-debug: $Message") }
+}
+
+# Copy chezmoi's state file while the apply holds it open. Copy-Item opens
+# with FileShare.Read, refused while chezmoi has it open for writing (Windows)
+# or flock()ed (.NET on Unix locks every open): share ReadWrite on Windows
+# (bbolt locks a byte past the end, the data stays readable), cp elsewhere.
+function Copy-DotfilesLockedFile([string]$From, [string]$To) {
+    if ([Environment]::OSVersion.Platform -ne 'Win32NT') {
+        & cp $From $To
+        if ($LASTEXITCODE -ne 0) { throw "cp $From failed" }
+        return
+    }
+    $in = [IO.File]::Open($From, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $out = [IO.File]::Create($To)
+        try { $in.CopyTo($out) } finally { $out.Dispose() }
+    } finally { $in.Dispose() }
+}
+
 function Test-DotfilesRanBeforeGuard {
     $chezmoi = $env:CHEZMOI_EXECUTABLE
     if (-not $chezmoi -or -not (Test-Path -LiteralPath $chezmoi)) { return $false }
@@ -70,10 +92,12 @@ function Test-DotfilesRanBeforeGuard {
     if (-not (Test-Path -LiteralPath $state)) { return $false }
     $copy = [IO.Path]::GetTempFileName()
     try {
-        Copy-Item -LiteralPath $state -Destination $copy -Force
+        Copy-DotfilesLockedFile $state $copy
         if ($DotfilesGuardName -match '^run_once_') {
             $seen = & $chezmoi state get --persistent-state $copy --bucket=scriptState "--key=$hash" 2>$null
-            return ($LASTEXITCODE -eq 0 -and [string]$seen -ne '')
+            $rc = $LASTEXITCODE
+            Write-DotfilesGuardDebug "scriptState key=$hash rc=$rc value=$seen"
+            return ($rc -eq 0 -and [string]$seen -ne '')
         }
         # run_onchange_: the hash chezmoi last ran for this script's target.
         if (-not $env:CHEZMOI_DEST_DIR -or -not $env:CHEZMOI_SOURCE_FILE) { return $false }
@@ -82,7 +106,9 @@ function Test-DotfilesRanBeforeGuard {
         $dir = if ($rel.Contains('/')) { $rel.Substring(0, $rel.LastIndexOf('/')) + '/' } else { '' }
         $target = ($env:CHEZMOI_DEST_DIR -replace '\\', '/').TrimEnd('/') + '/' + $dir + $base
         $entry = [string](& $chezmoi state get --persistent-state $copy --bucket=entryState "--key=$target" 2>$null)
-        return ($LASTEXITCODE -eq 0 -and $entry.Contains("""contentsSHA256"": ""$hash"""))
+        $rc = $LASTEXITCODE
+        Write-DotfilesGuardDebug "entryState key=$target hash=$hash rc=$rc value=$entry"
+        return ($rc -eq 0 -and $entry.Contains("""contentsSHA256"": ""$hash"""))
     } finally {
         Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
     }
@@ -100,7 +126,7 @@ function Start-DotfilesGuard {
     }
     if ($Name -match '^run_(once|onchange)_' -and $env:DOTFILES_GUARD_RETRY -ne '1') {
         $skip = $false
-        try { $skip = Test-DotfilesRanBeforeGuard } catch { }
+        try { $skip = Test-DotfilesRanBeforeGuard } catch { Write-DotfilesGuardDebug "lookup failed: $_" }
         if ($skip) { exit 0 }
     }
 }
