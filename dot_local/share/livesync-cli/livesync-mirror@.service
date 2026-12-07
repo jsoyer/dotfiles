@@ -16,5 +16,6 @@ UMask=0077
 NoNewPrivileges=yes
 RestartPreventExitStatus=4
 ExecStopPost=%h/.local/bin/livesync --instance %i --alert-on-exit
+SyslogIdentifier=livesync-mirror-%i
 [Install]
 WantedBy=default.target

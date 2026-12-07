@@ -8,6 +8,7 @@
 # Usage: livesync-setup [--mode cli|daemon] [--instance N] [--vault P] [--interval S]
 #                       [--no-node-install] [--force] [--dry-run] [--clear-host-opt-out]
 #        livesync-setup --check [--instance N]   one key=value line per check, no secret
+#        livesync-setup --reset-partial N [--dry-run]   undo an interrupted first sync
 #   --mode      cli (default, or the mode already in instance.env) or daemon (Linux with
 #               systemd, never on a workstation: exit 4; exit 2 without systemd);
 #               cli on an instance whose livesync-mirror@<instance>.service is enabled or
@@ -19,6 +20,12 @@
 #   --force     lift this vault's opt-out marker (never the host marker, never deny)
 #   --dry-run   print the actions, write nothing under HOME, livesync-update --dry-run
 #   --clear-host-opt-out  manual: remove the host-wide opt-out marker only
+#   --reset-partial N  after an interrupted first sync (marker
+#               ~/.local/state/livesync-cli/N.bootstrap-partial): move to
+#               ~/.local/share/livesync-cli/N/reset-partial-<utc>/ only the vault files the
+#               fetch created (never a path listed as preexisting), empty the database the
+#               fetch created; refuses (4) without a valid marker, on a mismatch with
+#               instance.env or while the unit is active; instance lock (3 when busy)
 #
 # Files:  ~/.config/livesync-cli/<N>/{settings.json,instance.env}   0700 / 0600
 #         ~/.local/share/livesync-cli/<N>/db/                       0700
@@ -40,14 +47,17 @@
 # Exit codes: 0 ok, 1 failure (livesync-update, fetch, unit or linger failed),
 # 2 usage (also: daemon mode without systemd), 3 instance lock busy beyond 120 s
 # (bootstrap fetch), 4 security refusal (deny, opt-out, excluded profile, workstation,
-# workstation-only vault, daemon guards).
+# workstation-only vault, daemon guards, an interrupted first sync to reset first, a
+# --reset-partial without a valid marker).
 #
 # Environment: LIVESYNC_SHARE (directory holding pin.env, read by --check; default
 # ~/.local/share/livesync-cli); LIVESYNC_SYSTEM_UPDATER (path of the system copy of
 # livesync-update compared by --check, default /usr/local/bin/livesync-update);
 # LIVESYNC_AGENTS_UPDATE_UNIT (agents-update unit read for update_hook=, default
 # /etc/systemd/system/agents-update.service); LIVESYNC_LOCK_WAIT (default 120);
-# LIVESYNC_ACTIVATE_WAIT (seconds before the is-active check, default 2).
+# LIVESYNC_ACTIVATE_WAIT (seconds before the is-active check, default 2);
+# LIVESYNC_JOURNAL_DIR (persistent journal directory looked at when a unit has no journal
+# line, tests only, default /var/log/journal).
 # --vault must not be, nor lie under, ~/.config/livesync-cli, ~/.local/share/livesync-cli
 # or ~/.local/lib/livesync-cli (exit 2).
 
@@ -69,7 +79,7 @@ POSTE_ONLY_VAULTS="work"
 EXCLUDED_PROFILES="mac-pro"
 
 MODE_ARG="" INSTANCE="" VAULT_ARG="" INTERVAL_ARG=""
-NO_NODE_INSTALL=0 FORCE=0 DRY=0 CLEAR_HOST=0 CHECK=0
+NO_NODE_INSTALL=0 FORCE=0 DRY=0 CLEAR_HOST=0 CHECK=0 RESET_INSTANCE=""
 PROFILE=""
 
 usage() { sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d'; }
@@ -139,12 +149,19 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --clear-host-opt-out) CLEAR_HOST=1 ;;
     --check) CHECK=1 ;;
+    --reset-partial) need_val "$@"; RESET_INSTANCE="$2"; shift ;;
     -h | --help) usage; exit 0 ;;
     *) warn "unknown option"; usage >&2; exit 2 ;;
   esac
   shift
 done
 
+if [ -n "$RESET_INSTANCE" ]; then
+  valid_instance "$RESET_INSTANCE" || { warn "invalid instance name (expected [a-z0-9][a-z0-9-]{0,31})"; exit 2; }
+  if [ -n "$MODE_ARG$INSTANCE$VAULT_ARG$INTERVAL_ARG" ] || [ "$((NO_NODE_INSTALL + FORCE + CLEAR_HOST + CHECK))" -ne 0 ]; then
+    warn "--reset-partial takes the instance as its value and combines only with --dry-run"; exit 2
+  fi
+fi
 if [ -n "$MODE_ARG" ]; then
   case "$MODE_ARG" in cli | daemon) ;; *) warn "--mode must be cli or daemon"; exit 2 ;; esac
 fi
@@ -267,6 +284,281 @@ update_hook_state() { # informative: the agents-update unit runs livesync-update
   fi
 }
 
+# ------------------------------------------------------------ instance lock
+LOCKDIR="" HELD=0 FETCH_PID=""
+
+pid_alive() { # kill -0 fails on another user's process: fall back to ps
+  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
+}
+lock_is_stale() { # same protocol as the livesync wrapper: stale only when neither pid is alive
+  local pid npid
+  pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+  npid="$(cat "$LOCKDIR/node" 2>/dev/null)"
+  case "$pid" in
+    '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
+    *[!0-9]*) return 0 ;;
+    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
+  esac
+}
+reap_stale_lock() {
+  local guard="$LOCKDIR.reap"
+  if ! mkdir "$guard" 2>/dev/null; then
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$guard" 2>/dev/null; fi
+    return 1
+  fi
+  if [ -d "$LOCKDIR" ] && lock_is_stale; then
+    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
+  return 0
+}
+# shellcheck disable=SC2329  # invoked through trap
+release_lock() {
+  if [ "$HELD" = 1 ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCKDIR"; fi
+  HELD=0
+  return 0
+}
+# shellcheck disable=SC2329  # invoked through trap
+abort_fetch() {
+  if [ -n "$FETCH_PID" ]; then
+    kill -TERM "$FETCH_PID" 2>/dev/null
+    wait "$FETCH_PID" 2>/dev/null
+    FETCH_PID=""
+  fi
+  release_lock
+}
+acquire_lock() {
+  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
+  LOCKDIR="$STATE/$INSTANCE.lock"
+  { mkdir -p "$STATE" && chmod 700 "$STATE"; } || die "cannot create $STATE"
+  case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
+  while :; do
+    if mkdir "$LOCKDIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCKDIR/pid"
+      HELD=1
+      return 0
+    fi
+    if [ -d "$LOCKDIR" ] && lock_is_stale; then reap_stale_lock; continue; fi
+    if [ "$waited" -ge "$wait" ]; then
+      pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+      warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s: nothing changed"
+      exit 3
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
+# journal_diag <unit>: when the unit has no journal line, say why (stderr) when detectable
+journal_diag() {
+  local jdir="${LIVESYNC_JOURNAL_DIR:-/var/log/journal}"
+  command -v journalctl >/dev/null 2>&1 || return 0
+  [ -z "$(journalctl --user -u "$1" -n 1 --no-pager -q 2>/dev/null)" ] || return 0
+  warn "journal=empty (no log line for $1)"
+  [ -d "$jdir" ] || warn "volatile journal (no $jdir): logs are lost at reboot"
+  if command -v loginctl >/dev/null 2>&1 && [ "$(linger_state)" = no ]; then
+    warn "linger off: the user journal and unit stop at logout"
+  fi
+  warn "see the state log: $STATE/$INSTANCE.log"
+}
+
+# ------------------------------------------------------- partial first sync marker
+# $STATE/<instance>.bootstrap-partial (JSON) exists from just before the bootstrap fetch
+# until it succeeds: started, instance, vault, db, db_preexisted, vault_preexisting
+# (relative paths present before the fetch). --reset-partial removes only what is not listed.
+partial_marker() { printf '%s' "$STATE/$1.bootstrap-partial"; }
+
+write_partial_marker() { # <marker> <instance> <vault> <db> <db_preexisted 0|1>
+  python3 - "$@" <<'PY'
+import json, os, sys, tempfile, time
+
+marker, instance, vault, db, pre = sys.argv[1:6]
+seen = []
+for root, dirs, files in os.walk(vault, followlinks=False):
+    for name in dirs + files:
+        seen.append(os.path.relpath(os.path.join(root, name), vault))
+doc = {
+    "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "instance": instance,
+    "vault": vault,
+    "db": db,
+    "db_preexisted": pre == "1",
+    "vault_preexisting": sorted(seen),
+}
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(marker), prefix=".bootstrap-partial.")
+try:
+    with os.fdopen(fd, "w") as fh:
+        json.dump(doc, fh)
+        fh.write("\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, marker)
+except BaseException:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+    raise
+PY
+}
+
+partial_started() { # <marker>: the started timestamp, "unknown" when unreadable
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["started"])' "$1" 2>/dev/null || echo unknown
+}
+
+# refuse (4) while a first sync of this instance was interrupted
+refuse_if_partial() {
+  local m
+  m="$(partial_marker "$INSTANCE")"
+  [ -e "$m" ] || return 0
+  warn "instance $INSTANCE: a first sync was interrupted (partial vault and database, started $(partial_started "$m")): run $SELF --reset-partial $INSTANCE, then rerun $SELF"
+  exit 4
+}
+
+# --reset-partial: the walk, the moves and the checks are done by Python, paths as arguments
+reset_partial_py() { # <marker> <dry 0|1> <env vault> <env db> <data dir>
+  python3 - "$@" "$HOME" <<'PY'
+import json, os, shutil, sys, time
+
+marker, dry, env_vault, env_db, data_dir, home = sys.argv[1:7]
+dry = dry == "1"
+
+
+def refuse(msg):
+    print("livesync-setup: " + msg + ": nothing deleted", file=sys.stderr)
+    sys.exit(4)
+
+
+try:
+    with open(marker) as fh:
+        m = json.load(fh)
+    vault, db = m["vault"], m["db"]
+    pre = m["vault_preexisting"]
+    pre_db = m["db_preexisted"]
+    assert isinstance(vault, str) and isinstance(db, str)
+    assert isinstance(pre_db, bool) and isinstance(pre, list)
+    assert all(isinstance(x, str) and x for x in pre)
+except Exception:
+    refuse("the partial-sync marker is unreadable or incomplete (%s)" % marker)
+
+home = os.path.normpath(home)
+for label, path in (("vault", vault), ("database", db)):
+    norm = os.path.normpath(path)
+    if not os.path.isabs(path) or norm in ("/", home) or home.startswith(norm + "/"):
+        refuse("the marker %s path is not a safe absolute path" % label)
+if os.path.normpath(vault) == os.path.normpath(db) or os.path.normpath(db).startswith(os.path.normpath(vault) + "/") \
+        or os.path.normpath(vault).startswith(os.path.normpath(db) + "/"):
+    refuse("the marker vault and database overlap")
+if os.path.islink(vault) or os.path.islink(db):
+    refuse("the vault or the database is a symlink")
+if (env_vault and env_vault != vault) or (env_db and env_db != db):
+    refuse("the marker does not match instance.env (vault or database differs)")
+for rel in pre:
+    parts = rel.split("/")
+    if rel.startswith("/") or ".." in parts or "" in parts:
+        refuse("the marker lists an invalid preexisting path")
+keep = set(pre)
+
+moves, dirs_new = [], []
+if os.path.isdir(vault):
+    for root, dirs, files in os.walk(vault, followlinks=False):
+        for name in sorted(dirs + files):
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, vault)
+            if rel in keep:
+                continue
+            if os.path.islink(full) or not os.path.isdir(full):
+                moves.append(rel)
+            else:
+                dirs_new.append(rel)
+    # a new directory is only listed when it is a real directory; its content is walked above
+
+base = os.path.join(data_dir, "reset-partial-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+quarantine, n = base, 0
+while os.path.exists(quarantine):
+    n += 1
+    quarantine = "%s-%d" % (base, n)
+
+for rel in moves:
+    print(("would move " if dry else "moving ") + rel)
+failed = False
+if not dry:
+    for rel in moves:
+        dest = os.path.join(quarantine, rel)
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.move(os.path.join(vault, rel), dest)
+        except OSError as exc:
+            print("livesync-setup: cannot move %s: %s" % (rel, exc.strerror), file=sys.stderr)
+            failed = True
+for rel in sorted(dirs_new, key=lambda r: r.count("/"), reverse=True):
+    if dry:
+        print("would remove directory " + rel)
+        continue
+    try:
+        os.rmdir(os.path.join(vault, rel))
+    except OSError as exc:
+        print("livesync-setup: cannot remove directory %s: %s" % (rel, exc.strerror), file=sys.stderr)
+        failed = True
+
+if os.path.lexists(db):
+    if dry:
+        print("would remove the database " + ("contents" if pre_db else "directory") + " " + db)
+    else:
+        try:
+            if pre_db:
+                for name in os.listdir(db):
+                    p = os.path.join(db, name)
+                    if os.path.isdir(p) and not os.path.islink(p):
+                        shutil.rmtree(p)
+                    else:
+                        os.unlink(p)
+            else:
+                shutil.rmtree(db)
+        except OSError as exc:
+            print("livesync-setup: cannot clean the database: %s" % exc.strerror, file=sys.stderr)
+            failed = True
+
+if dry:
+    print("dry-run: %d entries would move to %s; nothing changed" % (len(moves), quarantine))
+    sys.exit(0)
+if failed:
+    print("livesync-setup: reset incomplete, marker kept: fix the errors above and rerun", file=sys.stderr)
+    sys.exit(1)
+os.unlink(marker)
+if moves:
+    print("reset-partial: %d entries moved to %s (check it, then delete it)" % (len(moves), quarantine))
+else:
+    print("reset-partial: nothing to move in the vault")
+print("reset-partial: done, rerun livesync-setup")
+PY
+}
+
+do_reset_partial() { # <instance>
+  local m rc u
+  INSTANCE="$1"
+  m="$(partial_marker "$INSTANCE")"
+  if [ ! -f "$m" ]; then
+    warn "instance $INSTANCE: no interrupted first sync recorded: nothing to reset"; exit 4
+  fi
+  command -v python3 >/dev/null 2>&1 || die "python3 not found: cannot reset"
+  read_instance_env "$INSTANCE"
+  u="livesync-mirror@$INSTANCE.service"
+  if command -v systemctl >/dev/null 2>&1; then
+    ensure_xdg
+    if systemctl --user is-active --quiet "$u" 2>/dev/null; then
+      warn "$u is active: stop it first (systemctl --user stop $u): nothing deleted"; exit 4
+    fi
+  fi
+  if [ "$DRY" != 1 ]; then
+    trap 'release_lock; exit 143' TERM
+    trap 'release_lock; exit 130' INT HUP
+    trap release_lock EXIT
+    acquire_lock
+  fi
+  reset_partial_py "$m" "$DRY" "$E_VAULT" "$E_DB" "$DATA/$INSTANCE"
+  rc=$?
+  release_lock
+  exit "$rc"
+}
+
 # ------------------------------------------------------------------- check
 release_of_pin() {
   local tag="" commit="" line
@@ -317,6 +609,7 @@ check_instance() { # check_instance <name>
   fi
   say "vault=$E_VAULT"
   say "opt_out=$(opt_out_state "$n")"
+  if [ -e "$(partial_marker "$n")" ]; then say "bootstrap_partial=yes"; else say "bootstrap_partial=no"; fi
 }
 
 do_check() {
@@ -336,6 +629,7 @@ do_check() {
 
 # -------------------------------------------------------------------- main
 if [ "$CHECK" = 1 ]; then do_check; exit 0; fi
+if [ -n "$RESET_INSTANCE" ]; then do_reset_partial "$RESET_INSTANCE"; fi
 
 if [ "$CLEAR_HOST" = 1 ]; then
   if [ "$DRY" = 1 ]; then say "dry-run: would remove $STATE/opt-out"; exit 0; fi
@@ -361,6 +655,7 @@ if [ -e "$STATE/opt-out.d/$INSTANCE" ]; then
   VAULT_OPT_OUT=1
 fi
 
+refuse_if_partial
 read_instance_env "$INSTANCE"
 MODE="${MODE_ARG:-${E_MODE:-cli}}"
 case "$MODE" in cli | daemon) ;; *) warn "instance.env holds an invalid mode"; exit 2 ;; esac
@@ -474,70 +769,6 @@ fi
 # ------------------------------------------------------------ daemon activation
 SETTINGS_FILE="$CONF/$INSTANCE/settings.json"
 UNIT="livesync-mirror@$INSTANCE.service"
-LOCKDIR="$STATE/$INSTANCE.lock"
-HELD=0 FETCH_PID=""
-
-pid_alive() { # kill -0 fails on another user's process: fall back to ps
-  case "$1" in '' | 0 | *[!0-9]*) return 1 ;; esac
-  kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1
-}
-lock_is_stale() { # same protocol as the livesync wrapper: stale only when neither pid is alive
-  local pid npid
-  pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
-  npid="$(cat "$LOCKDIR/node" 2>/dev/null)"
-  case "$pid" in
-    '') [ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +1 2>/dev/null)" ] ;;
-    *[!0-9]*) return 0 ;;
-    *) pid_alive "$pid" && return 1; ! pid_alive "$npid" ;;
-  esac
-}
-reap_stale_lock() {
-  local guard="$LOCKDIR.reap"
-  if ! mkdir "$guard" 2>/dev/null; then
-    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$guard" 2>/dev/null; fi
-    return 1
-  fi
-  if [ -d "$LOCKDIR" ] && lock_is_stale; then
-    mv "$LOCKDIR" "$LOCKDIR.stale.$$" 2>/dev/null && rm -rf "$LOCKDIR.stale.$$"
-  fi
-  rmdir "$guard" 2>/dev/null
-  return 0
-}
-# shellcheck disable=SC2329  # invoked through trap
-release_lock() {
-  if [ "$HELD" = 1 ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$LOCKDIR"; fi
-  HELD=0
-  return 0
-}
-# shellcheck disable=SC2329  # invoked through trap
-abort_fetch() {
-  if [ -n "$FETCH_PID" ]; then
-    kill -TERM "$FETCH_PID" 2>/dev/null
-    wait "$FETCH_PID" 2>/dev/null
-    FETCH_PID=""
-  fi
-  release_lock
-}
-acquire_lock() {
-  local wait="${LIVESYNC_LOCK_WAIT:-120}" waited=0 pid
-  { mkdir -p "$STATE" && chmod 700 "$STATE"; } || die "cannot create $STATE"
-  case "$wait" in '' | *[!0-9]*) wait=120 ;; esac
-  while :; do
-    if mkdir "$LOCKDIR" 2>/dev/null; then
-      printf '%s\n' "$$" > "$LOCKDIR/pid"
-      HELD=1
-      return 0
-    fi
-    if [ -d "$LOCKDIR" ] && lock_is_stale; then reap_stale_lock; continue; fi
-    if [ "$waited" -ge "$wait" ]; then
-      pid="$(cat "$LOCKDIR/pid" 2>/dev/null)"
-      warn "instance $INSTANCE is busy (lock held by pid ${pid:-?}) after ${wait}s: nothing fetched"
-      exit 3
-    fi
-    sleep 1; waited=$((waited + 1))
-  done
-}
-
 # Empty database and empty vault: the only fetch ever called, under the instance lock.
 bootstrap_fetch() {
   local node frc
@@ -559,6 +790,9 @@ bootstrap_fetch() {
     warn "base ou coffre rempli pendant l'attente du verrou : rien n'est récupéré, relancer livesync-setup"
     exit 4
   fi
+  command -v python3 >/dev/null 2>&1 || die "python3 not found: cannot record the partial-sync marker, nothing fetched"
+  write_partial_marker "$(partial_marker "$INSTANCE")" "$INSTANCE" "$VAULT" "$DB" "$DB_PREEXISTED" ||
+    die "cannot record the partial-sync marker: nothing fetched"
   say "empty vault and empty database: fetching the remote state into $VAULT"
   "$node" "$LIB/current/dist/index.cjs" "$DB" --settings "$SETTINGS_FILE" --vault "$VAULT" fetch --force --write-settings </dev/null >/dev/null &
   FETCH_PID=$!
@@ -570,13 +804,11 @@ bootstrap_fetch() {
   release_lock
   trap - EXIT TERM INT HUP
   if [ "$frc" != 0 ]; then
-    if [ "$DB_PREEXISTED" = 0 ]; then
-      rm -rf "$DB"
-    elif ! db_is_empty "$DB"; then
-      warn "partial database left in $DB: remove it before rerunning: rm -rf '$DB'"
-    fi
+    if [ "$DB_PREEXISTED" = 0 ]; then rm -rf "$DB"; fi
+    warn "the first sync left a partial state: run $SELF --reset-partial $INSTANCE, then rerun $SELF"
     die "fetch failed (exit $frc): nothing activated"
   fi
+  rm -f "$(partial_marker "$INSTANCE")"
   if vault_is_empty "$VAULT" && ! db_is_empty "$DB"; then
     warn "base distante vide : coffre vide avec une base existante, démon non activé"; exit 4
   fi
@@ -593,11 +825,39 @@ ensure_linger() {
   return 1
 }
 
+# alert_send <state-log> <title> <message>: send through agent-alert and append ONE
+# classified line "<iso> alert result=ok|fail backend=<name> reason=<class>" to <state-log>
+# (skipped when empty) and to stderr. agent-alert's own stderr (it may carry a bot token)
+# is classified into whitelisted words and never written anywhere. Always returns 0.
+# Keep this function identical in livesync, livesync-setup and livesync-update (tested).
+alert_send() {
+  local logf="$1" title="$2" msg="$3" a err="" rc=0 res=fail backend=none reason=no-backend line
+  local reason_re='reason=(network|http-[0-9]{3}|no-backend|config-unreadable)'
+  a="$(command -v agent-alert 2>/dev/null)"
+  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
+  if [ -n "$a" ]; then
+    err="$("$a" --category livesync --title "$title" --priority high --strict "$msg" 2>&1 >/dev/null)" || rc=$?
+    case "$err" in
+      *"not readable by"*) reason=config-unreadable ;;
+      *"no usable alert backend"*) reason=no-backend ;;
+      *"failed to send via telegram"* | *"curl not found"*) backend=telegram reason=unknown ;;
+      *"[agent-alert] $title: "*) reason=no-backend ;;
+      *) if [ "$rc" = 0 ]; then res=ok backend=telegram reason=-; else backend=unknown reason=unknown; fi ;;
+    esac
+    if [ "$res" = fail ] && [[ "$err" =~ $reason_re ]]; then reason="${BASH_REMATCH[1]}"; fi
+  fi
+  line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') alert result=$res backend=$backend reason=$reason"
+  if [ -n "$logf" ]; then
+    { mkdir -p "${logf%/*}" && printf '%s\n' "$line" >> "$logf"; } 2>/dev/null
+  fi
+  printf '%s\n' "$line" >&2
+  return 0
+}
+
 alert() { # alert <message>: never a secret
-  local a host
+  local host
   host="$(hostname 2>/dev/null)"; [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
-  a="$(find_tool agent-alert)" || return 0
-  "$a" --category livesync --title "livesync-cli $host" --priority high "$1" >/dev/null 2>&1 || true
+  alert_send "$STATE/$INSTANCE.log" "livesync-cli $host" "$1"
 }
 
 if db_is_empty "$DB" && vault_is_empty "$VAULT"; then bootstrap_fetch; fi
@@ -633,6 +893,7 @@ ACTIVE=1
 systemctl --user is-active --quiet "$UNIT" || ACTIVE=0
 if [ "$ACTIVE" = 0 ]; then
   warn "$UNIT is not active: see journalctl --user -u $UNIT -n 20"
+  journal_diag "$UNIT"
 fi
 if [ "$ACTIVE" = 1 ] && [ "$migration_rc" = 10 ]; then
   rm -f "$STATE/$INSTANCE.daemon-settings-pending" || die "cannot clear pending daemon settings marker"

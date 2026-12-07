@@ -67,12 +67,41 @@ log() {
   printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$STATE/update.log" 2>/dev/null || true
 }
 
-# At most one alert per 6 h; stderr only without agent-alert. Never a secret.
+# alert_send <state-log> <title> <message>: send through agent-alert and append ONE
+# classified line "<iso> alert result=ok|fail backend=<name> reason=<class>" to <state-log>
+# (skipped when empty) and to stderr. agent-alert's own stderr (it may carry a bot token)
+# is classified into whitelisted words and never written anywhere. Always returns 0.
+# Keep this function identical in livesync, livesync-setup and livesync-update (tested).
+alert_send() {
+  local logf="$1" title="$2" msg="$3" a err="" rc=0 res=fail backend=none reason=no-backend line
+  local reason_re='reason=(network|http-[0-9]{3}|no-backend|config-unreadable)'
+  a="$(command -v agent-alert 2>/dev/null)"
+  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
+  if [ -n "$a" ]; then
+    err="$("$a" --category livesync --title "$title" --priority high --strict "$msg" 2>&1 >/dev/null)" || rc=$?
+    case "$err" in
+      *"not readable by"*) reason=config-unreadable ;;
+      *"no usable alert backend"*) reason=no-backend ;;
+      *"failed to send via telegram"* | *"curl not found"*) backend=telegram reason=unknown ;;
+      *"[agent-alert] $title: "*) reason=no-backend ;;
+      *) if [ "$rc" = 0 ]; then res=ok backend=telegram reason=-; else backend=unknown reason=unknown; fi ;;
+    esac
+    if [ "$res" = fail ] && [[ "$err" =~ $reason_re ]]; then reason="${BASH_REMATCH[1]}"; fi
+  fi
+  line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') alert result=$res backend=$backend reason=$reason"
+  if [ -n "$logf" ]; then
+    { mkdir -p "${logf%/*}" && printf '%s\n' "$line" >> "$logf"; } 2>/dev/null
+  fi
+  printf '%s\n' "$line" >&2
+  return 0
+}
+
+# At most one alert per 6 h; the classified send result goes to update.log (not in --dry-run).
 alert() {
   warn "$SELF: $*"
   log "alert: $*"
-  command -v agent-alert >/dev/null 2>&1 || return 0
-  local now last
+  local now last logf="$STATE/update.log"
+  [ "$DRY" = 1 ] && logf=""
   now="$(date +%s)"
   last=0
   [ -f "$STATE/update.alerted" ] && last="$(cat "$STATE/update.alerted" 2>/dev/null)"
@@ -80,7 +109,7 @@ alert() {
   [ $((now - last)) -ge 21600 ] || return 0
   mkdir -p "$STATE" 2>/dev/null
   printf '%s\n' "$now" > "$STATE/update.alerted" 2>/dev/null
-  agent-alert --category livesync --title "livesync-update $(hostname -s 2>/dev/null)" --priority high "$*" >/dev/null 2>&1 || true
+  alert_send "$logf" "livesync-update $(hostname -s 2>/dev/null)" "$*"
 }
 
 # run a command quietly; on failure append the last 3 output lines (credentials masked) to update.log
