@@ -105,6 +105,10 @@ fleet help | -h | --help
 
 A host argument that is unknown is an error (exit 2), never "everything".
 Targets are handled one after the other for `ping`/`check`.
+`check` reports `failed` when SSH runs `check` in the remote shell and returns
+command-not-found (exit 127). Verify that the agent is installed and the Fleet SSH key
+invokes it via its forced command. After bootstrapping with an ordinary login key,
+unset the temporary `FLEET_SSH_IDENTITY` override to use the default Fleet key.
 
 | Command | What it does |
 |---------|--------------|
@@ -220,16 +224,23 @@ Replay after a change: `chezmoi apply` (the script re-runs when the key list cha
   | Class | Meaning | Next |
   |-------|---------|------|
   | `ok` | A valid `ssh-ed25519` key was read | none |
-  | `not-signed-in` | 1Password is unusable here, no key was read | desktop (terminal): `eval $(op signin)`; Connect backend: `secret-read --status, then secret-read --install-token connect`; service account with a bad token: `secret-read --install-token service-account` |
+  | `not-signed-in` | 1Password is unusable here, no key was read | Desktop terminal runs `eval $(op signin)`. For Connect, use `secret-read --status` and the checks below. For a service account with a bad token, run `secret-read --install-token service-account`. |
   | `missing` | The field is absent or empty | overwrite `public-key-<master>` in `op://Infra/Fleet` |
   | `malformed` | The value is not `ssh-ed25519 <key>` | overwrite `public-key-<master>` in `op://Infra/Fleet` |
 
   `not-signed-in` is one message for the host (`cannot read the master public keys for
   HOST: 1Password is not usable on THIS-MACHINE (cause). Next: ...`); `missing` and
   `malformed` are one line per master. A service account never needs `op whoami`: a
-  present token is enough. With no cloud mode and no working Connect, the cause is
-  `no usable 1Password backend` and the Next is `secret-read --status` (Connect
-  `unreachable` or `auth` on `OP_BACKEND=auto` points to the Connect token instead).
+  present token is enough.
+- **Connect troubleshooting.** `secret-read --status` probes `/heartbeat` and the
+  authenticated `/v1/vaults` endpoint. If it reports `connect=unreachable`, test the
+  displayed `connect_host` from the bootstrap machine with `tailscale status` and
+  `curl --noproxy '*' --fail --max-time 8 -o /dev/null "${connect_host}/heartbeat"`
+  (set `connect_host` to that URL first). A successful heartbeat confirms the HTTPS path.
+  If the probe still fails, inspect the Connect API and its proxy.
+  For `connect=auth` (HTTP 401 or 403), check the token and its vault access.
+  For `connect=unconfigured`, check the URL and the reported `token_connect` status.
+  If the token is missing or needs replacement, use `secret-read --install-token connect`.
 - **Locked app.** In a desktop GUI session the `op whoami` probe is skipped on purpose (it
   would pop an unlock prompt), so a locked 1Password app looks like a missing key. In that
   case the line reads `could not tell a missing key from a locked 1Password app (missing).
