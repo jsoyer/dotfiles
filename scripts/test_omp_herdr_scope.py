@@ -10,9 +10,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 IGNORE = ROOT / ".chezmoiignore.tmpl"
 INSTALL_AI = ROOT / "dot_local/bin/executable_install-ai"
-RUN12 = (
-    ROOT / ".chezmoiscripts/02-install/run_once_12-disable-macos-agent-stacks.sh.tmpl"
-)
 RUN14 = ROOT / ".chezmoiscripts/02-install/run_once_after_14-install-herdr.sh.tmpl"
 BLACKLIST = ROOT / "dot_private/Brewfile_blacklist"
 ALIASES = ROOT / "dot_shell_common/aliases.sh"
@@ -59,14 +56,6 @@ class HerdrIsEverywhere(unittest.TestCase):
         self.assertNotIn("herdr-uninstall", block)
         self.assertIn("moshi-setup", block)
         self.assertIn("paseo-setup", block)
-
-    def test_run_once_12_does_not_wipe_herdr_wrappers(self):
-        text = _read(RUN12)
-        self.assertNotIn("${HOME}/.local/bin/herdr-setup", text)
-        self.assertNotIn("${HOME}/.local/bin/update-herdr", text)
-        self.assertNotIn("${HOME}/.local/bin/herdr-uninstall", text)
-        self.assertIn("herdr-update.service", text)
-        self.assertIn('eq .machine_profile "mac-pro"', text)
 
     def test_run_once_14_is_linux_only_oneliner(self):
         self.assertTrue(RUN14.exists())

@@ -83,8 +83,6 @@ renommage ou suppression.
 - `legacy_brew_host_prefixes` donne à `omv-*` et `REDACTED-HOST*` des fichiers
   Linuxbrew dédiés (`Brewfile_brew_only`, `Brewfile_rpi`) au lieu du simple
   `Brewfile_<hostname>`.
-- `packages.yaml` est un inventaire historique ; il n'est pas la source des
-  listes installées. Les formats gérés restent les fichiers par gestionnaire.
 - Le modèle `Brewfile.tmpl` assemble une sélection Homebrew pour `brew bundle`.
   Les installateurs et wrappers ont aussi des sources hors manifeste : scripts
   d'installation Linux, mise, options `install_*`, outils Go/npm/Cargo et

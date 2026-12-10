@@ -39,7 +39,6 @@ declarations for Ubuntu, Fedora, Arch, Omarchy and Toolbox profiles.
 Debian and Raspberry Pi stay in compatibility mode until their usage is chosen.
 `Dnffile_toolbox_legacy` captures the previously inline Toolbox list. Do not add
 new packages to compatibility manifests.
-`packages.yaml` is a historical reference, not a second source of generated lists.
 
 Before migrating a machine, compare its installed inventory and declared scope:
 
