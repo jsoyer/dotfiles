@@ -15,8 +15,11 @@
 #   --daemon-exec   refuse (exit 4) a Syncthing folder, or an
 #                   existing database with an empty vault; take the instance lock, then exec
 #                   the daemon (the lock keeps the daemon pid)
-#   --alert-on-exit ExecStopPost: one agent-alert per 6 h and instance when $SERVICE_RESULT
-#                   is not "success"; always exit 0
+#   --alert-on-exit ExecStopPost: logs every stop (exit line) in the instance state log, one
+#                   agent-alert per 6 h and instance when $SERVICE_RESULT is not
+#                   "success" (result line only, never agent-alert's stderr); always exit 0
+# livesync status  last exit and last alert from ~/.local/state/livesync-cli/<N>.log, unit
+#                   state, journal diagnosis; no database access (exit 2 with arguments)
 #
 # Runs:  <node-path> ~/.local/lib/livesync-cli/current/dist/index.cjs <db> --settings
 #        ~/.config/livesync-cli/<N>/settings.json <command> [args...]
@@ -24,7 +27,7 @@
 #        from PATH); instance.env is parsed, never sourced.
 #
 # Allowlist (anything else: exit 2; mirror: exit 4 in cli mode, no daemon on this host),
-#   with exact arguments:  sync | ls [vault-prefix] | cat <vault> | info <vault> |
+#   with exact arguments:  status | sync | ls [vault-prefix] | cat <vault> | info <vault> |
 #   put <vault> | rm <vault> | cat-rev <vault> <rev> | resolve <vault> <rev> |
 #   pull <vault> <name> | pull-rev <vault> <name> <rev> | push <name> <vault-dest>.
 #   A wrong argument count is exit 2. No argument after the command may start with "-"
@@ -42,6 +45,9 @@
 # Refused (exit 4): mirror in cli mode; --vault is never passed.
 # Daemon instance (LIVESYNC_MODE=daemon): while its unit is active the database belongs to
 #   the daemon, so every database command exits 3 (read the vault files, or --pause-daemon).
+#
+# Environment: LIVESYNC_JOURNAL_DIR (persistent journal directory checked by status, tests
+# only, default /var/log/journal).
 #
 # Exit codes: the command's own code; 1 payload or settings missing (run livesync-setup);
 # 2 usage / forbidden / bad path; 3 instance lock busy beyond LIVESYNC_LOCK_WAIT (120 s) or
@@ -96,29 +102,80 @@ else
   CMD="$1"; shift
 fi
 
-# --alert-on-exit (ExecStopPost): at most one alert per 6 h and instance; only the
-# instance name and systemd's result/status words, never a setting
-alert_on_exit() {
-  local res st last now host msg a
-  res="$(printf '%s' "${SERVICE_RESULT:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
-  st="$(printf '%s' "${EXIT_STATUS:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
-  case "$res" in '' | success) return 0 ;; esac
+# alert_send <state-log> <title> <message>: send through agent-alert and append ONE
+# classified line "<iso> alert result=ok|fail backend=<name> reason=<class>" to <state-log>
+# (skipped when empty) and to stderr. agent-alert's own stderr (it may carry a bot token)
+# is classified into whitelisted words and never written anywhere. Always returns 0.
+# Keep this function identical in livesync, livesync-setup and livesync-update (tested).
+alert_send() {
+  local logf="$1" title="$2" msg="$3" a err="" rc=0 res=fail backend=none reason=no-backend line
+  local reason_re='reason=(network|http-[0-9]{3}|no-backend|config-unreadable)'
+  a="$(command -v agent-alert 2>/dev/null)"
+  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
+  if [ -n "$a" ]; then
+    err="$("$a" --category livesync --title "$title" --priority high --strict "$msg" 2>&1 >/dev/null)" || rc=$?
+    case "$err" in
+      *"not readable by"*) reason=config-unreadable ;;
+      *"no usable alert backend"*) reason=no-backend ;;
+      *"failed to send via telegram"* | *"curl not found"*) backend=telegram reason=unknown ;;
+      *"[agent-alert] $title: "*) reason=no-backend ;;
+      *) if [ "$rc" = 0 ]; then res=ok backend=telegram reason=-; else backend=unknown reason=unknown; fi ;;
+    esac
+    if [ "$res" = fail ] && [[ "$err" =~ $reason_re ]]; then reason="${BASH_REMATCH[1]}"; fi
+  fi
+  line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') alert result=$res backend=$backend reason=$reason"
+  if [ -n "$logf" ]; then
+    { mkdir -p "${logf%/*}" && printf '%s\n' "$line" >> "$logf"; } 2>/dev/null
+  fi
+  printf '%s\n' "$line" >&2
+  return 0
+}
+
+# state_log <event> [key=value...]: append "<iso> <event> ..." to the instance state log
+state_log() {
+  local ev="$1"
+  shift
   mkdir -p "$STATE" 2>/dev/null && chmod 700 "$STATE" 2>/dev/null
+  printf '%s %s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$ev" "$*" >> "$STATE/$INSTANCE.log" 2>/dev/null
+  return 0
+}
+
+# state_log_trim: above 500 lines keep the last 200
+state_log_trim() {
+  local f="$STATE/$INSTANCE.log" n tmp
+  n="$(wc -l < "$f" 2>/dev/null | tr -d ' ')"
+  case "$n" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$n" -gt 500 ] || return 0
+  tmp="$(mktemp "$STATE/.log.XXXXXX" 2>/dev/null)" || return 0
+  if tail -n 200 "$f" > "$tmp" 2>/dev/null; then mv -f "$tmp" "$f" 2>/dev/null; else rm -f "$tmp"; fi
+  return 0
+}
+
+# at most one alert per 6 h and instance; returns 1 (and stamps the time) when one may be sent
+alert_rate_limited() {
+  local now last
   now="$(date +%s)"
   last="$(cat "$STATE/$INSTANCE.alerted" 2>/dev/null)"
   case "$last" in '' | *[!0-9]*) last=0 ;; esac
   [ $((now - last)) -ge 21600 ] || return 0
   printf '%s\n' "$now" > "$STATE/$INSTANCE.alerted" 2>/dev/null
-  host="$(hostname 2>/dev/null)"
-  [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
-  msg="instance $INSTANCE stopped: result=$res${st:+ status=$st}"
-  a="$(command -v agent-alert 2>/dev/null)"
-  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
-  if [ -n "$a" ]; then
-    "$a" --category livesync --title "livesync-cli $host" --priority high "$msg" >/dev/null 2>&1 || true
-  else
-    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$msg" >> "$STATE/$INSTANCE.log" 2>/dev/null
+  return 1
+}
+
+# --alert-on-exit (ExecStopPost): every stop is logged; a failed one alerts (rate limited).
+# Only the instance name and systemd's result/status words, never a setting.
+alert_on_exit() {
+  local res st host
+  res="$(printf '%s' "${SERVICE_RESULT:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
+  st="$(printf '%s' "${EXIT_STATUS:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
+  state_log exit "code=${st:--} result=${res:--} unit=livesync-mirror@$INSTANCE.service"
+  case "$res" in '' | success) state_log_trim; return 0 ;; esac
+  if ! alert_rate_limited; then
+    host="$(hostname 2>/dev/null)"
+    [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
+    alert_send "$STATE/$INSTANCE.log" "livesync-cli $host" "instance $INSTANCE stopped: result=$res${st:+ status=$st}"
   fi
+  state_log_trim
   return 0
 }
 
@@ -324,6 +381,48 @@ daemon_exec() {
 }
 
 if [ "$DAEMON_EXEC" = 1 ]; then daemon_exec; fi
+
+# ---------------------------------------------------------------- status
+# journal_diag <unit>: journal=ok|empty (+ why when detectable); says nothing without journalctl
+journal_diag() {
+  local jdir="${LIVESYNC_JOURNAL_DIR:-/var/log/journal}" lg
+  if [ "$MODE" != daemon ]; then echo "journal=n/a"; return 0; fi
+  command -v journalctl >/dev/null 2>&1 || return 0
+  if [ -n "$(journalctl --user -u "$1" -n 1 --no-pager -q 2>/dev/null)" ]; then echo "journal=ok"; return 0; fi
+  echo "journal=empty"
+  [ -d "$jdir" ] || echo "journal_hint=volatile journal (no $jdir): logs are lost at reboot"
+  if command -v loginctl >/dev/null 2>&1; then
+    lg="$(loginctl show-user "${USER:-$(id -un 2>/dev/null)}" -p Linger 2>/dev/null | sed -n 's/^Linger=//p' | head -n 1)"
+    [ "$lg" != no ] || echo "journal_hint=linger off: the user journal and unit stop at logout"
+  fi
+  echo "journal_hint=see the state log: $STATE/$INSTANCE.log"
+}
+
+# last_event <event> <cut fields>: the last "<iso> <event> ..." state-log line, those fields only
+last_event() {
+  local line
+  line="$(grep -E "^[^ ]+ $1 " "$STATE/$INSTANCE.log" 2>/dev/null | tail -n 1)"
+  [ -n "$line" ] || return 1
+  printf '%s\n' "$line" | cut -d' ' -f"$2"
+}
+
+# livesync status: no database access, no lock, no payload needed
+cmd_status() {
+  local v u="livesync-mirror@$INSTANCE.service" us=absent
+  [ $# -eq 0 ] || { warn "status takes no argument"; exit 2; }
+  if [ "$MODE" = daemon ] && command -v systemctl >/dev/null 2>&1; then
+    ensure_xdg
+    if unit_owned "$u"; then us=active; else us=inactive; fi
+  fi
+  echo "instance=$INSTANCE"
+  echo "mode=$MODE"
+  echo "unit=$us"
+  if v="$(last_event exit 1,3,4)"; then echo "last_exit=$v"; else echo "last_exit=none"; fi
+  if v="$(last_event alert 1,3-5)"; then echo "last_alert=$v"; else echo "last_alert=none"; fi
+  echo "state_log=$STATE/$INSTANCE.log"
+  journal_diag "$u"
+}
+if [ "$CMD" = status ]; then cmd_status "$@"; exit 0; fi
 
 # ---------------------------------------------------------------- policy
 # Allowlist: anything not listed is refused. The CLI parses its global options

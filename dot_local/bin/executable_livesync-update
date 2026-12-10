@@ -67,12 +67,41 @@ log() {
   printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$STATE/update.log" 2>/dev/null || true
 }
 
-# At most one alert per 6 h; stderr only without agent-alert. Never a secret.
+# alert_send <state-log> <title> <message>: send through agent-alert and append ONE
+# classified line "<iso> alert result=ok|fail backend=<name> reason=<class>" to <state-log>
+# (skipped when empty) and to stderr. agent-alert's own stderr (it may carry a bot token)
+# is classified into whitelisted words and never written anywhere. Always returns 0.
+# Keep this function identical in livesync, livesync-setup and livesync-update (tested).
+alert_send() {
+  local logf="$1" title="$2" msg="$3" a err="" rc=0 res=fail backend=none reason=no-backend line
+  local reason_re='reason=(network|http-[0-9]{3}|no-backend|config-unreadable)'
+  a="$(command -v agent-alert 2>/dev/null)"
+  if [ -z "$a" ] && [ -x "$HOME/.local/bin/agent-alert" ]; then a="$HOME/.local/bin/agent-alert"; fi
+  if [ -n "$a" ]; then
+    err="$("$a" --category livesync --title "$title" --priority high --strict "$msg" 2>&1 >/dev/null)" || rc=$?
+    case "$err" in
+      *"not readable by"*) reason=config-unreadable ;;
+      *"no usable alert backend"*) reason=no-backend ;;
+      *"failed to send via telegram"* | *"curl not found"*) backend=telegram reason=unknown ;;
+      *"[agent-alert] $title: "*) reason=no-backend ;;
+      *) if [ "$rc" = 0 ]; then res=ok backend=telegram reason=-; else backend=unknown reason=unknown; fi ;;
+    esac
+    if [ "$res" = fail ] && [[ "$err" =~ $reason_re ]]; then reason="${BASH_REMATCH[1]}"; fi
+  fi
+  line="$(date -u '+%Y-%m-%dT%H:%M:%SZ') alert result=$res backend=$backend reason=$reason"
+  if [ -n "$logf" ]; then
+    { mkdir -p "${logf%/*}" && printf '%s\n' "$line" >> "$logf"; } 2>/dev/null
+  fi
+  printf '%s\n' "$line" >&2
+  return 0
+}
+
+# At most one alert per 6 h; the classified send result goes to update.log (not in --dry-run).
 alert() {
   warn "$SELF: $*"
   log "alert: $*"
-  command -v agent-alert >/dev/null 2>&1 || return 0
-  local now last
+  local now last logf="$STATE/update.log"
+  [ "$DRY" = 1 ] && logf=""
   now="$(date +%s)"
   last=0
   [ -f "$STATE/update.alerted" ] && last="$(cat "$STATE/update.alerted" 2>/dev/null)"
@@ -80,7 +109,7 @@ alert() {
   [ $((now - last)) -ge 21600 ] || return 0
   mkdir -p "$STATE" 2>/dev/null
   printf '%s\n' "$now" > "$STATE/update.alerted" 2>/dev/null
-  agent-alert --category livesync --title "livesync-update $(hostname -s 2>/dev/null)" --priority high "$*" >/dev/null 2>&1 || true
+  alert_send "$logf" "livesync-update $(hostname -s 2>/dev/null)" "$*"
 }
 
 # run a command quietly; on failure append the last 3 output lines (credentials masked) to update.log
@@ -175,7 +204,7 @@ lowprio() {
 }
 
 # atomic rename that behaves the same with GNU and BSD tools
-replace() { python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"; }
+replace() { python3 -I -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"; }
 
 link_target() { local t; t="$(readlink "$LIB/$1" 2>/dev/null)" || return 0; printf '%s' "${t##*/}"; }
 
@@ -206,9 +235,24 @@ release_lock() { [ "$HELD" = 1 ] && rm -rf "$LOCK"; return 0; }
 lock_is_stale() { # lock_is_stale <pid|"">
   local age
   if [ -n "$1" ]; then ! kill -0 "$1" 2>/dev/null; return; fi
-  age="$(python3 -c 'import os,sys,time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' "$LOCK" 2>/dev/null)" || return 1
+  age="$(python3 -I -c 'import os,sys,time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' "$LOCK" 2>/dev/null)" || return 1
   case "$age" in '' | *[!0-9]*) return 1 ;; esac
   [ "$age" -gt 60 ]
+}
+
+# Serialize stale-lock takeovers and recheck after acquiring the guard. Another
+# updater may already have replaced the dead owner's lock with a live one.
+reap_stale_lock() {
+  local guard="$LOCK.reap" owner
+  if ! mkdir "$guard" 2>/dev/null; then
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$guard" 2>/dev/null; fi
+    return 1
+  fi
+  owner="$(cat "$LOCK/pid" 2>/dev/null)"
+  if [ -d "$LOCK" ] && lock_is_stale "$owner"; then
+    mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
 }
 
 acquire_lock() {
@@ -222,11 +266,7 @@ acquire_lock() {
       return 0
     fi
     pid="$(cat "$LOCK/pid" 2>/dev/null)"
-    if lock_is_stale "$pid"; then
-      # only the winner of the rename proceeds; the others loop and retry mkdir
-      mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
-      continue
-    fi
+    if lock_is_stale "$pid" && reap_stale_lock; then continue; fi
     if [ "$waited" -ge "$wait" ]; then
       warn "$SELF: update.lock busy (pid ${pid:-?}) after ${wait}s"
       exit 3
@@ -409,7 +449,7 @@ post_switch_cleanup() {
 
 # run a command with a wall-clock limit (python3: no timeout(1) on stock macOS); 124 on expiry
 run_timeout() { # run_timeout <seconds> <cmd...>
-  python3 -c '
+  python3 -I -c '
 import os, signal, subprocess, sys
 p = subprocess.Popen(sys.argv[2:], start_new_session=True)
 try:

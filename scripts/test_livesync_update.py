@@ -1181,5 +1181,50 @@ class Refresh(Base):
         self.assertFalse(b.lib.exists())
 
 
+class AlertResult(Base):
+    TOKEN_URL = "https://api.telegram.org/botTEST-123456:ABCDEF/sendMessage"
+    FAILING_ALERT = (
+        '#!/bin/sh\necho "agent-alert $*" >> "$CALLS"\n'
+        "printf '%s\\n' 'curl: " + TOKEN_URL + " failed' >&2\nexit 1\n"
+    )
+
+    def update_log(self, b):
+        return (b.state / "update.log").read_text()
+
+    def test_a_failed_send_leaves_a_classified_line_and_no_trace_of_the_token(self):
+        b = self.box(fakes=("agent-alert",))
+        b.write_exe(b.tools / "agent-alert", self.FAILING_ALERT)
+        r = b.run("--install", FAKE_NPM_FAIL="run build")
+        self.ok(r, 1)  # the caller's exit status is unaffected
+        self.assertRegex(
+            self.update_log(b),
+            r"(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ alert result=fail backend=unknown reason=unknown$",
+        )
+        for path in b.home.rglob("*"):
+            if path.is_file():
+                self.assertNotIn("TEST-123456", path.read_text(errors="replace"), str(path))
+        self.assertNotIn("TEST-123456", r.stdout + r.stderr)
+        self.assertNotIn("telegram.org", r.stdout + r.stderr)
+
+    def test_a_delivered_alert_is_logged_as_ok(self):
+        b = self.box(fakes=("agent-alert",))
+        self.ok(b.run("--install", FAKE_NPM_FAIL="run build"), 1)
+        self.assertIn(" alert result=ok backend=telegram reason=-", self.update_log(b))
+
+    def test_without_agent_alert_the_failure_is_visible(self):
+        b = self.box()
+        self.ok(b.run("--install", FAKE_NPM_FAIL="run build"), 1)
+        self.assertIn(" alert result=fail backend=none reason=no-backend", self.update_log(b))
+
+    def test_dry_run_writes_no_state_log(self):
+        b = self.box(fakes=("agent-alert",))
+        b.run("--install", "--dry-run", FAKE_NPM_FAIL="run build")
+        self.assertFalse((b.state / "update.log").exists())
+
+    def test_the_script_never_sends_agent_alert_output_to_dev_null(self):
+        code = "\n".join(ln for ln in TEXT.splitlines() if not ln.lstrip().startswith("#"))
+        self.assertIsNone(re.search(r"agent-alert[^|]*>/dev/null 2>&1", code))
+
+
 if __name__ == "__main__":
     unittest.main()
