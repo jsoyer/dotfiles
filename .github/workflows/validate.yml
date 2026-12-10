@@ -35,6 +35,11 @@ jobs:
       - name: Whitespace check
         run: git diff --check
 
+      - name: Docs catalog and link checks
+        run: |
+          python3 scripts/test_check_docs_catalog.py
+          python3 scripts/check_docs_catalog.py
+
       - name: NAS-only media scripts stay ignored
         run: python3 scripts/test_nas_media_scope.py
 
