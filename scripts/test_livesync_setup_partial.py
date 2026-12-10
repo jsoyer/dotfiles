@@ -85,6 +85,9 @@ class PartialBase(D.DBase):
         return json.loads(self.marker.read_text())
 
     def write_marker(self, **override):
+        env = self.box.cfg / "noxys/instance.env"
+        if not env.exists():
+            env.write_text('LIVESYNC_VAULT="%s"\nLIVESYNC_DB="%s"\n' % (self.vault, self.db))
         doc = {
             "started": "2026-12-07T10:00:00Z",
             "instance": "noxys",
@@ -217,6 +220,20 @@ class ResetPartialTest(PartialBase):
         rc, _, err = self.box.dsetup(FAKE_FETCH_FILES="Note.md", FAKE_FETCH_DB="1")
         self.assertEqual(rc, 0, err)
 
+    def test_redirected_parent_keeps_the_marker_and_external_files(self):
+        self.assertEqual(self.interrupt()[0], 143)
+        parent = self.vault.parent
+        parent.rename(parent.with_name("original-vaults"))
+        elsewhere = self.box.root / "elsewhere"
+        (elsewhere / "noxys").mkdir(parents=True)
+        parent.symlink_to(elsewhere)
+        note = elsewhere / "noxys/keep.md"
+        note.write_text("keep")
+        rc, _, err = self.reset()
+        self.assertEqual(rc, 4, err)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(note.read_text(), "keep")
+
     def test_a_preexisting_note_is_never_removed(self):
         pre = self.populate(
             {
@@ -287,6 +304,16 @@ class ResetPartialTest(PartialBase):
         self.assertIn("nothing to reset", err)
         self.assertEqual(self.tree(self.vault), before)
 
+    def test_missing_instance_env_refuses_reset(self):
+        self.new_files("keep.md")
+        self.write_marker()
+        (self.box.cfg / "noxys/instance.env").unlink()
+        rc, _, err = self.reset()
+        self.assertEqual(rc, 4, err)
+        self.assertIn("cannot confirm", err)
+        self.assertTrue((self.vault / "keep.md").exists())
+        self.assertTrue(self.marker.exists())
+
     def test_marker_vault_differing_from_instance_env_refuses(self):
         self.box.make_instance(
             "noxys", mode="daemon", vault_files=("Existing.md", "new.md"), db=False
@@ -311,6 +338,7 @@ class ResetPartialTest(PartialBase):
         self.vault.mkdir(parents=True)
         (self.vault / "keep.md").write_text("k")
         cases = {
+            "wrong instance": dict(instance="elsewhere"),
             "relative vault": dict(vault="relative/vault"),
             "root vault": dict(vault="/"),
             "home vault": dict(vault=str(self.box.home)),
@@ -479,6 +507,26 @@ class SetupJournalTest(D.DBase):
         rc, _, err = self.inactive_setup()
         self.assertEqual(rc, 1, err)
         self.assertNotIn("journal=empty", err)
+
+
+class IsolatedInterpreterTest(PartialBase):
+    def test_a_planted_json_py_in_the_cwd_never_runs(self):
+        hostile = self.box.root / "hostile"
+        hostile.mkdir()
+        sentinel = self.box.root / "PWNED"
+        (hostile / "json.py").write_text(
+            "open(%r, 'w').write('x')\n" % str(sentinel)
+        )
+        rc, _, err = self.interrupt(cwd=str(hostile))
+        self.assertEqual(rc, 143, err)
+        self.assertTrue(self.marker.exists())
+        rc, _, err = self.box.dsetup(cwd=str(hostile))
+        self.assertEqual(rc, 4, err)
+        self.assertNotIn("started unknown", err)
+        rc, _, err = self.reset(cwd=str(hostile))
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(sentinel.exists())
 
 
 class SharedContractTest(unittest.TestCase):
