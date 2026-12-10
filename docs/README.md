@@ -15,6 +15,9 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 - **[PACKAGE_LAYERS.md](PACKAGE_LAYERS.md)** — Layered package model (`base` / `personal` / `professional` / `server` / `legacy`), previews, and host migration
 - **[PACKAGE_MANIFEST_INVENTORY.md](PACKAGE_MANIFEST_INVENTORY.md)** — Inventory of tracked manifests in `dot_private/`
 - **[GENERATED_CONFIG.md](GENERATED_CONFIG.md)** — Ownership and atomic regeneration of SSH config and 1Password shell secrets
+- **[SECRETS.md](SECRETS.md)** — 1Password vaults, Connect, and `secret-read` unattended access
+- **[MISE.md](MISE.md)** — `mise` installation, managed tool templates, and update workflows
+- **[MCP_SERVERS.md](MCP_SERVERS.md)** — Tailnet MCP servers registered across agents via `mcp-add`
 - **[FLEET.md](FLEET.md)** — `fleet` tailnet updater (Linux hosts, appliances, workstations, pull mode, invariants in [`../INVARIANTS.md`](../INVARIANTS.md))
 - **[PROXMOX_MCP.md](PROXMOX_MCP.md)** — Tailnet Proxmox MCP server: add it to every agent of a host with `proxmox-mcp-add`
 
@@ -22,13 +25,15 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 
 - **[RUNBOOK.md](RUNBOOK.md)** — Day-to-day operations, troubleshooting, and disaster recovery
 - **[MAINTENANCE.md](MAINTENANCE.md)** — Periodic hygiene and update routines
+- **[PACKAGE_ROLLOUT.md](PACKAGE_ROLLOUT.md)** — Host-by-host rollout runbook for layered packages (`legacy` → `base` + usage + machine)
+- **[VAULT_REORG.md](VAULT_REORG.md)** — Git-branch Obsidian vault reorganization workflow (`vault-reorg`)
 - **[PROFILE-MIGRATION.md](PROFILE-MIGRATION.md)** — Changing machine profiles (server ↔ desktop, distro changes, OmArchy)
 - **[PROVENANCE.md](PROVENANCE.md)** — Provenance of vendored components
 - **[CLAUDE_LOCAL_PATCHES.md](CLAUDE_LOCAL_PATCHES.md)** — Local patches applied on top of vendored `dot_claude/`
 
 ## Work-in-Progress & Archive
 
-- **[tasks/](tasks/)** — Active multi-sprint specs and build candidates (e.g., `tasks/infra/`)
+- **Task specs** — Active multi-sprint PRDs and task plans live in the private `dotfiles-notes` repository
 - **[archive/](archive/)** — Completed audits, historical migration plans, and merged handoffs
 
 ## Related Guides Outside `docs/`
