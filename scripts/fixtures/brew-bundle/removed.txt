@@ -1,0 +1,6 @@
+Warning: 'cleanup-fixtures/test/removed' formula is unreadable: No available formula with the name "cleanup-fixtures/test/removed". Did you mean cleanup-fixtures/test/broken-build?
+Installing cleanup-fixtures/test/removed
+Installing removed formula. It is not currently installed.
+Warning: No available formula with the name "cleanup-fixtures/test/removed". Did you mean cleanup-fixtures/test/broken-build?
+Installing cleanup-fixtures/test/removed has failed!
+`brew bundle` failed! 1 Brewfile dependency failed to install

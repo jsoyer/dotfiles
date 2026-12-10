@@ -48,10 +48,20 @@ notify() {
   local level="$1" title="$2" body="$3"
   if [[ "$level" == "CRITICAL" ]]; then printf '<3>%s\n%s\n' "$title" "$body"
   else printf '<4>%s\n%s\n' "$title" "$body"; fi
-  "$ALERT_BIN" --title "$title" \
+  if ! command -v "$ALERT_BIN" >/dev/null; then
+    printf '%s\n' 'alert result=fail backend=none reason=no-backend' >&2
+    return 0
+  fi
+  local result rc=0
+  result="$("$ALERT_BIN" --title "$title" --report \
     --priority "$([[ "$level" == CRITICAL ]] && echo high || echo default)" \
-    --tags "$([[ "$level" == CRITICAL ]] && echo rotating_light || echo warning)" \
-    "$body" >/dev/null 2>&1 || true
+    --tags "$([[ "$level" == CRITICAL ]] && echo rotating_light || echo warning)" "$body" 2>&1)" || rc=$?
+  result="${result##*$'\n'}"
+  if [[ "$rc" == 0 ]]; then result='alert result=ok backend=telegram reason=-'
+  elif ! [[ "$result" =~ ^alert\ result=fail\ backend=(none|telegram)\ reason=(no-backend|config-unreadable|network|http-[0-9]{3}|unknown)$ ]]; then
+    result='alert result=fail backend=unknown reason=unknown'
+  fi
+  printf '%s\n' "$result" >&2
 }
 
 if [[ -n "$ALERT_UNIT" ]]; then

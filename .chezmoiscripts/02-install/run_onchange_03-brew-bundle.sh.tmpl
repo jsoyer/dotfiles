@@ -3,6 +3,7 @@
 [ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_03-brew-bundle.sh'
 
 # Active layers only; changing another profile does not rerun this installer.
+# classifier: {{ include "dot_local/bin/brew-bundle-classify.py" | sha256sum }}
 # filter: {{ include "dot_local/bin/executable_brewfile-filter-bottled" | sha256sum }}
 {{- $selection := includeTemplate "package-files" (dict "data" . "manager" "brew") | fromJson }}
 # selection: {{ $selection | toJson | sha256sum }}
@@ -10,7 +11,7 @@
 # {{ . }}: {{ include (printf "dot_private/%s" .) | sha256sum }}
 {{- end }}
 
-set -uo pipefail  # no -e: brew bundle returns non-zero if some deps fail (non-fatal)
+set -uo pipefail  # inspect the final bundle and tee statuses separately
 eval "$(brew shellenv)"
 
 BREWFILE_DIR="{{ .chezmoi.sourceDir }}/dot_private"
@@ -56,12 +57,26 @@ BREWFILE_BOOTSTRAP="$(mktemp "${TMPDIR:-/tmp}/chezmoi-brewfile-bootstrap.XXXXXX"
   rm -f "$BREWFILE_TMP"
   exit 1
 }
+BREW_LOG="$(mktemp "${TMPDIR:-/tmp}/chezmoi-brew-output.XXXXXX")" || {
+  rm -f "$BREWFILE_TMP" "$BREWFILE_BOOTSTRAP"
+  exit 1
+}
 # shellcheck disable=SC2016 # expanded when the script exits
-guard_on_exit 'rm -f "$BREWFILE_TMP" "$BREWFILE_BOOTSTRAP"'
+guard_on_exit 'rm -f "$BREWFILE_TMP" "$BREWFILE_BOOTSTRAP" "$BREW_LOG"'
 printf '%s\n' "$combined" > "$BREWFILE_TMP" || exit 1
 grep -E '^(brew |tap |cask |mas )' "$BREWFILE_TMP" > "$BREWFILE_BOOTSTRAP" || true
 brew bundle install --file="$BREWFILE_BOOTSTRAP" || true
 _refresh_brew_path
-# The final pass must fail visibly so chezmoi retries instead of recording success.
-brew bundle install --file="$BREWFILE_TMP"
+# Homebrew can batch several entries into one install. Retry the remaining
+# entries if a missing formula prevented that batch from being installed.
+while :; do
+  brew bundle install --verbose --file="$BREWFILE_TMP" 2>&1 | tee "$BREW_LOG"
+  pass=("${PIPESTATUS[@]}")
+  [[ "${pass[1]}" == 0 ]] || exit 1
+  [[ "${pass[0]}" != 0 ]] || exit 0
+  python3 "{{ .chezmoi.sourceDir }}/dot_local/bin/brew-bundle-classify.py" \
+    --retry-file "$BREWFILE_TMP" "${pass[0]}" {{ range $selection.files }}"$BREWFILE_DIR/{{ . }}" {{ end }}< "$BREW_LOG"
+  rc=$?
+  [[ "$rc" == 3 ]] || exit "$rc"
+done
 {{ end -}}

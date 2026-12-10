@@ -336,10 +336,8 @@ class Templates(Fixture):
             "true", encoding="utf-8"
         )
         (self.source / "dot_local/bin").mkdir(parents=True)
-        shutil.copy2(
-            ROOT / "dot_local/bin/executable_brewfile-filter-bottled",
-            self.source / "dot_local/bin/executable_brewfile-filter-bottled",
-        )
+        for helper in ("executable_brewfile-filter-bottled", "brew-bundle-classify.py"):
+            shutil.copy2(ROOT / "dot_local/bin" / helper, self.source / "dot_local/bin" / helper)
         (self.source / "dot_config/dotfiles").mkdir(parents=True)
         shutil.copy2(
             ROOT / "dot_config/dotfiles/package-shell.ps1.tmpl",

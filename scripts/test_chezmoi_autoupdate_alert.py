@@ -119,6 +119,17 @@ class AutoupdateAlertTest(unittest.TestCase):
         self.assertEqual(len(self.lines()), 1)
         self.assertTrue((self.cache / "last-alert").exists())
 
+    def test_log_admits_only_classified_delivery_results(self):
+        fake = self.bin / "agent-alert"
+        for last, reason in [("alert result=fail backend=telegram reason=http-503", "http-503"),
+                             ("untrusted raw diagnostic", "unknown")]:
+            fake.write_text("#!/bin/sh\necho sensitive >&2\necho '%s' >&2\nexit 1\n" % last)
+            run = self.run_bash('log() { echo "$*"; }; notify_error failed')
+            self.assertIn("alert result=fail", run.stdout)
+            self.assertIn("reason=" + reason, run.stdout)
+            self.assertNotIn("sensitive", run.stdout + run.stderr)
+            self.assertNotIn("untrusted", run.stdout + run.stderr)
+
     def test_passes_strict_to_agent_alert(self):
         self.run_bash('notify_error "failed: B: boom"')
         self.assertIn("--strict", self.lines()[0])
