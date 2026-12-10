@@ -51,7 +51,7 @@ macOS, Fedora, Fedora Atomic, Toolbox, Arch, OmArchy, Ubuntu, RPi, Windows. GUI 
 ### Key Directories
 - `dot_config/` — XDG configs (nvim, starship, tmux, wezterm, aerospace, sketchybar)
 - `dot_claude/` — Vendored Claude Workflow System (vinicius91carvalho/.claude@e1b64fc) with commands, rules, hooks, workflows
-- `dot_aictx/` — AI resource cache (skills, agents, commands, rules, hooks, plugins) deployed to `~/.aictx/`, symlinked to CLI dirs by `aictx`
+- `~/.aictx/` — AI resource cache (skills, agents, commands, rules, hooks, plugins) pulled opt-in (`install_aictx = true` in `chezmoi.toml`) from [`jsoyer/aictx`](https://github.com/jsoyer/aictx) via `.chezmoiexternal.toml.tmpl`, symlinked to CLI dirs by `aictx`
 - `dot_private/` — Package manifests (Brewfile, Aptfile, Dnffile, Pacfile)
 - `dot_local/bin/` — Custom scripts (breww, cm* commands, chezmoi-autoupdate)
 - `tools/aictx/` — aictx/cctx: per-project context manager (Rust)
@@ -62,7 +62,7 @@ macOS, Fedora, Fedora Atomic, Toolbox, Arch, OmArchy, Ubuntu, RPi, Windows. GUI 
 - `CLAUDE.md`, `workflow/`, and `docs/` document the Compound/Context engineering process this workflow enforces.
 - `settings.json` centralizes permissions and hook wiring (PostToolUse/Stop/PreToolUse/UserPromptSubmit/etc.).
 - `hooks/` implements deterministic gates (quality, invariants, cleanup) that reference scripts in `hooks/lib/` and `workflow/`.
-- Skills and agents are sourced from `~/.aictx/` (deployed by chezmoi from `dot_aictx/`). `aictx apply` and `aictx reset` manage symlinks to each CLI.
+- Skills and agents are sourced from `~/.aictx/` (opt-in pinned archive from `jsoyer/aictx` when `install_aictx = true`). `aictx apply` and `aictx reset` manage symlinks to each CLI.
 - `aictx` keeps per-project overrides aligned by re-linking `~/.claude` agents/skills on every directory change (`aictx apply --auto`).
 
 ### Secret Management

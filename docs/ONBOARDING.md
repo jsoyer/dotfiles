@@ -194,20 +194,20 @@ What tools it has access to.
 
 ### Adding a skill
 
-Add a directory under `dot_aictx/skills/`:
+Shared skills live in the external repository [`jsoyer/aictx`](https://github.com/jsoyer/aictx) (deployed opt-in to `~/.aictx/` when `install_aictx = true` in `chezmoi.toml`). Add a directory under `skills/` in `jsoyer/aictx`:
 
 ```bash
-mkdir -p dot_aictx/skills/my-skill
-vim dot_aictx/skills/my-skill/SKILL.md
+mkdir -p skills/my-skill
+vim skills/my-skill/SKILL.md
 ```
 
-Then apply dotfiles to deploy to `~/.aictx/` and refresh CLI symlinks:
+Tag a release in `jsoyer/aictx`, bump the version and SHA-256 checksum in `.chezmoiexternal.toml.tmpl`, then apply dotfiles to update `~/.aictx/` and refresh CLI symlinks:
 
 ```bash
 chezmoi apply
 ```
 
-> The cache/symlink workflow runs after every `chezmoi apply` via `run_after_sync-aictx.sh` (using `aictx`).
+> On hosts with `install_aictx = true`, `run_after_sync-aictx.sh` runs after `chezmoi apply` (`aictx apply` manages symlinks).
 
 ### Updating agents from upstream
 

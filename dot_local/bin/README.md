@@ -218,7 +218,7 @@ chezmoi-test-scripts
 
 ### ai-resource-dedup-report
 
-**Purpose:** Inventory duplicate AI resources between `dot_claude/` and `dot_aictx/` before any cleanup.
+**Purpose:** Inventory duplicate AI resources between `dot_claude/` and `~/.aictx/` (`jsoyer/aictx`) before any cleanup.
 
 **Usage:**
 ```bash

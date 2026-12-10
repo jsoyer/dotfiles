@@ -1,4 +1,4 @@
-{{- if ne .chezmoi.os "windows" -}}
+{{- if and (ne .chezmoi.os "windows") (index . "install_aictx" | default false) -}}
 #!/usr/bin/env bash
 [ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_sync-aictx.sh'
 # aictx cache is deployed directly by chezmoi to ~/.aictx/
@@ -6,11 +6,15 @@
 
 set -euo pipefail
 
-CACHE_ROOT="{{ .chezmoi.homeDir }}/.aictx"
+CACHE_ROOT="{{ .chezmoi.destDir }}/.aictx"
+
+if [[ -d "${CACHE_ROOT}" ]]; then
+  touch "${CACHE_ROOT}/.external-migrated"
+fi
 
 # Copy settings.json to cache if it exists
-if [[ -f "{{ .chezmoi.homeDir }}/.claude/settings.json" ]]; then
-  cp "{{ .chezmoi.homeDir }}/.claude/settings.json" "${CACHE_ROOT}/settings.json"
+if [[ -f "{{ .chezmoi.destDir }}/.claude/settings.json" ]]; then
+  cp "{{ .chezmoi.destDir }}/.claude/settings.json" "${CACHE_ROOT}/settings.json"
 fi
 
 echo "aictx: cache ready (use 'aictx apply' or 'aictx enable' to manage other CLIs)"

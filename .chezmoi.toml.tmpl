@@ -117,6 +117,7 @@ umask = 0o022
     install_ocx = false
     install_mas = false
     install_docker = false
+    install_aictx = false
 {{- else }}
 {{- $desktopProfiles := list "mac-personal" "fedora-desktop" "toolbox" "ubuntu-desktop" "arch-desktop" "omarchy" -}}
 {{- if has $mp $desktopProfiles }}
@@ -127,6 +128,11 @@ umask = 0o022
 {{- end }}
 {{- if and (ne $mp "toolbox") (not (env "CI")) }}
     install_docker = {{ promptBoolOnce . "install_docker" "Install a container engine (Docker; Podman on Fedora; Colima on macOS)" false }}
+{{- end }}
+{{- if and (ne .chezmoi.os "windows") (not (env "CI")) }}
+    install_aictx = {{ promptBoolOnce . "install_aictx" "Install shared AI skills/config (~/.aictx from jsoyer/aictx)" false }}
+{{- else }}
+    install_aictx = false
 {{- end }}
 
 {{- end }}

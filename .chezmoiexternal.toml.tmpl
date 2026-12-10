@@ -25,3 +25,13 @@
     url = "https://github.com/orangci/walls-catppuccin-mocha.git"
     refreshPeriod = "168h"
 {{- end }}
+
+{{- if and (ne .chezmoi.os "windows") (index . "install_aictx" | default false) }}
+[".aictx"]
+    type = "archive"
+    url = "https://github.com/jsoyer/aictx/archive/refs/tags/v1.0.0.tar.gz"
+    stripComponents = 1
+    refreshPeriod = "168h"
+    [".aictx".checksum]
+        sha256 = "836121c6a0938e1a6bff6433b5aa7036c5742da5803c81140cc9cf55e48de27c"
+{{- end }}
