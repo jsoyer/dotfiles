@@ -283,6 +283,12 @@ _update_herdr_if_present() {
   fi
 }
 
+_update_ssh_if_changed() {
+  command -v dotfiles-generated-config &>/dev/null || return 0
+  echo "🔑 Checking SSH configuration..."
+  dotfiles-generated-config ssh --if-changed || echo "⚠️  SSH config regeneration failed (existing config kept)." >&2
+}
+
 # Keep each upgrade failure sticky while giving the same diagnosis as chezmoi.
 _sysup_brew() (
   local output status classifier manifest
@@ -353,6 +359,7 @@ sysup() {
       # Linux branch, so Macs never updated any of them through sysup.
       update-ai
       _update_herdr_if_present
+      _update_ssh_if_changed
       if [[ "$reboot" == 1 ]]; then
         _sysup_reboot_host "$os"
       fi
@@ -452,6 +459,7 @@ sysup() {
       update-ai
       _update_mise_if_present || _sysup_rc=1
       _update_herdr_if_present
+      _update_ssh_if_changed
 
       if [[ "$reboot" == 1 ]]; then
         _sysup_reboot_host "$os"
@@ -471,6 +479,7 @@ sysup() {
       update-ai
       _update_mise_if_present || _sysup_rc=1
       _update_herdr_if_present
+      _update_ssh_if_changed
       if [[ "$reboot" == 1 ]]; then
         _sysup_reboot_host "$os"
       fi
