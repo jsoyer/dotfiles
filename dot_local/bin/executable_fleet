@@ -202,7 +202,7 @@ cmd_check() {
     errline="$(clean "$(head -c "$ERR_CAP" "$tmp/err" | head -n 1)")"
     if [ -z "$out" ]; then
       case "$src:$errline" in
-        *":fleet-agent: refused"*)
+        "$src:fleet-agent: refused"*)
           print_row "$alias" failed "agent refused the call (ssh exit $src: $errline)" ;;
         127:*"check: command not found"|127:*"command not found: check"|127:*"check: not found")
           print_row "$alias" failed "SSH ran check without the forced agent command (ssh exit $src: $errline). Verify the agent and use the Fleet SSH key." ;;
