@@ -204,7 +204,7 @@ lowprio() {
 }
 
 # atomic rename that behaves the same with GNU and BSD tools
-replace() { python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"; }
+replace() { python3 -I -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"; }
 
 link_target() { local t; t="$(readlink "$LIB/$1" 2>/dev/null)" || return 0; printf '%s' "${t##*/}"; }
 
@@ -235,9 +235,24 @@ release_lock() { [ "$HELD" = 1 ] && rm -rf "$LOCK"; return 0; }
 lock_is_stale() { # lock_is_stale <pid|"">
   local age
   if [ -n "$1" ]; then ! kill -0 "$1" 2>/dev/null; return; fi
-  age="$(python3 -c 'import os,sys,time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' "$LOCK" 2>/dev/null)" || return 1
+  age="$(python3 -I -c 'import os,sys,time; print(int(time.time() - os.stat(sys.argv[1]).st_mtime))' "$LOCK" 2>/dev/null)" || return 1
   case "$age" in '' | *[!0-9]*) return 1 ;; esac
   [ "$age" -gt 60 ]
+}
+
+# Serialize stale-lock takeovers and recheck after acquiring the guard. Another
+# updater may already have replaced the dead owner's lock with a live one.
+reap_stale_lock() {
+  local guard="$LOCK.reap" owner
+  if ! mkdir "$guard" 2>/dev/null; then
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$guard" 2>/dev/null; fi
+    return 1
+  fi
+  owner="$(cat "$LOCK/pid" 2>/dev/null)"
+  if [ -d "$LOCK" ] && lock_is_stale "$owner"; then
+    mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
+  fi
+  rmdir "$guard" 2>/dev/null
 }
 
 acquire_lock() {
@@ -251,11 +266,7 @@ acquire_lock() {
       return 0
     fi
     pid="$(cat "$LOCK/pid" 2>/dev/null)"
-    if lock_is_stale "$pid"; then
-      # only the winner of the rename proceeds; the others loop and retry mkdir
-      mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"
-      continue
-    fi
+    if lock_is_stale "$pid" && reap_stale_lock; then continue; fi
     if [ "$waited" -ge "$wait" ]; then
       warn "$SELF: update.lock busy (pid ${pid:-?}) after ${wait}s"
       exit 3
@@ -438,7 +449,7 @@ post_switch_cleanup() {
 
 # run a command with a wall-clock limit (python3: no timeout(1) on stock macOS); 124 on expiry
 run_timeout() { # run_timeout <seconds> <cmd...>
-  python3 -c '
+  python3 -I -c '
 import os, signal, subprocess, sys
 p = subprocess.Popen(sys.argv[2:], start_new_session=True)
 try:
