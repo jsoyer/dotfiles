@@ -27,6 +27,10 @@ class McpAdd(unittest.TestCase):
         (self.h / ".codex").mkdir()
         (self.h / ".config/opencode").mkdir(parents=True)
         (self.h / ".config/opencode/opencode.json").write_text('{"mcp": {}}')
+        (self.h / ".gemini").mkdir()
+        (self.h / ".cursor").mkdir()
+        (self.h / ".copilot").mkdir()
+        (self.h / ".omp/agent").mkdir(parents=True)
         (self.h / ".vibe").mkdir()
         (self.h / ".vibe/config.toml").write_text('model = "x"\nmcp_servers = []\n')
         (self.h / ".hermes").mkdir()
@@ -62,28 +66,113 @@ class McpAdd(unittest.TestCase):
         r = self.run_tool()
         self.assertEqual(r.returncode, 0, r.stderr)
         url = "https://obsidian-mcp.example.ts.net/jsoyer/mcp"
+        env_var = "MCP_OBSIDIAN_JSOYER_TOKEN"
         claude = json.loads((self.h / ".claude.json").read_text())["mcpServers"][
             "obsidian-jsoyer"
         ]
         self.assertEqual(
             claude,
-            {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {KEY}"}},
+            {"type": "http", "url": url, "headers": {"Authorization": f"Bearer ${{{env_var}}}"}},
         )
         codex = tomllib.loads((self.h / ".codex/config.toml").read_text())
-        self.assertEqual(codex["mcp_servers"]["obsidian-jsoyer"]["url"], url)
+        self.assertEqual(
+            codex["mcp_servers"]["obsidian-jsoyer"],
+            {"url": url, "bearer_token_env_var": env_var},
+        )
         oc = json.loads((self.h / ".config/opencode/opencode.json").read_text())
-        self.assertEqual(oc["mcp"]["obsidian-jsoyer"]["type"], "remote")
+        self.assertEqual(
+            oc["mcp"]["obsidian-jsoyer"],
+            {
+                "type": "remote",
+                "url": url,
+                "headers": {"Authorization": f"Bearer {{env:{env_var}}}"},
+                "enabled": True,
+            },
+        )
+        gemini = json.loads((self.h / ".gemini/settings.json").read_text())["mcpServers"][
+            "obsidian-jsoyer"
+        ]
+        self.assertEqual(
+            gemini,
+            {"httpUrl": url, "headers": {"Authorization": f"Bearer ${{{env_var}}}"}},
+        )
+        copilot = json.loads((self.h / ".copilot/mcp-config.json").read_text())[
+            "mcpServers"
+        ]["obsidian-jsoyer"]
+        self.assertEqual(
+            copilot,
+            {
+                "type": "http",
+                "url": url,
+                "headers": {"Authorization": f"Bearer ${{{env_var}}}"},
+                "tools": ["*"],
+            },
+        )
+        omp = json.loads((self.h / ".omp/agent/mcp.json").read_text())["mcpServers"][
+            "obsidian-jsoyer"
+        ]
+        self.assertEqual(
+            omp,
+            {"type": "http", "url": url, "headers": {"Authorization": f"Bearer ${{{env_var}}}"}},
+        )
+        grok = tomllib.loads((self.h / ".grok/config.toml").read_text())
+        self.assertEqual(
+            grok["mcp_servers"]["obsidian-jsoyer"],
+            {"url": url, "bearer_token_env_var": env_var},
+        )
         vibe = tomllib.loads((self.h / ".vibe/config.toml").read_text())
         self.assertEqual(
-            [s["name"] for s in vibe["mcp_servers"]], ["obsidian-jsoyer"]
+            vibe["mcp_servers"],
+            [
+                {
+                    "url": url,
+                    "name": "obsidian-jsoyer",
+                    "transport": "streamable-http",
+                    "auth": {"type": "static", "api_key_env": env_var},
+                }
+            ],
         )  # [] replaced
         hermes = (self.h / ".hermes/config.yaml").read_text()
         self.assertIn(
             "mcp_servers:\n  obsidian-jsoyer:\n", hermes
         )  # inserted in the block
+        self.assertIn(f'Authorization: "Bearer ${{{env_var}}}"', hermes)
         self.assertIn("  other:\n", hermes)  # existing entry kept
         self.assertEqual(hermes.count("mcp_servers:"), 1)
-        for rel in (".claude.json", ".codex/config.toml", ".vibe/config.toml"):
+        # Cursor keeps literal token (0600) because GUI-launched Cursor may not inherit shell env.
+        cursor = json.loads((self.h / ".cursor/mcp.json").read_text())["mcpServers"][
+            "obsidian-jsoyer"
+        ]
+        self.assertEqual(
+            cursor,
+            {"url": url, "headers": {"Authorization": f"Bearer {KEY}"}},
+        )
+        self.assertIn("literal", r.stdout)
+        # No env-capable client config may contain the literal token.
+        for rel in (
+            ".claude.json",
+            ".codex/config.toml",
+            ".config/opencode/opencode.json",
+            ".gemini/settings.json",
+            ".copilot/mcp-config.json",
+            ".omp/agent/mcp.json",
+            ".grok/config.toml",
+            ".vibe/config.toml",
+            ".hermes/config.yaml",
+        ):
+            self.assertNotIn(KEY, (self.h / rel).read_text(), rel)
+        for rel in (
+            ".claude.json",
+            ".codex/config.toml",
+            ".config/opencode/opencode.json",
+            ".gemini/settings.json",
+            ".cursor/mcp.json",
+            ".copilot/mcp-config.json",
+            ".omp/agent/mcp.json",
+            ".grok/config.toml",
+            ".vibe/config.toml",
+            ".hermes/config.yaml",
+        ):
             self.assertEqual(stat.S_IMODE((self.h / rel).stat().st_mode), 0o600, rel)
         kd = self.h / ".config/mcp-keys"
         self.assertEqual(

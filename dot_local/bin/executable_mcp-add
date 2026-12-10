@@ -3,17 +3,20 @@
 AI agent config found in $HOME (current user). Stdlib only, Python >= 3.11 (tomllib).
 Generalised from proxmox-mcp-add: MCP_NAME / MCP_HOST / MCP_PATH choose the server.
 
-The key is NEVER stored in a repo: it is read from stdin (or $MCP_KEY) and written as
-a static Authorization header into each agent's own config (files forced to 0600).
+The key is NEVER stored in a repo: it is read from stdin (or $MCP_KEY) and saved to
+~/.config/mcp-keys/<name>.{url,key} (0600). Supported clients receive an environment
+variable reference (MCP_<NAME>_TOKEN, exported into ~/.zsh/secrets.zsh by
+`dotfiles-generated-config secrets`) instead of a literal token:
+- claude, gemini, copilot, omp, hermes: ${MCP_<NAME>_TOKEN}
+- opencode (unmanaged): {env:MCP_<NAME>_TOKEN} (chezmoi-managed uses {file:...})
+- codex, grok: bearer_token_env_var = "MCP_<NAME>_TOKEN"
+- vibe: [mcp_servers.auth] type = "static", api_key_env = "MCP_<NAME>_TOKEN"
+Exception: cursor keeps the literal token (0600) because GUI-launched Cursor (e.g.
+on macOS) may not inherit shell environment variables.
 
 Covered: claude, codex, opencode (.json / plain-JSON .jsonc), gemini, cursor-agent
 (+ `agent mcp enable`), copilot, omp (oh-my-pi), grok, vibe, hermes, devin.
 Not covered: pi (no MCP support), cline (interactive wizard only).
-
-The URL and key are also stored in ~/.config/mcp-keys/<name>.url / <name>.key (0600):
-chezmoi templates (opencode) read them there, so a chezmoi-managed config keeps the
-server across `chezmoi apply` without any secret in the dotfiles repo. When the
-opencode config is managed by chezmoi, mcp-add does not edit it: run `chezmoi apply`.
 
 Each modified file is backed up once as <file>.bak-mcp-<name>-<YYYYMMDD>. Existing
 entries with the same name are left untouched (idempotent). Agents whose config
@@ -110,7 +113,7 @@ def run(cmd):
         return 1, str(e)
 
 
-def json_entry(agent, rel, keypath, value, create=True):
+def json_entry(agent, rel, keypath, value, create=True, note=""):
     p = H / rel
     if not p.parent.is_dir():
         return report(agent, "absent")
@@ -126,14 +129,20 @@ def json_entry(agent, rel, keypath, value, create=True):
     node = data
     for k in keypath[:-1]:
         node = node.setdefault(k, {})
+    suffix = f"; {note}" if note else ""
     if keypath[-1] in node:
-        return report(agent, f"present ({rel})")
+        return report(agent, f"present ({rel}{suffix})")
     if CHECK:
         return report(agent, f"MISSING ({rel})")
     backup(p)
     node[keypath[-1]] = value
     write_private(p, json.dumps(data, indent=2) + "\n")
-    report(agent, f"added ({rel})")
+    report(agent, f"added ({rel}{suffix})")
+
+
+def env_var_name(name: str) -> str:
+    """Upper-snake env var name for an MCP server token."""
+    return "MCP_" + name.upper().replace("-", "_") + "_TOKEN"
 
 
 def toml_has(p: Path, test):
@@ -224,17 +233,20 @@ def main():
         if not re.fullmatch(r"[!#-\[\]-~]+", key):
             sys.exit("mcp-add: key contains quotes, backslashes, spaces or non-ASCII "
                      "characters; refusing to write it into agent configs")
-    auth = f"Bearer {key}"
-    hdr = {"Authorization": auth}
+    env_var = env_var_name(NAME)
+    dollar_auth = f"Bearer ${{{env_var}}}"
+    hdr_env = {"Authorization": dollar_auth}
+    hdr_opencode = {"Authorization": f"Bearer {{env:{env_var}}}"}
+    hdr_literal = {"Authorization": f"Bearer {key}"}
     if not CHECK:
         store_key(URL, key)
 
     json_entry("claude", ".claude.json", ["mcpServers", NAME],
-               {"type": "http", "url": URL, "headers": hdr}, create=False)
+               {"type": "http", "url": URL, "headers": hdr_env}, create=False)
 
     toml_append("codex", ".codex/config.toml",
                 lambda d: NAME in d.get("mcp_servers", {}),
-                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nhttp_headers = {{ Authorization = "{auth}" }}\n',
+                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nbearer_token_env_var = "{env_var}"\n',
                 create=True)
 
     oc = ".config/opencode/opencode.json"
@@ -247,33 +259,35 @@ def main():
                            "~/.config/mcp-keys at the next `chezmoi apply`")
     else:
         json_entry("opencode", oc, ["mcp", NAME],
-                   {"type": "remote", "url": URL, "headers": hdr, "enabled": True}, create=False)
+                   {"type": "remote", "url": URL, "headers": hdr_opencode, "enabled": True}, create=False)
 
     json_entry("gemini", ".gemini/settings.json", ["mcpServers", NAME],
-               {"httpUrl": URL, "headers": hdr})
+               {"httpUrl": URL, "headers": hdr_env})
 
-    json_entry("cursor", ".cursor/mcp.json", ["mcpServers", NAME], {"url": URL, "headers": hdr})
+    # GUI-launched Cursor (e.g. macOS Dock/Spotlight) may not inherit shell env from secrets.zsh.
+    json_entry("cursor", ".cursor/mcp.json", ["mcpServers", NAME],
+               {"url": URL, "headers": hdr_literal},
+               note="literal token (0600) — GUI app may not inherit shell env")
     agent = which("cursor-agent") or which("agent")
     if agent and (H / ".cursor/mcp.json").exists() and not CHECK:
         rc, _ = run([agent, "mcp", "enable", NAME])  # pre-approve (else "needs approval")
         report("cursor", "approved" if rc == 0 else f"approval FAILED: run `cursor-agent mcp enable {NAME}`")
 
     json_entry("copilot", ".copilot/mcp-config.json", ["mcpServers", NAME],
-               {"type": "http", "url": URL, "headers": hdr, "tools": ["*"]})
+               {"type": "http", "url": URL, "headers": hdr_env, "tools": ["*"]})
 
     json_entry("omp", ".omp/agent/mcp.json", ["mcpServers", NAME],
-               {"type": "http", "url": URL, "headers": hdr})
+               {"type": "http", "url": URL, "headers": hdr_env})
 
     toml_append("grok", ".grok/config.toml",
                 lambda d: NAME in d.get("mcp_servers", {}),
-                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nheaders = {{ Authorization = "{auth}" }}\n')
+                f'[mcp_servers.{NAME}]\nurl = "{URL}"\nbearer_token_env_var = "{env_var}"\n')
 
-    # vibe: [[mcp_servers]] array of tables (format written by `vibe mcp add`)
+    # vibe: [[mcp_servers]] array of tables with static api_key_env auth
     toml_append("vibe", ".vibe/config.toml",
                 lambda d: any(s.get("name") == NAME for s in d.get("mcp_servers", [])),
                 f'[[mcp_servers]]\nurl = "{URL}"\nname = "{NAME}"\ntransport = "streamable-http"\n\n'
-                f'[mcp_servers.auth]\ntype = "static"\n\n'
-                f'[mcp_servers.auth.headers]\nAuthorization = "{auth}"\n',
+                f'[mcp_servers.auth]\ntype = "static"\napi_key_env = "{env_var}"\n',
                 create=True)
 
     hy = H / ".hermes/config.yaml"
@@ -287,7 +301,7 @@ def main():
             report("hermes", "MISSING (.hermes/config.yaml)")
         else:
             entry = (f'  {NAME}:\n    url: "{URL}"\n'
-                     f'    headers:\n      Authorization: "{auth}"\n')
+                     f'    headers:\n      Authorization: "{dollar_auth}"\n')
             lines = txt.splitlines(keepends=True)
             idx = [i for i, l in enumerate(lines) if l.rstrip() == "mcp_servers:"]
             if any(l.startswith("mcp_servers:") for l in lines) and not idx:
@@ -319,7 +333,8 @@ def main():
 
     print("\n".join(results))
     if not CHECK:
-        print("\nGemini only loads MCP servers in trusted folders (~/.gemini/trustedFolders.json).")
+        print(f"\nRun `dotfiles-generated-config secrets` to export {env_var} into ~/.zsh/secrets.zsh.")
+        print("Gemini only loads MCP servers in trusted folders (~/.gemini/trustedFolders.json).")
         print("Restart running agent sessions/daemons to pick up the new server.")
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -233,7 +234,91 @@ def secret_values(raw: bytes) -> dict[str, str]:
     return values
 
 
-def secrets_files(home: Path, values: dict[str, str], stem: str) -> dict[Path, bytes]:
+MCP_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def mcp_env_var_name(name: str) -> str:
+    return "MCP_" + name.upper().replace("-", "_") + "_TOKEN"
+
+
+def single_quote_shell(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def mcp_key_exports(home: Path) -> dict[str, str]:
+    """Read ~/.config/mcp-keys/*.key (regular files only, never symlinks)."""
+    keys_dir = home / ".config/mcp-keys"
+    try:
+        dir_stat = keys_dir.lstat()
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise ConfigError(
+            "Unreadable ~/.config/mcp-keys directory; existing secrets were preserved"
+        ) from error
+    if not stat.S_ISDIR(dir_stat.st_mode):
+        raise ConfigError(
+            "Invalid ~/.config/mcp-keys directory; existing secrets were preserved"
+        )
+    exports: dict[str, str] = {}
+    for path in sorted(keys_dir.glob("*.key")):
+        try:
+            st = path.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                raise ConfigError(
+                    f"Refusing non-regular MCP key file {path.name}; existing secrets were preserved"
+                )
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            stream = None
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode) or (fst.st_ino, fst.st_dev) != (
+                    st.st_ino,
+                    st.st_dev,
+                ):
+                    raise ConfigError(
+                        f"Invalid MCP key file {path.name}; existing secrets were preserved"
+                    )
+                stream = os.fdopen(fd, "r", encoding="utf-8")
+                raw = stream.read(MAX_ITEM_BYTES)
+            finally:
+                if stream is not None:
+                    stream.close()
+                else:
+                    os.close(fd)
+        except ConfigError:
+            raise
+        except (OSError, UnicodeError) as error:
+            raise ConfigError(
+                f"Unreadable MCP key file {path.name}; existing secrets were preserved"
+            ) from error
+        stem = path.stem
+        if not MCP_NAME_RE.fullmatch(stem):
+            raise ConfigError(
+                f"Invalid MCP key file name {path.name}; existing secrets were preserved"
+            )
+        if "\0" in raw:
+            raise ConfigError(
+                f"Invalid MCP key file {path.name}; existing secrets were preserved"
+            )
+        value = raw.rstrip("\r\n")
+        if not value:
+            continue
+        var_name = mcp_env_var_name(stem)
+        if var_name in exports:
+            raise ConfigError(
+                f"Duplicate MCP env var {var_name}; existing secrets were preserved"
+            )
+        exports[var_name] = value
+    return exports
+
+
+def secrets_files(
+    home: Path,
+    values: dict[str, str],
+    stem: str,
+    mcp_exports: dict[str, str] | None = None,
+) -> dict[Path, bytes]:
     # GITHUB_TOKEN is deliberately never exported: gh and git's gh credential
     # helper prefer it over `gh auth login`. The 1Password field (a read-only
     # PAT) is exported only as HOMEBREW_GITHUB_API_TOKEN.
@@ -241,9 +326,16 @@ def secrets_files(home: Path, values: dict[str, str], stem: str) -> dict[Path, b
         ("HOMEBREW_GITHUB_API_TOKEN" if name == "GITHUB_TOKEN" else name): value
         for name, value in values.items()
     }
-    exports = "".join(
+    lines = [
         f"export {name}={shlex.quote(value)}\n" for name, value in exported.items()
-    )
+    ]
+    for name, value in (mcp_exports or {}).items():
+        if name in exported:
+            raise ConfigError(
+                f"MCP env var {name} conflicts with 1Password field; existing files were preserved"
+            )
+        lines.append(f"export {name}={single_quote_shell(value)}\n")
+    exports = "".join(lines)
     files = {}
     for shell, directory in (("zsh", ".zsh"), ("bash", ".bash")):
         if shell == "bash" and not (home / directory).is_dir():
@@ -273,40 +365,50 @@ def generate_secrets(home: Path) -> None:
     """
     errors: list[str] = []
     published: list[str] = []
-    with locked(home):
-        infra = private = None
-        try:
-            candidate = secret_values(read_item(INFRA_SECRETS_REF))
-            if not any(label in candidate for label in SECRET_FIELDS):
-                raise ConfigError(
-                    "Infra Shell Secrets has no usable label; existing files were preserved"
-                )
-            infra = candidate
-        except ConfigError as error:
-            errors.append(str(error))
-        if cloud_mode(home) == "desktop":
+    old_umask = os.umask(0o077)
+    try:
+        with locked(home):
+            infra = private = None
+            mcp_exports: dict[str, str] = {}
             try:
-                private = secret_values(read_item(PRIVATE_SECRETS_REF))
+                candidate = secret_values(read_item(INFRA_SECRETS_REF))
+                if not any(label in candidate for label in SECRET_FIELDS):
+                    raise ConfigError(
+                        "Infra Shell Secrets has no usable label; existing files were preserved"
+                    )
+                mcp_exports = mcp_key_exports(home)
+                infra = candidate
             except ConfigError as error:
                 errors.append(str(error))
-        if infra is not None and private is not None:
-            both = sorted(
-                label for label in SECRET_FIELDS if label in infra and label in private
-            )
-            if both:
-                errors.append(
-                    f"label {both[0]} in both Infra and Private Shell Secrets; "
-                    "existing files were preserved"
+            if cloud_mode(home) == "desktop":
+                try:
+                    private = secret_values(read_item(PRIVATE_SECRETS_REF))
+                except ConfigError as error:
+                    errors.append(str(error))
+            if infra is not None and private is not None:
+                both = sorted(
+                    label for label in SECRET_FIELDS if label in infra and label in private
                 )
-                infra = private = None
-        for stem, values in (("secrets", infra), ("secrets-personal", private)):
-            if values is None:
-                continue
-            try:
-                publish(secrets_files(home, values, stem))
-                published.append(f"{stem}: {len(values)} exports")
-            except ConfigError as error:
-                errors.append(str(error))
+                if both:
+                    errors.append(
+                        f"label {both[0]} in both Infra and Private Shell Secrets; "
+                        "existing files were preserved"
+                    )
+                    infra = private = None
+            for stem, values, extra in (
+                ("secrets", infra, mcp_exports),
+                ("secrets-personal", private, None),
+            ):
+                if values is None:
+                    continue
+                try:
+                    publish(secrets_files(home, values, stem, extra))
+                    total = len(values) + (len(extra) if extra else 0)
+                    published.append(f"{stem}: {total} exports")
+                except ConfigError as error:
+                    errors.append(str(error))
+    finally:
+        os.umask(old_umask)
     if published:
         print("Shell secrets generated (" + "; ".join(published) + ")")
     if errors:
@@ -487,14 +589,59 @@ def validate_infra_hosts(content: bytes) -> None:
             raise ConfigError(f"line {number}: IdentityFile must be under ~/.ssh/")
 
 
-def publish_infra_hosts(path: Path) -> None:
-    """Infra/SSH Hosts `config` field -> config.d/infra.conf.
+def state_dir_for(home: Path) -> Path:
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg_state and home == Path.home():
+        return Path(xdg_state)
+    return home / ".local/state"
 
-    Any failure keeps the previous file and is reported on stderr; it never
-    blocks the rest of the SSH configuration.
-    """
+
+def ssh_fingerprint_path(home: Path) -> Path:
+    return state_dir_for(home) / "dotfiles-generated-config/ssh.fingerprint"
+
+
+def compute_ssh_fingerprint(
+    platform: str, infra_raw: bytes, darwin_doc: bytes | None
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"platform={platform}\n".encode("utf-8"))
+    digest.update(hashlib.sha256(infra_raw).hexdigest().encode("ascii"))
+    digest.update(b"\n")
+    if darwin_doc is not None:
+        digest.update(hashlib.sha256(darwin_doc).hexdigest().encode("ascii"))
+    digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def read_fingerprint(path: Path) -> str | None:
     try:
-        raw = read_item(INFRA_SSH_HOSTS_REF)
+        raw, _ = current_file(path)
+    except ConfigError:
+        return None
+    if raw is None:
+        return None
+    return raw.decode("ascii", "replace").strip()
+
+
+def write_fingerprint(path: Path, value: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    old_umask = os.umask(0o077)
+    try:
+        temporary = stage(path, (value + "\n").encode("ascii"), mode=0o600)
+    finally:
+        os.umask(old_umask)
+    try:
+        os.replace(temporary, path)
+        path.chmod(0o600)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _publish_infra_raw(path: Path, raw: bytes) -> bool:
+    """Validate and publish pre-fetched Infra/SSH Hosts raw JSON."""
+    try:
         try:
             fields = json.loads(raw)["fields"]
             values = [f.get("value") for f in fields if f.get("label") == "config"]
@@ -508,39 +655,130 @@ def publish_infra_hosts(path: Path) -> None:
         validate_infra_hosts(content)
         validate_ssh(content)
         publish({path: content})
+        return True
     except (ConfigError, UnicodeError) as error:
         print(
             f"Infra SSH Hosts not applied ({error}); {path.name} left unchanged",
             file=sys.stderr,
         )
+        return False
 
 
-def generate_ssh(home: Path, platform: str) -> None:
+def publish_infra_hosts(path: Path) -> bool:
+    """Infra/SSH Hosts `config` field -> config.d/infra.conf.
+
+    Any failure keeps the previous file and is reported on stderr; it never
+    blocks the rest of the SSH configuration.
+    """
+    try:
+        raw = read_item(INFRA_SSH_HOSTS_REF)
+    except ConfigError as error:
+        print(
+            f"Infra SSH Hosts not applied ({error}); {path.name} left unchanged",
+            file=sys.stderr,
+        )
+        return False
+    return _publish_infra_raw(path, raw)
+
+
+def _darwin_ssh_document(*, warn_only: bool) -> tuple[bytes | None, bool]:
+    """Read Private/.ssh/config via `op`. Returns (content, available)."""
+    if not shutil.which("op"):
+        if warn_only:
+            print(
+                "Warning: SSH configuration unchanged (1Password CLI unavailable)",
+                file=sys.stderr,
+            )
+        else:
+            print("1Password CLI unavailable; SSH configuration unchanged")
+        return None, False
+    identity = subprocess.run(
+        ["op", "whoami"], capture_output=True, check=False, timeout=15
+    )
+    if identity.returncode:
+        if warn_only:
+            print(
+                "Warning: SSH configuration unchanged (1Password not authenticated)",
+                file=sys.stderr,
+            )
+        else:
+            print("1Password not authenticated; SSH configuration unchanged")
+        return None, False
+    try:
+        return op_output(["document", "get", "--vault", "Private", ".ssh/config"]), True
+    except (ConfigError, subprocess.SubprocessError, OSError) as error:
+        if warn_only:
+            print(
+                f"Warning: SSH configuration unchanged ({error})",
+                file=sys.stderr,
+            )
+            return None, False
+        raise
+
+
+def generate_ssh(home: Path, platform: str, *, if_changed: bool = False) -> None:
     with locked(home):
         directory = home / ".ssh"
+        target = directory / "config"
+        infra = directory / "config.d/infra.conf"
+        fp_path = ssh_fingerprint_path(home)
+
+        if if_changed:
+            try:
+                infra_raw = read_item(INFRA_SSH_HOSTS_REF)
+            except ConfigError as error:
+                print(
+                    f"Warning: SSH configuration unchanged (1Password unavailable: {error})",
+                    file=sys.stderr,
+                )
+                return
+            darwin_doc: bytes | None = None
+            if platform == "darwin":
+                darwin_doc, available = _darwin_ssh_document(warn_only=True)
+                if not available:
+                    return
+            fingerprint = compute_ssh_fingerprint(platform, infra_raw, darwin_doc)
+            if platform == "darwin":
+                targets_exist = target.is_file() and infra.is_file()
+            else:
+                fragment = directory / "config.d/chezmoi.conf"
+                targets_exist = (
+                    target.is_file() and infra.is_file() and fragment.is_file()
+                )
+            if targets_exist and read_fingerprint(fp_path) == fingerprint:
+                return
+
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         directory.chmod(0o700)
-        target = directory / "config"
         previous, _ = current_file(target)
-        infra = directory / "config.d/infra.conf"
         infra.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        publish_infra_hosts(infra)
+
+        if if_changed:
+            infra_ok = _publish_infra_raw(infra, infra_raw)
+        else:
+            infra_raw = b""
+            infra_ok = False
+            try:
+                infra_raw = read_item(INFRA_SSH_HOSTS_REF)
+                infra_ok = _publish_infra_raw(infra, infra_raw)
+            except ConfigError as error:
+                print(
+                    f"Infra SSH Hosts not applied ({error}); {infra.name} left unchanged",
+                    file=sys.stderr,
+                )
+
         if platform == "darwin":
             # The established macOS source of truth is the 1Password document.
-            if not shutil.which("op"):
-                print("1Password CLI unavailable; SSH configuration unchanged")
-                return
-            identity = subprocess.run(
-                ["op", "whoami"], capture_output=True, check=False, timeout=15
-            )
-            if identity.returncode:
-                print("1Password not authenticated; SSH configuration unchanged")
-                return
-            content = op_output(["document", "get", "--vault", "Private", ".ssh/config"])
-            validate_ssh(content)
+            if not if_changed:
+                darwin_doc, available = _darwin_ssh_document(warn_only=False)
+                if not available:
+                    return
+            assert darwin_doc is not None
+            validate_ssh(darwin_doc)
             # The shared Infra hosts come first, then the personal document.
-            publish({target: include_line(infra) + content})
+            publish({target: include_line(infra) + darwin_doc})
         else:
+            darwin_doc = None
             fragment = directory / "config.d/chezmoi.conf"
             # An absolute quoted path also works for homes containing spaces.
             quoted = str(fragment).replace("\\", "\\\\").replace('"', '\\"')
@@ -565,12 +803,21 @@ def generate_ssh(home: Path, platform: str) -> None:
                     target: content,
                 }
             )
+        if infra_ok:
+            write_fingerprint(
+                fp_path, compute_ssh_fingerprint(platform, infra_raw, darwin_doc)
+            )
     print("SSH configuration generated; previous changed files were backed up")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("ssh", "secrets", "alert"))
+    parser.add_argument(
+        "--if-changed",
+        action="store_true",
+        help="For ssh: regenerate only when source 1Password item(s) changed",
+    )
     parser.add_argument(
         "--home", type=Path, default=Path.home(), help=argparse.SUPPRESS
     )
@@ -585,7 +832,7 @@ def main() -> int:
         signal.signal(signal.SIGHUP, interrupted)
     try:
         if args.kind == "ssh":
-            generate_ssh(args.home, args.platform)
+            generate_ssh(args.home, args.platform, if_changed=args.if_changed)
         elif args.kind == "alert":
             generate_alert(args.home)
         else:
