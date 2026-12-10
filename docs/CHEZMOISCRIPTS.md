@@ -41,7 +41,6 @@ Handles manifests-based package installation and CLI tool setup, runs on manifes
 | `run_once_install-windows-packages.ps1` | Once | Windows | Install packages from Scoop manifests |
 | `run_once_install-toolboxes.sh` | Once | Fedora (host) | Create and configure Fedora toolbox containers |
 | `run_once_install-linux-flatpak.sh` | Once | Linux Desktop | Install Flatpak and optional Flatpak apps (fallback GUI apps) |
-| `run_once_cleanup-flatpak-to-native.sh` | Once | Linux Desktop | Remove Flatpak duplicates when native packages become available |
 | `run_once_install-pi-apps.sh` | Once | Raspberry Pi (GUI) | Install Pi-Apps manager and GUI applications (Brave, Signal, Obsidian, etc.) |
 | `run_once_install-claude-plugins.sh` | Once | Desktop profiles | Install Claude Code plugins (octo@nyldn-plugins, LSP plugins) if `install_ocx` enabled |
 | `run_once_install-opencode-tools.sh` | Once | Desktop profiles | Install OpenCode CLI tools (ocx, oh-my-openagent) if `install_ocx` enabled |

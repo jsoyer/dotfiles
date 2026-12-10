@@ -453,7 +453,6 @@ class Templates(Fixture):
         names = [
             "run_once_01-install-1password.sh.tmpl",
             "run_once_06-install-claude-plugins.sh.tmpl",
-            "run_once_11-codex-brew-channel.sh.tmpl",
             "run_once_after_14-install-herdr.sh.tmpl",
         ]
         for name in names:
