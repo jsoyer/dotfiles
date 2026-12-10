@@ -252,6 +252,7 @@ UMask=0077
 NoNewPrivileges=yes
 RestartPreventExitStatus=4
 ExecStopPost=%h/.local/bin/livesync --instance %i --alert-on-exit
+SyslogIdentifier=livesync-mirror-%i
 [Install]
 WantedBy=default.target
 """.splitlines()
@@ -602,7 +603,11 @@ class ActivationTest(DBase):
         rc, out, err = self.box.dsetup(FAKE_STAY_INACTIVE="1")
         self.assertEqual(rc, 1)
         self.assertIn("journalctl --user -u livesync-mirror@noxys.service -n 20", out + err)
-        self.assertEqual(self.box.calls_with("journalctl"), [])
+        # only the one-line readability probe, never the 20-line read
+        self.assertEqual(
+            self.box.calls_with("journalctl"),
+            ["journalctl --user -u livesync-mirror@noxys.service -n 1 --no-pager -q"],
+        )
 
     def test_failed_enable_is_code_1(self):
         rc, _, _ = self.box.dsetup(FAKE_ENABLE_FAIL="1")
@@ -1229,11 +1234,14 @@ class ReviewFix1Test(DBase):
         self.assertNotEqual(rc, 0, err)
         self.assertFalse((b.share / "noxys/db").exists(), "partial database must not survive")
         self.assertFalse((b.state / "noxys.lock").exists())
-        # the next run is not locked out by a half-filled database
+        # the next run is refused until the partial state is reset, then it works
+        rc, _, err = b.dsetup(FAKE_FETCH_FILES="Note.md", FAKE_FETCH_DB="1")
+        self.assertEqual(rc, 4, err)
+        self.assertEqual(b.setup("--reset-partial", "noxys")[0], 0)
         rc, _, err = b.dsetup(FAKE_FETCH_FILES="Note.md", FAKE_FETCH_DB="1")
         self.assertEqual(rc, 0, err)
 
-    def test_failed_fetch_keeps_a_preexisting_database_directory_and_says_how_to_clean(self):
+    def test_failed_fetch_keeps_a_preexisting_database_directory_and_says_how_to_reset(self):
         b = self.box
         b.write_settings("noxys")
         db = b.share / "noxys/db"
@@ -1241,8 +1249,8 @@ class ReviewFix1Test(DBase):
         rc, _, err = b.dsetup(FAKE_FETCH_FAIL="1", FAKE_FETCH_DB="1")
         self.assertNotEqual(rc, 0, err)
         self.assertTrue((db / "000001.ldb").exists())
-        self.assertIn("rm -rf", err)
-        self.assertIn(str(db), err)
+        self.assertIn("livesync-setup --reset-partial noxys", err)
+        self.assertNotIn("rm -" + "rf", err)
 
     def test_daemon_in_auto_restart_still_owns_the_database(self):
         b = self.box
@@ -1298,6 +1306,206 @@ class ReviewFix1Test(DBase):
         rc, _, err = b.uninstall("--instance", "noxys", FAKE_DISABLE_FAIL="1")
         self.assertIn("livesync-mirror@noxys.service", err)
         self.assertIn("disable", err)
+
+
+# ================================================ visible failures: state log, status
+TOKEN_URL = "https://api.telegram.org/botTEST-123456:ABCDEF/sendMessage"
+ISO = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+
+
+def alert_fake(stderr_text="", rc=0):
+    body = '#!/bin/sh\necho "agent-alert $*" >> "$CALLS"\n'
+    if stderr_text:
+        body += "printf '%s\\n' '" + stderr_text + "' >&2\n"
+    return body + "exit %d\n" % rc
+
+
+class AlertLogTest(DBase):
+    MATRIX = [
+        ("", 0, "result=ok backend=telegram reason=-"),
+        (TOKEN_URL, 1, "result=fail backend=unknown reason=unknown"),
+        ("[agent-alert] failed to send via telegram", 1, "result=fail backend=telegram reason=unknown"),
+        ("[agent-alert] curl not found", 1, "result=fail backend=telegram reason=unknown"),
+        (
+            "[agent-alert] ERROR: /etc/agent-alert.conf not readable by tester, alert NOT delivered",
+            1,
+            "result=fail backend=none reason=config-unreadable",
+        ),
+        (
+            "[agent-alert] ERROR: no usable alert backend (config=x), alert NOT delivered",
+            1,
+            "result=fail backend=none reason=no-backend",
+        ),
+        (
+            "[agent-alert] livesync-cli testhost: instance noxys stopped: result=exit-code status=1",
+            0,
+            "result=fail backend=none reason=no-backend",
+        ),
+        (
+            "[agent-alert] failed to send via telegram reason=http-401 " + TOKEN_URL,
+            1,
+            "result=fail backend=telegram reason=http-401",
+        ),
+        ("reason=evil;touch-x " + TOKEN_URL, 1, "result=fail backend=unknown reason=unknown"),
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.box.make_instance("noxys")
+
+    def stop(self, **extra):
+        env = dict(INVOCATION_ID="i", SERVICE_RESULT="exit-code", EXIT_STATUS="1")
+        env.update(extra)
+        return self.box.run(C.WRAP, "--instance", "noxys", "--alert-on-exit", **env)
+
+    def log(self):
+        return (self.box.state / "noxys.log").read_text()
+
+    def test_every_stop_is_logged_and_a_success_does_not_alert(self):
+        rc, _, err = self.stop(SERVICE_RESULT="success", EXIT_STATUS="0")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(
+            self.log().strip(), r"^%s exit code=0 result=success unit=livesync-mirror@noxys\.service$" % ISO
+        )
+        self.assertEqual(self.box.calls_with("agent-alert"), [])
+
+    def test_a_failed_stop_logs_the_exit_then_the_alert_result(self):
+        rc, _, err = self.stop()
+        self.assertEqual(rc, 0, err)
+        lines = self.log().splitlines()
+        self.assertRegex(lines[0], r"^%s exit code=1 result=exit-code unit=livesync-mirror@noxys\.service$" % ISO)
+        self.assertRegex(lines[1], r"^%s alert result=ok backend=telegram reason=-$" % ISO)
+        self.assertEqual(stat.S_IMODE((self.box.state / "noxys.log").stat().st_mode), 0o600)
+
+    def test_agent_alert_output_is_classified_and_never_written(self):
+        for text, code, expected in self.MATRIX:
+            with self.subTest(text=text):
+                (self.box.state / "noxys.log").unlink(missing_ok=True)
+                (self.box.state / "noxys.alerted").unlink(missing_ok=True)
+                C.exe(self.box.tools / "agent-alert", alert_fake(text, code))
+                rc, out, err = self.stop()
+                self.assertEqual(rc, 0, err)  # the caller's exit status is unaffected
+                alert_line = self.log().splitlines()[-1]
+                self.assertRegex(alert_line, r"^%s alert %s$" % (ISO, re.escape(expected)))
+                for blob in (self.log(), out, err):
+                    self.assertNotIn("TEST-123456", blob)
+                    self.assertNotIn("telegram.org", blob)
+                    self.assertNotIn("evil", blob)
+                self.assertIn(alert_line, err)  # the same classified line reaches the journal
+
+    def test_token_never_lands_in_any_file_under_home(self):
+        C.exe(self.box.tools / "agent-alert", alert_fake(TOKEN_URL, 1))
+        self.stop()
+        for path in self.box.home.rglob("*"):
+            if path.is_file():
+                self.assertNotIn("TEST-123456", path.read_text(errors="replace"), str(path))
+
+    def test_the_log_is_bounded(self):
+        self.box.state.mkdir(parents=True, exist_ok=True)
+        (self.box.state / "noxys.log").write_text("".join("2026-01-01T00:00:00Z exit code=1 result=x unit=u\n" for _ in range(600)))
+        rc, _, err = self.stop(SERVICE_RESULT="success", EXIT_STATUS="0")
+        self.assertEqual(rc, 0, err)
+        lines = self.log().splitlines()
+        self.assertEqual(len(lines), 200)
+        self.assertIn("result=success", lines[-1])
+
+
+class AlertMissingTest(DBase):
+    alert = False
+
+    def test_missing_agent_alert_is_a_visible_failure(self):
+        self.box.make_instance("noxys")
+        rc, _, err = self.box.run(
+            C.WRAP, "--instance", "noxys", "--alert-on-exit",
+            INVOCATION_ID="i", SERVICE_RESULT="exit-code", EXIT_STATUS="1",
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(
+            (self.box.state / "noxys.log").read_text().splitlines()[-1],
+            r"^%s alert result=fail backend=none reason=no-backend$" % ISO,
+        )
+        self.assertNotIn("instance noxys stopped", (self.box.state / "noxys.log").read_text())
+
+
+class StatusTest(DBase):
+    def status(self, *args, **extra):
+        return self.box.run(C.WRAP, "--instance", "noxys", "status", *args, **extra)
+
+    def test_status_without_any_log_says_none(self):
+        self.box.make_instance("noxys")
+        rc, out, err = self.status()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("instance=noxys\n", out)
+        self.assertIn("mode=daemon\n", out)
+        self.assertIn("unit=inactive\n", out)
+        self.assertIn("last_exit=none\n", out)
+        self.assertIn("last_alert=none\n", out)
+        self.assertIn("state_log=%s\n" % (self.box.state / "noxys.log"), out)
+
+    def test_status_reports_the_unit_and_the_cli_mode(self):
+        self.box.make_instance("noxys")
+        self.box.set_active()
+        self.assertIn("unit=active\n", self.status()[1])
+        self.box.make_instance("jsoyer", mode="cli")
+        rc, out, _ = self.box.run(C.WRAP, "--instance", "jsoyer", "status")
+        self.assertEqual(rc, 0)
+        self.assertIn("mode=cli\n", out)
+        self.assertIn("unit=absent\n", out)
+
+    def test_status_prints_the_last_exit_and_the_last_alert(self):
+        self.box.make_instance("noxys")
+        C.exe(self.box.tools / "agent-alert", alert_fake(TOKEN_URL, 1))
+        env = dict(INVOCATION_ID="i", SERVICE_RESULT="exit-code", EXIT_STATUS="4")
+        self.box.run(C.WRAP, "--instance", "noxys", "--alert-on-exit", **env)
+        rc, out, err = self.status()
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out, r"(?m)^last_exit=%s code=4 result=exit-code$" % ISO)
+        self.assertRegex(out, r"(?m)^last_alert=%s result=fail backend=unknown reason=unknown$" % ISO)
+        self.assertNotIn("TEST-123456", out + err)
+
+    def test_status_takes_no_argument_and_never_touches_the_database(self):
+        self.box.make_instance("noxys")
+        self.assertEqual(self.status("extra")[0], 2)
+        self.status()
+        self.assertEqual(self.box.nodecalls.read_text(), "")
+        self.assertFalse((self.box.state / "noxys.lock").exists())
+
+    def test_status_works_without_payload_and_settings(self):
+        self.box.make_instance("noxys")
+        (self.box.cfg / "noxys/settings.json").unlink()
+        self.assertEqual(self.status()[0], 0)
+
+    def test_empty_journal_on_a_volatile_journal_without_linger(self):
+        self.box.make_instance("noxys")
+        rc, out, _ = self.status(LIVESYNC_JOURNAL_DIR=str(self.box.root / "no-journal"), FAKE_LINGER="no")
+        self.assertEqual(rc, 0)
+        self.assertIn("journal=empty\n", out)
+        self.assertIn("volatile journal (no %s): logs are lost at reboot" % (self.box.root / "no-journal"), out)
+        self.assertIn("linger off: the user journal and unit stop at logout", out)
+        self.assertIn("see the state log: %s" % (self.box.state / "noxys.log"), out)
+
+    def test_empty_journal_with_persistent_storage_and_linger_only_points_to_the_log(self):
+        self.box.make_instance("noxys")
+        jd = self.box.root / "journal"
+        jd.mkdir()
+        rc, out, _ = self.status(LIVESYNC_JOURNAL_DIR=str(jd), FAKE_LINGER="yes")
+        self.assertIn("journal=empty\n", out)
+        self.assertNotIn("volatile", out)
+        self.assertNotIn("linger off", out)
+        self.assertIn("see the state log", out)
+
+    def test_a_readable_journal_is_ok(self):
+        self.box.make_instance("noxys")
+        C.exe(self.box.tools / "journalctl", "#!/bin/sh\necho 'Dec 07 unit started'\n")
+        rc, out, _ = self.status()
+        self.assertIn("journal=ok\n", out)
+        self.assertNotIn("journal=empty", out)
+
+    def test_status_is_documented_in_the_header(self):
+        head = C.WRAP.read_text().split("\nset -u", 1)[0]
+        self.assertIn("livesync status", head)
+        self.assertIn("status | sync", head)
+        self.assertIn("LIVESYNC_JOURNAL_DIR", head)
 
 
 if __name__ == "__main__":

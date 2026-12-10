@@ -80,6 +80,7 @@ jobs:
           python3 scripts/test_livesync_settings.py
           python3 scripts/test_livesync_cli.py
           python3 scripts/test_livesync_daemon.py
+          python3 scripts/test_livesync_setup_partial.py
           python3 scripts/test_vault_git_backup.py
           python3 scripts/test_livesync_chezmoi.py
           python3 scripts/test_agent_host_setup.py
