@@ -100,6 +100,8 @@ does not run commands from the user's config.
 
 ## aictx settings
 
+Shared AI resources (`~/.aictx/`) are opt-in via `install_aictx = true` in `chezmoi.toml` (sourced from a pinned release tarball of [`jsoyer/aictx`](https://github.com/jsoyer/aictx) without `exact = true`, so `~/.aictx/settings.json` is preserved; any pre-external `~/.aictx` is backed up once to `~/.aictx.pre-external.<date>`).
+
 `aictx` stores its ownership ledger and a first-change snapshot beside the
 settings file, for example `~/.claude/settings.local.json.aictx-state.json` and
 `~/.claude/settings.local.json.aictx-backup`. `aictx reset` restores only values

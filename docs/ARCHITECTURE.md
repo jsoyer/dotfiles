@@ -21,7 +21,7 @@ graph TD
 
 Key inputs:
 - **`.chezmoi.toml.tmpl`** -- profile detection, user data, encryption config
-- **`.chezmoiexternal.toml.tmpl`** -- Oh-My-Zsh, zsh plugins, TPM (weekly refresh)
+- **`.chezmoiexternal.toml.tmpl`** -- Oh-My-Zsh, zsh plugins, TPM (weekly refresh), plus opt-in pinned `jsoyer/aictx` archive (`install_aictx = true`)
 - **`.chezmoiignore.tmpl`** -- the only ignore file: repo dirs, platform skips, NAS `bin/**`, Claude runtime, `.agents`
 
 ## Profile Detection
@@ -98,7 +98,9 @@ graph LR
 | 03 | `configure-linux.sh` | once | Linux |
 | 03 | `configure-mail.sh` | onchange | All |
 | 03 | `generate-ssh-config.sh` | onchange | All |
-| 03 | `sync-aictx.sh` | after apply | All |
+| 03 | `backup-aictx.sh` | once before | Non-Windows (`install_aictx = true`) |
+| 03 | `build-aictx.sh` | onchange | Non-Windows, non-base (`install_aictx = true`) |
+| 03 | `sync-aictx.sh` | after apply | Non-Windows (`install_aictx = true`) |
 | 04 | `update-appstore.sh` | onchange | mac-personal |
 | 04 | `update-homebrew.sh` | onchange | macOS |
 | 04 | `update-linux.sh` | onchange | Linux |
@@ -178,7 +180,7 @@ graph TD
     UCA --> CA
 
     SK --> UCS
-    UCS --> |dot_aictx/skills/| SYNC
+    UCS --> |jsoyer/aictx → ~/.aictx/| SYNC
     SYNC --> CS
     SYNC --> QS
     SYNC --> VS
@@ -244,8 +246,9 @@ Managed via `.chezmoiexternal.toml.tmpl`. Git repos are cloned and refreshed eve
 | `.oh-my-zsh/custom/plugins/zsh-syntax-highlighting` | zsh-users/zsh-syntax-highlighting | Syntax highlighting |
 | `.config/tmux/plugins/tpm` | tmux-plugins/tpm | Tmux plugin manager |
 | `.wallpapers` | orangci/walls-catppuccin-mocha | Desktop wallpapers |
+| `.aictx` | jsoyer/aictx (pinned `v1.0.0` tarball, opt-in `install_aictx = true`) | Shared AI skills, agents, commands, rules |
 
-Wallpapers are only fetched on `mac-personal` and `ubuntu-desktop` profiles. Everything is skipped on `fedora-atomic`.
+Wallpapers are only fetched on desktop profiles (`package_profile != "base"`). `.aictx` is only fetched on non-Windows hosts when `install_aictx = true` (pinned by tag URL + SHA-256). Everything else is skipped on `fedora-atomic` and Windows.
 
 ## Security Architecture
 

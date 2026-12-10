@@ -87,7 +87,7 @@ This setup uses `chezmoi`'s templating capabilities to apply different configura
 - **notmuch** - Email indexing and search
 
 ### AI Tools
-- **Claude Code** - Vendored Claude Workflow System (`dot_claude/`: commands, rules, hooks, workflows) + shared resource library (`dot_aictx/`, managed via `aictx` in `tools/aictx/`)
+- **Claude Code** - Vendored Claude Workflow System (`dot_claude/`: commands, rules, hooks, workflows) + opt-in shared resource library ([`jsoyer/aictx`](https://github.com/jsoyer/aictx) pulled to `~/.aictx/` when `install_aictx = true`, managed via `aictx` in `tools/aictx/`)
 - **CLI AI Tools** - Copilot CLI, Codex CLI, Grok CLI, Cursor Agent, pi, omp, Antigravity CLI (installed via `install-ai`)
 - **OpenCode** - Alternative AI coding CLI (ocx extensions, shared MCP config, optional installation)
 - **RTK** - Token optimization proxy for CLI agents
@@ -589,8 +589,7 @@ chezmoi update  # Pull + apply automatically
 │   ├── rules/                          # Compound + language-specific rule sets
 │   ├── hooks/                          # Enforcement hooks (RTK, quality gates, safety guards)
 │   └── modify_private_settings.json.tmpl # Baseline settings + hook wiring
-├── dot_aictx/                          # Shared AI resource cache (skills, agents, rules, commands)
-├── tools/aictx/                        # Rust CLI (aictx) managing per-CLI symlinks & project context
+├── tools/aictx/                        # Rust CLI (aictx) managing per-CLI symlinks & project context (skills live in jsoyer/aictx)
 ├── docs/                               # Full documentation index (see docs/README.md)
 ├── dot_config/
 │   ├── aerospace/                      # Tiling window manager (macOS)

@@ -1,5 +1,4 @@
-{{- if ne (index . "package_profile" | default "legacy") "base" -}}
-{{- if ne .chezmoi.os "windows" -}}
+{{- if and (ne (index . "package_profile" | default "legacy") "base") (ne .chezmoi.os "windows") (index . "install_aictx" | default false) -}}
 #!/usr/bin/env bash
 [ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_build-aictx.sh'
 # Build aictx from source if cargo is available
@@ -53,6 +52,4 @@ else
   echo "  ❌ aictx: build failed; existing binary preserved. Rerun chezmoi apply after resolving the error." >&2
   exit 1
 fi
-{{- end -}}
-
 {{- end -}}

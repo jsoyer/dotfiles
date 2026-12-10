@@ -100,7 +100,9 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 | `run_onchange_after_install-fleet-console-keys.sh.tmpl` | Key list or lib change | Linux, masters only (runtime hostname check) | Add the console public keys of `dot_local/share/fleet/console-keys` to `~/.ssh/authorized_keys` (additive, `from=` Tailscale ranges, no forced command); see FLEET.md "Console keys" |
 | `run_always_install-sudoers-sysup.sh.tmpl` | Every apply | Linux | Install `/etc/sudoers.d/sysup` (exact `sysup` commands + `systemctl reboot` used by the fleet agent); validated with `visudo -cf`, retried every apply |
 | `run_onchange_after_install-mise-tools.sh.tmpl` | Config change (hash of `dot_config/mise/config.toml.tmpl`) | All Linux and macOS | `mise install`. Global languages (node, python, go, rust, ruby, java) only on `mac-pro` and Intel Macs; personal Apple Silicon Macs (Homebrew) and Linux desktops (dnf/pacman/apt) get an empty `[tools]`, as do Debian / RPi, which receive mise itself only (no languages; standalone sha256-verified binary for `uname -m` when mise is absent), and the script runs `mise prune --yes` (non-fatal) to drop leftover toolchains |
-| `run_after_sync-aictx.sh` | Every apply | Non-Windows | Maintain `~/.aictx/{skills,agents,...}` cache and refresh CLI symlinks (`~/.claude`, `~/.qwen`, `~/.vibe`, `~/.codex`, `~/.opencode`, `~/.gemini`) |
+| `run_once_before_backup-aictx.sh` | Once before | Non-Windows (`install_aictx = true`) | Back up existing pre-external `~/.aictx` once to `~/.aictx.pre-external.<date>` before extracting the archive external |
+| `run_onchange_build-aictx.sh` | Source change | Non-Windows, non-base (`install_aictx = true`) | Build `tools/aictx` release binary and shell completions when `tools/aictx` sources change |
+| `run_after_sync-aictx.sh` | Every apply | Non-Windows (`install_aictx = true`) | Sync `~/.claude/settings.json` into `~/.aictx/` cache populated from `jsoyer/aictx` |
 
 **Key functionality:**
 
@@ -113,11 +115,10 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 - **Not covered**: OMV and PiKVM use `fleet bootstrap`. See [FLEET.md](FLEET.md)
 
 **AICTX Cache + Symlink Sync:**
-- **Source**: `~/.aictx/{skills,agents}` populated from ChezMoi-managed `dot_agents/`
-- **Consumers**: .claude, .qwen, .vibe, .codex, .opencode, .gemini
-- **Mechanism**: Copies repo skills/agents into cache, then creates relative symlinks to `../../.aictx/*`
-- **Trigger**: Runs after every `chezmoi apply` to keep cache and symlinks fresh
-- **Cleanup**: Removes stale symlinks if cache entries disappear
+- **Source**: `~/.aictx/` pulled opt-in (`install_aictx = true`, non-Windows) as a pinned release tarball from [`jsoyer/aictx`](https://github.com/jsoyer/aictx) via `.chezmoiexternal.toml.tmpl`
+- **Consumers**: .claude, .qwen, .vibe, .codex, .opencode, .gemini (linked via `aictx apply`)
+- **Mechanism**: Before the first archive extraction, `run_once_before_backup-aictx.sh` copies any existing `~/.aictx` to `~/.aictx.pre-external.<date>`; `run_after_sync-aictx.sh` syncs `settings.json` and reports cache readiness
+- **Opt-out default**: `install_aictx` defaults to `false` everywhere, so hosts that have not opted in keep any existing `~/.aictx` untouched (ignored via `.chezmoiignore.tmpl`)
 
 **SSH Config Generation:**
 - Linux preserves `~/.ssh/config` and adds the validated managed fragment under `config.d/`
@@ -410,6 +411,6 @@ To add a new script:
 
 - `.chezmoi.toml.tmpl` — Configuration templates and profile detection
 - `.chezmoiignore.tmpl` — Files excluded per profile
-- `.chezmoiexternal.toml.tmpl` — External Git repos auto-refreshed weekly
+- `.chezmoiexternal.toml.tmpl` — External Git repos and pinned archives (e.g. `jsoyer/aictx`)
 - `dot_private/` — Manifest files (packages, Brewfiles, etc.)
-- `dot_agents/dot_skill-lock.json` — AI skill dependency tracking
+- `jsoyer/aictx` (`.skill-lock.json`) — AI skill dependency tracking (pulled to `~/.aictx/` when `install_aictx = true`)

@@ -327,6 +327,14 @@ Library/LaunchAgents/com.jsoyer.fleet-pull.plist
 .agents
 .skills
 
+# ── ~/.aictx : extracted to jsoyer/aictx (opt-in via install_aictx) ──
+# dot_aictx/ was removed from dotfiles. When install_aictx is false (default),
+# ignore .aictx so existing hosts do not have their existing ~/.aictx deleted.
+{{- if or (eq .chezmoi.os "windows") (not (index . "install_aictx" | default false)) }}
+.aictx
+.aictx/**
+{{- end }}
+
 {{/* Uninstalled agent stacks stay gone: their user units are only managed
      while the binary exists. moshi-uninstall removes the binary, so the next
      `chezmoi apply` no longer puts the units back. (cursor-* units are no
