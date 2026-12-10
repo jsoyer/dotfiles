@@ -177,7 +177,24 @@ host (a service account used by several hosts is the exception: rotate and reins
 if exposure is plausible. A leaked Connect token is useless off the tailnet, but treat it as
 compromised.
 
-## 7. Diagnosis
+## 7. Local MCP tokens (`~/.config/mcp-keys/`)
+
+Bearer tokens for tailnet MCP servers (such as `obsidian-<vault>` and `proxmox`) are
+never stored in 1Password automation templates or the dotfiles repository:
+
+- `mcp-add` reads the token from stdin (or `$MCP_KEY`) and stores it in
+  `~/.config/mcp-keys/<name>.key` (plus `<name>.url`), mode `0600` inside a `0700`
+  directory.
+- `dotfiles-generated-config secrets` reads `~/.config/mcp-keys/*.key` (regular files
+  only, never symlinks; an unreadable key file aborts without modifying existing files)
+  and exports `export MCP_<NAME>_TOKEN='...'` (single-quoted, `umask 077`, mode `0600`)
+  into `~/.zsh/secrets.zsh` and `~/.bash/secrets.bash` alongside the 1Password exports.
+- Env-capable AI CLIs read `MCP_<NAME>_TOKEN` from the shell environment (chezmoi-managed
+  `opencode.json` reads `{file:~/.config/mcp-keys/<name>.key}` directly). GUI-launched
+  Cursor keeps a literal `0600` token in `~/.cursor/mcp.json`. See
+  [MCP_SERVERS.md](MCP_SERVERS.md).
+
+## 8. Diagnosis
 
 ```bash
 secret-read --status
@@ -202,7 +219,7 @@ Without it `secret-read` stops with `signin-required` (it prints the hint
 `eval "$(op signin)"`) and, with no controlling terminal (cron, timers), with `no-session`:
 unattended jobs must use Connect or a service account, not the desktop app.
 
-## 8. Rollout (cut-over)
+## 9. Rollout (cut-over)
 
 Order matters; do not skip the canary.
 
