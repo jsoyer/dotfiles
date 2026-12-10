@@ -11,9 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "dot_local/bin/executable_cursor-uninstall"
 INSTALL_AI = ROOT / "dot_local/bin/executable_install-ai"
 IGNORE = ROOT / ".chezmoiignore.tmpl"
-RUN12 = (
-    ROOT / ".chezmoiscripts/02-install/run_once_12-disable-macos-agent-stacks.sh.tmpl"
-)
 
 LOGGER = '#!/usr/bin/env bash\necho "$(basename "$0") $*" >> "$STUB_LOG"\n'
 
@@ -179,13 +176,11 @@ class CursorUninstallTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in units.glob("cursor-*")), [])
         self.assertNotIn(".config/systemd/user/cursor-*", IGNORE.read_text())
 
-    def test_uninstallers_deploy_on_macos_and_survive_run_once_12(self):
-        # Not in the non-Linux ignore list, and the mac-pro wipe keeps them:
-        # retire-agent-stacks runs them on every Mac.
+    def test_uninstallers_deploy_on_macos(self):
+        # Not in the non-Linux ignore list: retire-agent-stacks runs them on every Mac.
         text = IGNORE.read_text()
         for name in ("cursor-uninstall", "orca-uninstall"):
             self.assertNotIn(f".local/bin/{name}\n", text)
-            self.assertNotIn(f"${{HOME}}/.local/bin/{name}", RUN12.read_text())
 
 
 if __name__ == "__main__":

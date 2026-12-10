@@ -603,15 +603,10 @@ class Integration(unittest.TestCase):
         ):
             self.assertIn(needle, text)
 
-    def test_linux_only_ignore_and_macos_cleanup(self):
+    def test_linux_only_ignore(self):
         ignore = (ROOT / ".chezmoiignore.tmpl").read_text()
-        cleanup = (
-            ROOT
-            / ".chezmoiscripts/02-install/run_once_12-disable-macos-agent-stacks.sh.tmpl"
-        ).read_text()
         for name in ALL_SCRIPTS:
             self.assertIn(".local/bin/" + name, ignore, name)
-            self.assertIn(".local/bin/" + name + '"', cleanup, name)
 
     def test_casks_present_in_mac_host_overlay(self):
         # Brewfile_personal / Brewfile_pro are frozen legacy manifests
