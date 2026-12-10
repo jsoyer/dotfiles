@@ -736,6 +736,25 @@ class InstallAiChannels(unittest.TestCase):
                     self.assertIn("curl", self.log.read_text())
                     self.assertTrue((self.local / cli).exists())
 
+    def test_pi_installer_hides_mise_pi_while_keeping_mise_node_and_npm(self):
+        self.exe(self.shims / "pi", out="1.8.0")
+        node_bin = self.home / ".local/share/mise/installs/node/22/bin"
+        self.exe(node_bin / "node", out="v22.19.0")
+        self.exe(node_bin / "npm", out="10.9.0")
+        self.script(self.bin / "mise",
+                    'if [ "$1" = which ]; then echo "%s/$2"; exit 0; fi\nexit 1\n' % node_bin)
+        target = self.local / "pi"
+        self.script(self.bin / "curl",
+                    'echo "curl $*" >> "%s"\ncat <<\'EOT\'\n'
+                    'if command -v pi >/dev/null 2>&1; then echo "PI_OTHER_PI_PATH=$(command -v pi)" >&2; exit 1; fi\n'
+                    'command -v node >/dev/null 2>&1 || { echo "missing node" >&2; exit 1; }\n'
+                    'command -v npm >/dev/null 2>&1 || { echo "missing npm" >&2; exit 1; }\n'
+                    'mkdir -p "%s"\nprintf \'#!/bin/sh\\necho 9.9.9\\n\' > "%s"\nchmod +x "%s"\nEOT\n'
+                    % (self.log, self.local, target, target))
+        r = self.run_ai("--only", "pi", path_dirs=[self.shims, self.local])
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(target.exists())
+
     def test_mise_install_dir_copy_counts_as_missing_for_every_owned_cli(self):
         install = self.home / ".local/share/mise/installs/node/22/bin"
         for cli in ("claude", "codex", "copilot"):

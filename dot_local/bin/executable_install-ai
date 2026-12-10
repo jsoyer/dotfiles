@@ -56,12 +56,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 run_installer() {
-  # $1 label, $2 shell command (one-liner, shown verbatim in --dry-run)
+  # $1 label, $2 shell command (one-liner, shown verbatim in --dry-run), $3 optional PATH
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '  %s+%s %s\n' "$c_y" "$c_0" "$2"
     return 0
   fi
-  bash -c "$2" || { warn "$1: installer failed"; return 1; }
+  PATH="${3:-$PATH}" bash -c "$2" || { warn "$1: installer failed"; return 1; }
 }
 
 # --- Per-CLI presence probes ---------------------------------------------------
@@ -286,15 +286,47 @@ want() {
 
 missing=0; installed=0
 
+# PATH for pi.dev/install.sh: hide mise shims and installs (a mise `pi` makes
+# pi.dev abort with PI_OTHER_PI_PATH in non-interactive runs) while keeping
+# node and npm reachable when they only live in mise.
+pi_installer_path() {
+  local IFS=: d q clean="" tool tpath tdir
+  for d in $PATH; do
+    [[ -n "$d" ]] || continue
+    q="${d%/}"
+    in_mise "$q/pi" && continue
+    clean="${clean:+$clean:}$d"
+  done
+  if command -v mise >/dev/null 2>&1; then
+    for tool in node npm; do
+      if ! PATH="$clean" command -v "$tool" >/dev/null 2>&1; then
+        tpath="$(mise which "$tool" 2>/dev/null || true)"
+        if [[ "$tpath" == */* ]]; then
+          tdir="${tpath%/*}"
+          if [[ -n "$tdir" && -d "$tdir" && ! -e "$tdir/pi" ]]; then
+            case ":$clean:" in
+              *":$tdir:"*) ;;
+              *) clean="${clean:+$clean:}$tdir" ;;
+            esac
+          fi
+        fi
+      fi
+    done
+  fi
+  printf '%s' "$clean"
+}
+
 step() {
   # $1 key, $2 label, $3 has_fn, $4 one-liner
+  local inst_path="$PATH"
   want "$1" || return 0
   if "$3"; then
     log "$2: already installed — skipping (update-ai upgrades it)"
     return 0
   fi
   log "$2: installing…"
-  if run_installer "$2" "$4"; then
+  [[ "$1" == pi ]] && inst_path="$(pi_installer_path)"
+  if run_installer "$2" "$4" "$inst_path"; then
     hash -r
     if "$3" || [[ "$DRY_RUN" -eq 1 ]]; then ok "$2 installed."; installed=$((installed+1)); return 0; fi
     warn "$2: installer succeeded but the binary is still not found (PATH?)"
