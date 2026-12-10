@@ -369,19 +369,31 @@ journal_diag() {
 partial_marker() { printf '%s' "$STATE/$1.bootstrap-partial"; }
 
 write_partial_marker() { # <marker> <instance> <vault> <db> <db_preexisted 0|1>
-  python3 - "$@" <<'PY'
+  python3 -I - "$@" <<'PY'
 import json, os, sys, tempfile, time
 
 marker, instance, vault, db, pre = sys.argv[1:6]
+
+
+def unreadable(exc):
+    raise exc
+
+
 seen = []
-for root, dirs, files in os.walk(vault, followlinks=False):
-    for name in dirs + files:
-        seen.append(os.path.relpath(os.path.join(root, name), vault))
+try:
+    for root, dirs, files in os.walk(vault, followlinks=False, onerror=unreadable):
+        for name in dirs + files:
+            seen.append(os.path.relpath(os.path.join(root, name), vault))
+except OSError as exc:
+    print("livesync-setup: cannot list the vault (%s: %s): nothing fetched" % (exc.filename, exc.strerror), file=sys.stderr)
+    sys.exit(1)
 doc = {
     "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "instance": instance,
     "vault": vault,
     "db": db,
+    "vault_realpath": os.path.realpath(vault),
+    "db_realpath": os.path.realpath(db),
     "db_preexisted": pre == "1",
     "vault_preexisting": sorted(seen),
 }
@@ -400,7 +412,7 @@ PY
 }
 
 partial_started() { # <marker>: the started timestamp, "unknown" when unreadable
-  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["started"])' "$1" 2>/dev/null || echo unknown
+  python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["started"])' "$1" 2>/dev/null || echo unknown
 }
 
 # refuse (4) while a first sync of this instance was interrupted
@@ -413,42 +425,61 @@ refuse_if_partial() {
 }
 
 # --reset-partial: the walk, the moves and the checks are done by Python, paths as arguments
-reset_partial_py() { # <marker> <dry 0|1> <env vault> <env db> <data dir>
-  python3 - "$@" "$HOME" <<'PY'
+reset_partial_py() { # <marker> <dry 0|1> <instance> <env vault> <env db> <data dir>
+  python3 -I - "$@" "$HOME" <<'PY'
 import json, os, shutil, sys, time
 
-marker, dry, env_vault, env_db, data_dir, home = sys.argv[1:7]
+marker, dry, instance, env_vault, env_db, data_dir, home = sys.argv[1:8]
 dry = dry == "1"
 
 
+def show(text):
+    """Printable form of a name: bytes that are not valid UTF-8 never raise."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def refuse(msg):
-    print("livesync-setup: " + msg + ": nothing deleted", file=sys.stderr)
+    print("livesync-setup: " + show(msg) + ": nothing deleted", file=sys.stderr)
     sys.exit(4)
 
 
 try:
     with open(marker) as fh:
         m = json.load(fh)
+except FileNotFoundError:
+    refuse("marker gone (setup finished meanwhile?): nothing to reset")
+except Exception:
+    refuse("the partial-sync marker is unreadable or incomplete (%s)" % marker)
+try:
     vault, db = m["vault"], m["db"]
     pre = m["vault_preexisting"]
     pre_db = m["db_preexisted"]
     assert isinstance(vault, str) and isinstance(db, str)
     assert isinstance(pre_db, bool) and isinstance(pre, list)
+    marker_instance = m["instance"]
     assert all(isinstance(x, str) and x for x in pre)
 except Exception:
     refuse("the partial-sync marker is unreadable or incomplete (%s)" % marker)
 
-home = os.path.normpath(home)
-for label, path in (("vault", vault), ("database", db)):
-    norm = os.path.normpath(path)
-    if not os.path.isabs(path) or norm in ("/", home) or home.startswith(norm + "/"):
-        refuse("the marker %s path is not a safe absolute path" % label)
-if os.path.normpath(vault) == os.path.normpath(db) or os.path.normpath(db).startswith(os.path.normpath(vault) + "/") \
-        or os.path.normpath(vault).startswith(os.path.normpath(db) + "/"):
+if marker_instance != instance:
+    refuse("the marker belongs to instance %r, not %r" % (marker_instance, instance))
+home = os.path.realpath(home)
+for key, path in (("vault", vault), ("db", db)):
+    resolved = os.path.realpath(path)
+    if not os.path.isabs(path) or os.path.commonpath((resolved, home)) == resolved:
+        refuse("the marker %s path is unsafe" % key)
+    if os.path.islink(path.rstrip("/")) or resolved != m.get(key + "_realpath", os.path.normpath(path)):
+        refuse("the marker %s path changed or is a symlink" % key)
+vault_root, db_root = os.path.realpath(vault), os.path.realpath(db)
+if os.path.commonpath((vault_root, db_root)) in (vault_root, db_root):
     refuse("the marker vault and database overlap")
-if os.path.islink(vault) or os.path.islink(db):
-    refuse("the vault or the database is a symlink")
-if (env_vault and env_vault != vault) or (env_db and env_db != db):
+for tool_dir in (".config", ".local/share", ".local/lib", ".local/state"):
+    protected = os.path.realpath(os.path.join(home, tool_dir, "livesync-cli"))
+    if os.path.commonpath((vault_root, protected)) in (vault_root, protected):
+        refuse("the marker vault overlaps a livesync-cli directory")
+if not env_vault or not env_db:
+    refuse("instance.env is missing or has no LIVESYNC_VAULT/LIVESYNC_DB, cannot confirm the marker paths")
+if env_vault != vault or env_db != db:
     refuse("the marker does not match instance.env (vault or database differs)")
 for rel in pre:
     parts = rel.split("/")
@@ -456,9 +487,10 @@ for rel in pre:
         refuse("the marker lists an invalid preexisting path")
 keep = set(pre)
 
-moves, dirs_new = [], []
+moves, dirs_new, walk_errors = [], [], []
 if os.path.isdir(vault):
-    for root, dirs, files in os.walk(vault, followlinks=False):
+    # the whole listing is done before anything moves; an unreadable subtree aborts it
+    for root, dirs, files in os.walk(vault, followlinks=False, onerror=walk_errors.append):
         for name in sorted(dirs + files):
             full = os.path.join(root, name)
             rel = os.path.relpath(full, vault)
@@ -468,7 +500,11 @@ if os.path.isdir(vault):
                 moves.append(rel)
             else:
                 dirs_new.append(rel)
-    # a new directory is only listed when it is a real directory; its content is walked above
+if walk_errors:
+    for exc in walk_errors:
+        print("livesync-setup: cannot list %s: %s" % (show(str(exc.filename)), exc.strerror), file=sys.stderr)
+    print("livesync-setup: the vault is not fully readable, marker kept: nothing moved", file=sys.stderr)
+    sys.exit(1)
 
 base = os.path.join(data_dir, "reset-partial-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
 quarantine, n = base, 0
@@ -477,7 +513,7 @@ while os.path.exists(quarantine):
     quarantine = "%s-%d" % (base, n)
 
 for rel in moves:
-    print(("would move " if dry else "moving ") + rel)
+    print(("would move " if dry else "moving ") + show(rel))
 failed = False
 if not dry:
     for rel in moves:
@@ -486,16 +522,16 @@ if not dry:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.move(os.path.join(vault, rel), dest)
         except OSError as exc:
-            print("livesync-setup: cannot move %s: %s" % (rel, exc.strerror), file=sys.stderr)
+            print("livesync-setup: cannot move %s: %s" % (show(rel), exc.strerror), file=sys.stderr)
             failed = True
 for rel in sorted(dirs_new, key=lambda r: r.count("/"), reverse=True):
     if dry:
-        print("would remove directory " + rel)
+        print("would remove directory " + show(rel))
         continue
     try:
         os.rmdir(os.path.join(vault, rel))
     except OSError as exc:
-        print("livesync-setup: cannot remove directory %s: %s" % (rel, exc.strerror), file=sys.stderr)
+        print("livesync-setup: cannot remove directory %s: %s" % (show(rel), exc.strerror), file=sys.stderr)
         failed = True
 
 if os.path.lexists(db):
@@ -517,14 +553,14 @@ if os.path.lexists(db):
             failed = True
 
 if dry:
-    print("dry-run: %d entries would move to %s; nothing changed" % (len(moves), quarantine))
+    print("dry-run: %d entries would move to %s; nothing changed" % (len(moves), show(quarantine)))
     sys.exit(0)
 if failed:
     print("livesync-setup: reset incomplete, marker kept: fix the errors above and rerun", file=sys.stderr)
     sys.exit(1)
 os.unlink(marker)
 if moves:
-    print("reset-partial: %d entries moved to %s (check it, then delete it)" % (len(moves), quarantine))
+    print("reset-partial: %d entries moved to %s (check it, then delete it)" % (len(moves), show(quarantine)))
 else:
     print("reset-partial: nothing to move in the vault")
 print("reset-partial: done, rerun livesync-setup")
@@ -553,7 +589,7 @@ do_reset_partial() { # <instance>
     trap release_lock EXIT
     acquire_lock
   fi
-  reset_partial_py "$m" "$DRY" "$E_VAULT" "$E_DB" "$DATA/$INSTANCE"
+  reset_partial_py "$m" "$DRY" "$INSTANCE" "$E_VAULT" "$E_DB" "$DATA/$INSTANCE"
   rc=$?
   release_lock
   exit "$rc"
@@ -785,6 +821,7 @@ bootstrap_fetch() {
   trap 'abort_fetch; exit 130' INT HUP
   trap release_lock EXIT
   acquire_lock
+  refuse_if_partial
   # both emptiness checks were made before the lock: another run may have filled either since
   if ! { db_is_empty "$DB" && vault_is_empty "$VAULT"; }; then
     warn "base ou coffre rempli pendant l'attente du verrou : rien n'est récupéré, relancer livesync-setup"
@@ -801,14 +838,14 @@ bootstrap_fetch() {
   frc=$?
   FETCH_PID=""
   chmod 600 "$SETTINGS_FILE" 2>/dev/null
-  release_lock
-  trap - EXIT TERM INT HUP
   if [ "$frc" != 0 ]; then
     if [ "$DB_PREEXISTED" = 0 ]; then rm -rf "$DB"; fi
     warn "the first sync left a partial state: run $SELF --reset-partial $INSTANCE, then rerun $SELF"
     die "fetch failed (exit $frc): nothing activated"
   fi
-  rm -f "$(partial_marker "$INSTANCE")"
+  rm -f "$(partial_marker "$INSTANCE")" || die "cannot clear the partial-sync marker"
+  release_lock
+  trap - EXIT TERM INT HUP
   if vault_is_empty "$VAULT" && ! db_is_empty "$DB"; then
     warn "base distante vide : coffre vide avec une base existante, démon non activé"; exit 4
   fi
