@@ -124,12 +124,11 @@ class PreflightBackends(Sandbox):
         cause, nxt = preflight(self.env)
         self.assertEqual(nxt, "secret-read --install-token service-account")
 
-    def test_connect_backend_points_to_the_connect_token_not_op_signin(self):
+    def test_connect_backend_with_invalid_host_points_to_status(self):
         self.config("OP_BACKEND=connect\nOP_CONNECT_HOST=connect.invalid\n")
         cause, nxt = preflight(self.env)
-        self.assertIn("--install-token connect", nxt)
-        self.assertIn("secret-read --status", nxt)
-        self.assertNotIn("op signin", nxt)
+        self.assertIn("host or token", cause)
+        self.assertEqual(nxt, "secret-read --status")
 
     def test_service_account_with_token_skips_whoami_and_never_blocks(self):
         self.config("OP_BACKEND=cloud\nOP_CLOUD_MODE=service-account\n")
@@ -191,19 +190,16 @@ class PreflightBackends(Sandbox):
         fake.chmod(0o755)
         return {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home"), "FLEET_SECRET_READ": str(fake)}
 
-    def test_auto_backend_connect_unreachable_points_to_the_connect_token_check(self):
+    def test_auto_backend_connect_unreachable_points_to_the_https_endpoint(self):
         cause, nxt = preflight(self.fake_status("unreachable"))
-        self.assertEqual(nxt, bootstrap.CONNECT_NEXT)
-        self.assertIn("unreachable", cause)
-        self.assertNotIn("connect-enroll", nxt)
-        self.assertNotIn("op signin", nxt)
+        self.assertIn("probe failed", cause)
+        self.assertIn("check the Connect HTTPS endpoint", nxt)
+        self.assertNotIn("token", nxt)
 
     def test_auto_backend_connect_auth_failure_points_to_the_connect_token_check(self):
         cause, nxt = preflight(self.fake_status("auth"))
-        self.assertEqual(nxt, bootstrap.CONNECT_NEXT)
-        self.assertIn("auth", cause)
-        self.assertNotIn("connect-enroll", nxt)
-        self.assertNotIn("op signin", nxt)
+        self.assertIn("HTTP 401 or 403", cause)
+        self.assertIn("verify the Connect token and its vault access", nxt)
 
     def test_bad_permissions_config_is_not_configured(self):
         self.config("OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n")
@@ -312,18 +308,18 @@ class BootstrapCauses(appliances.BootstrapBase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(asked, [])
 
-    def test_connect_backend_next_is_the_token_check(self):
+    def test_apply_stops_before_ssh_if_the_connect_probe_fails(self):
         rc, out, err = self.boot(
             ["omv1", "--user", "fleetsvc", "--apply"],
             op=self.reader_forbidden,
-            preflight=lambda: (
-                "the 1Password Connect server is auth",
-                bootstrap.CONNECT_NEXT,
+            preflight=lambda: bootstrap.op_preflight(
+                {"FLEET_SECRET_READ": "secret-read"},
+                lambda cmd, timeout: (0, "backend=connect\nconnect=unreachable\n", ""),
             ),
         )
         self.assertEqual(rc, 2)
-        self.assertIn("secret-read --install-token connect", err)
-        self.assertNotIn("op signin", err)
+        self.assertIn("check the Connect HTTPS endpoint", err)
+        self.assertEqual(self.calls(), [])
 
     def test_missing_and_malformed_are_listed_per_master_without_the_value(self):
         def op(args):

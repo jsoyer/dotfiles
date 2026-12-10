@@ -500,6 +500,17 @@ class FleetWrapper(unittest.TestCase):
         self.assertIn("ssh exit 255", row)
         self.assertIn("timed out", row)
 
+    def test_check_running_in_the_remote_shell_reports_missing_forced_command(self):
+        for error in ("bash: line 1: check: command not found", "zsh:1: command not found: check",
+                      "sh: 1: check: not found"):
+            with self.subTest(error=error):
+                self._stub("ssh", "echo '%s' >&2\nexit 127\n" % error)
+                proc = self.fleet("check", "alpha")
+                self.assertIn("failed", proc.stdout)
+                self.assertIn("without the forced agent command", proc.stdout)
+                self.assertIn("Fleet SSH key", proc.stdout)
+                self.assertEqual(proc.returncode, 1)
+
     def test_check_agent_refusal_is_distinguishable_from_no_answer(self):
         proc = self.fleet("check", "refused,silent")
         rows = self.rows(proc)
