@@ -8,8 +8,12 @@ whose parent directory does not exist yet fails with
 missing managed directories first, with their chezmoi modes.
 """
 
+import hashlib
+import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -83,6 +87,122 @@ class AutoupdateDirsTest(unittest.TestCase):
         ssh.chmod(0o755)
         self.apply_like_autoupdate(func + FUNC)
         self.assertEqual(ssh.stat().st_mode & 0o777, 0o755)
+
+
+class AutoupdateInitTest(unittest.TestCase):
+    """End-to-end checks of chezmoi-autoupdate config template hash & init gate."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="autoupd-init-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.home = self.tmp / "home"
+        self.state = self.tmp / "xdg-state"
+        self.src = self.home / ".local/share/chezmoi"
+        (self.src / ".git").mkdir(parents=True)
+        (self.src / ".chezmoi.toml.tmpl").write_text("# v1\n")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.calls = self.tmp / "calls.log"
+        self._install_stub(
+            "git",
+            'echo "git $*" >> "$CALLS_LOG"\n'
+            'case "$*" in *rev-parse*) echo deadbeef;; esac\n'
+            "exit 0\n",
+        )
+        self._install_stub(
+            "chezmoi",
+            'echo "chezmoi $*" >> "$CALLS_LOG"\n'
+            'if [ "$1" = "init" ] && [ "${STUB_INIT_FAIL:-0}" = "1" ]; then\n'
+            '  echo "init prompt failure" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        self._install_stub(
+            "agent-alert",
+            'echo "agent-alert $*" >> "$CALLS_LOG"\n'
+            'echo "alert result=ok backend=telegram reason=-" >&2\n'
+            "exit 0\n",
+        )
+        self._install_stub(
+            "dotfiles-generated-config",
+            'echo "dotfiles-generated-config $*" >> "$CALLS_LOG"\nexit 0\n',
+        )
+
+    def _install_stub(self, name, body):
+        p = self.bin / name
+        p.write_text("#!/bin/sh\n" + body)
+        p.chmod(0o755)
+
+    def run_autoupdate(self, **extra):
+        if self.calls.exists():
+            self.calls.unlink()
+        env = {
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.state),
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "CALLS_LOG": str(self.calls),
+        }
+        env.update(extra)
+        r = subprocess.run(
+            ["bash", str(SCRIPT)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        calls = self.calls.read_text().splitlines() if self.calls.exists() else []
+        log_file = self.home / ".cache/chezmoi-autoupdate/last-run.log"
+        log_text = log_file.read_text() if log_file.exists() else ""
+        return r, calls, log_text
+
+    def _sha_file(self):
+        return self.state / "chezmoi-autoupdate/config-template.sha256"
+
+    def test_unchanged_template_skips_init(self):
+        digest = hashlib.sha256((self.src / ".chezmoi.toml.tmpl").read_bytes()).hexdigest()
+        sha = self._sha_file()
+        sha.parent.mkdir(parents=True, exist_ok=True)
+        sha.write_text(digest + "\n")
+
+        r, calls, _ = self.run_autoupdate()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(c.startswith("chezmoi init") for c in calls), calls)
+        self.assertTrue(any(c.startswith("chezmoi apply") for c in calls), calls)
+
+    def test_changed_template_runs_init_no_tty_before_apply(self):
+        r, calls, _ = self.run_autoupdate()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        init_idx = next(i for i, c in enumerate(calls) if c.startswith("chezmoi init"))
+        apply_idx = next(i for i, c in enumerate(calls) if c.startswith("chezmoi apply"))
+        self.assertLess(init_idx, apply_idx)
+        self.assertIn("--no-tty", calls[init_idx])
+        self.assertIn("--promptDefaults", calls[init_idx])
+        sha = self._sha_file()
+        self.assertTrue(sha.is_file())
+        self.assertEqual(stat.S_IMODE(sha.stat().st_mode), 0o600)
+        expected = hashlib.sha256((self.src / ".chezmoi.toml.tmpl").read_bytes()).hexdigest()
+        self.assertEqual(sha.read_text().strip(), expected)
+
+        # Modify template -> init runs again and updates sha.
+        (self.src / ".chezmoi.toml.tmpl").write_text("# v2\n")
+        r2, calls2, _ = self.run_autoupdate()
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertTrue(any(c.startswith("chezmoi init") for c in calls2), calls2)
+        expected2 = hashlib.sha256((self.src / ".chezmoi.toml.tmpl").read_bytes()).hexdigest()
+        self.assertEqual(sha.read_text().strip(), expected2)
+
+    def test_init_failure_alerts_visibly_and_continues_with_apply(self):
+        r, calls, log_text = self.run_autoupdate(STUB_INIT_FAIL="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(any(c.startswith("chezmoi init") for c in calls), calls)
+        self.assertTrue(any(c.startswith("chezmoi apply") for c in calls), calls)
+        self.assertTrue(any(c.startswith("agent-alert ") for c in calls), calls)
+        self.assertIn("alert result=ok backend=telegram reason=-", log_text)
+        status = json.loads((self.home / ".cache/chezmoi-autoupdate/status.json").read_text())
+        self.assertEqual(status["status"], "error")
+        self.assertTrue(any("init" in e for e in status["errors"]), status["errors"])
+        self.assertFalse(self._sha_file().exists())
 
 
 if __name__ == "__main__":

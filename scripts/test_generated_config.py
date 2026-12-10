@@ -589,6 +589,135 @@ class GeneratedFiles(FakeSecretRead, unittest.TestCase):
             len(list(self.zsh.parent.glob(".secrets.zsh.before-chezmoi-*"))), 2
         )
 
+    def test_mcp_keys_exported_to_secrets_single_quoted_and_0600(self):
+        self.set_cloud_mode(self.home, "desktop")
+        self.serve(PRIVATE_SECRETS, private_item("LINEAR_API_KEY", "lin-1"))
+        mcp_dir = self.home / ".config/mcp-keys"
+        mcp_dir.mkdir(parents=True, mode=0o700)
+        (mcp_dir / "obsidian-jsoyer.key").write_text("tok'en$1")
+        (mcp_dir / "obsidian-jsoyer.url").write_text("https://obsidian.example.ts.net/mcp")
+        (mcp_dir / "proxmox.key").write_text("simple-key\n")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            generated.generate_secrets(self.home)
+        self.assertNotIn("tok'en$1", output.getvalue())
+        self.assertNotIn("simple-key", output.getvalue())
+        for path in (self.zsh, self.bash):
+            text = path.read_text()
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertIn("export MCP_OBSIDIAN_JSOYER_TOKEN='tok'\\''en$1'\n", text)
+            self.assertIn("export MCP_PROXMOX_TOKEN='simple-key'\n", text)
+            res = self.real_run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; printf "%s|%s" "$MCP_OBSIDIAN_JSOYER_TOKEN" "$MCP_PROXMOX_TOKEN"',
+                    "x",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, "tok'en$1|simple-key")
+        personal = (self.home / ".zsh/secrets-personal.zsh").read_text()
+        self.assertNotIn("MCP_OBSIDIAN_JSOYER_TOKEN", personal)
+
+    def test_unreadable_mcp_key_preserves_secrets_files_unchanged(self):
+        mcp_dir = self.home / ".config/mcp-keys"
+        mcp_dir.mkdir(parents=True, mode=0o700)
+        key_file = mcp_dir / "obsidian-jsoyer.key"
+        key_file.write_text("secret-val")
+        key_file.chmod(0o000)
+        self.addCleanup(lambda: key_file.exists() and key_file.chmod(0o600))
+        if os.geteuid() != 0:
+            with self.assertRaises(generated.ConfigError):
+                generated.generate_secrets(self.home)
+            self.assert_original()
+        key_file.chmod(0o600)
+        key_file.unlink()
+        target = self.home / "outside-secret"
+        target.write_text("other")
+        key_file.symlink_to(target)
+        with self.assertRaises(generated.ConfigError):
+            generated.generate_secrets(self.home)
+        self.assert_original()
+
+    def test_ssh_if_changed_skips_when_unchanged_and_regenerates_on_change(self):
+        self.ssh_hosts("Host first\n  Port 2201\n")
+        generated.generate_ssh(self.home, "linux", if_changed=True)
+        infra = self.home / ".ssh/config.d/infra.conf"
+        fp = self.home / ".local/state/dotfiles-generated-config/ssh.fingerprint"
+        self.assertEqual(infra.read_text(), "Host first\n  Port 2201\n")
+        self.assertTrue(fp.is_file())
+        self.assertEqual(fp.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("2201", fp.read_text())
+        self.assertNotIn("first", fp.read_text())
+        ssh_mtime = self.ssh.stat().st_mtime_ns
+        infra_mtime = infra.stat().st_mtime_ns
+
+        # Second run with identical item does not rewrite files.
+        generated.generate_ssh(self.home, "linux", if_changed=True)
+        self.assertEqual(self.ssh.stat().st_mtime_ns, ssh_mtime)
+        self.assertEqual(infra.stat().st_mtime_ns, infra_mtime)
+
+        # Item change triggers regeneration and updates fingerprint.
+        old_fp = fp.read_text()
+        self.ssh_hosts("Host second\n  Port 2202\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            generated.generate_ssh(self.home, "linux", if_changed=True)
+        self.assertEqual(infra.read_text(), "Host second\n  Port 2202\n")
+        self.assertNotEqual(fp.read_text(), old_fp)
+        self.assertNotIn("2202", out.getvalue())
+        self.assertNotIn("second", out.getvalue())
+
+    def test_ssh_if_changed_darwin_tracks_document_and_infra_hosts(self):
+        self.ssh_hosts("Host first\n  Port 2201\n")
+        generated.generate_ssh(self.home, "darwin", if_changed=True)
+        ssh_mtime = self.ssh.stat().st_mtime_ns
+        generated.generate_ssh(self.home, "darwin", if_changed=True)
+        self.assertEqual(self.ssh.stat().st_mtime_ns, ssh_mtime)
+
+        self.document = b"Host darwin-new\n  HostName 192.0.2.99\n"
+        generated.generate_ssh(self.home, "darwin", if_changed=True)
+        self.assertIn(b"darwin-new", self.ssh.read_bytes())
+
+    def test_ssh_if_changed_noop_when_1password_unavailable(self):
+        infra = self.home / ".ssh/config.d/infra.conf"
+        infra.parent.mkdir(parents=True, exist_ok=True)
+        infra.write_text("Host kept\n  Port 2222\n")
+        self.fail_with(INFRA_SSH_HOSTS, 3)
+        stderr = io.StringIO()
+        with patch.object(
+            generated.sys,
+            "argv",
+            ["x", "ssh", "--if-changed", "--home", str(self.home), "--platform", "linux"],
+        ), contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            rc = generated.main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(infra.read_text(), "Host kept\n  Port 2222\n")
+        self.assert_original()
+        self.assertFalse(
+            (self.home / ".local/state/dotfiles-generated-config/ssh.fingerprint").exists()
+        )
+        self.assertIn("Warning:", stderr.getvalue())
+        self.assertIn("secret-read", stderr.getvalue())
+
+        # Darwin when op CLI is unavailable: no-op, warning naming cause, exit 0.
+        self.ssh_hosts("Host ignored\n  Port 2201\n")
+        stderr_mac = io.StringIO()
+        with patch.object(generated.shutil, "which", return_value=None), patch.object(
+            generated.sys,
+            "argv",
+            ["x", "ssh", "--if-changed", "--home", str(self.home), "--platform", "darwin"],
+        ), contextlib.redirect_stderr(stderr_mac), contextlib.redirect_stdout(io.StringIO()):
+            rc_mac = generated.main()
+        self.assertEqual(rc_mac, 0)
+        self.assertEqual(infra.read_text(), "Host kept\n  Port 2222\n")
+        self.assert_original()
+        self.assertIn("1Password", stderr_mac.getvalue())
+
 
 def synthetic_token():
     # Built at runtime so the repo-wide token-shaped string check stays green.

@@ -33,12 +33,32 @@ Behaviour:
   `tailscale status --json` (or give `MCP_URL`);
 - idempotent; each modified file is backed up once as `<file>.bak-mcp-<name>-<date>`
   and forced to `0600`;
-- the URL and key are also stored in `~/.config/mcp-keys/<name>.url` / `.key` (`0600`,
-  directory `0700`). The chezmoi template of opencode reads them: on a machine where
-  `opencode.json` is managed by chezmoi, `mcp-add` leaves that file alone and the next
-  `chezmoi apply` adds the server, with `{file:~/.config/mcp-keys/<name>.key}` as the
-  key, so no secret ever enters this repository;
-- restart running agent sessions/daemons (Paseo, T3 Code, OpenBot) to load the server.
+- the URL and key are stored in `~/.config/mcp-keys/<name>.url` / `.key` (`0600`,
+  directory `0700`). `dotfiles-generated-config secrets` reads `*.key` there and
+  exports `MCP_<NAME>_TOKEN` (upper-snake of `<name>`, e.g. `MCP_OBSIDIAN_JSOYER_TOKEN`)
+  into `~/.zsh/secrets.zsh` (and `~/.bash/secrets.bash` when `~/.bash` exists), so no
+  separate secret loader is needed;
+- supported clients receive env-var references (or `{file:...}` for chezmoi-managed
+  opencode) rather than literal bearer tokens; run `dotfiles-generated-config secrets`
+  and restart running agent sessions/daemons (Paseo, T3 Code, OpenBot) to load the server.
+
+### Per-client token reference syntax
+
+Verified against the installed CLIs / official schemas:
+
+| Client | Config file | Token reference written by `mcp-add` | Notes |
+|---|---|---|---|
+| Claude Code | `~/.claude.json` | `"headers": {"Authorization": "Bearer ${MCP_<NAME>_TOKEN}"}` | Native `${VAR}` / `${VAR:-default}` header expansion |
+| Codex | `~/.codex/config.toml` | `bearer_token_env_var = "MCP_<NAME>_TOKEN"` | Reads bearer token from named env var (`env_http_headers` also available for custom headers) |
+| OpenCode (chezmoi) | `~/.config/opencode/opencode.json` | `"headers": {"Authorization": "Bearer {file:~/.config/mcp-keys/<name>.key}"}` | Rendered by `opencode.json.tmpl` (`mcp-add` leaves file untouched) |
+| OpenCode (unmanaged) | `~/.config/opencode/opencode.json[c]` | `"headers": {"Authorization": "Bearer {env:MCP_<NAME>_TOKEN}"}` | Native `{env:VAR}` substitution |
+| Gemini CLI | `~/.gemini/settings.json` | `"headers": {"Authorization": "Bearer ${MCP_<NAME>_TOKEN}"}` | Native `$VAR` / `${VAR}` expansion across settings |
+| Copilot CLI | `~/.copilot/mcp-config.json` | `"headers": {"Authorization": "Bearer ${MCP_<NAME>_TOKEN}"}` | Native `${VAR}` expansion |
+| omp (oh-my-pi) | `~/.omp/agent/mcp.json` | `"headers": {"Authorization": "Bearer ${MCP_<NAME>_TOKEN}"}` | Native `${VAR}` / `${VAR:-default}` expansion |
+| Grok | `~/.grok/config.toml` | `bearer_token_env_var = "MCP_<NAME>_TOKEN"` | Reads bearer token from named env var |
+| Vibe | `~/.vibe/config.toml` | `[mcp_servers.auth] type = "static"`, `api_key_env = "MCP_<NAME>_TOKEN"` | Static auth helper formats `Bearer {token}` from env var |
+| Hermes | `~/.hermes/config.yaml` | `headers: { Authorization: "Bearer ${MCP_<NAME>_TOKEN}" }` | Native `${VAR}` / `${env:VAR}` interpolation |
+| Cursor | `~/.cursor/mcp.json` | **Literal token (`0600`)** | Config supports `${env:VAR}`, but GUI-launched Cursor (e.g. macOS) may not inherit shell env from `secrets.zsh`; `mcp-add` prints that literal is kept |
 
 ## The Obsidian server (CT `obsidian-mcp`)
 
@@ -48,7 +68,11 @@ Behaviour:
 - **mcpvault** (`@bitbonsai/mcpvault`) behind **supergateway** (stdio → Streamable HTTP,
   stateful), one instance per vault on `127.0.0.1`, keys in
   `/etc/obsidian-mcp/<vault>.keys` (one per line: one per client family, revocable).
-  mcpvault refuses dotfiles, `.obsidian` and `.git`.
+  **Comment convention:** annotate each key with its client family (`# <client-family>`
+  on the line above the key, or inline `# <client-family>` if the consumer strips
+  comments) so individual client families can be rotated or revoked without guesswork;
+  check the target line number before piping `sed -n <N>p /etc/obsidian-mcp/<vault>.keys`
+  to `mcp-add`. mcpvault refuses dotfiles, `.obsidian` and `.git`.
 - **Caddy** on `127.0.0.1:8080` routes `/<vault>/*` to its instance; **Tailscale Serve**
   publishes it on the tailnet only (no Funnel, no public tunnel).
 - Bulk reorganisations do not go through the MCP server: see
