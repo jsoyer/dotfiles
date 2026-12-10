@@ -263,9 +263,8 @@ Library/
 # Ces scripts et leur config chiffree n'ont de sens que sur les deux NAS.
 # bin/** couvre les futurs siblings. Les noms explicites restent pour
 # que le test de regression voie chaque fichier.
-# Ignore = do not re-apply. Actual deletion of leftovers is
-# run_once_13-remove-nas-media-leftovers.sh (chezmoiremove would prompt
-# on every `ca` until the leftover is gone).
+# Ignore = do not re-apply (chezmoiremove would prompt on every `ca` until
+# any leftover is gone; cleanup migration already ran fleet-wide).
 {{ if not (or (eq .chezmoi.hostname "omv-nice") (eq .chezmoi.hostname "omv-dijon")) }}
 bin/**
 bin/media_automation.py
@@ -284,7 +283,6 @@ bin/media_automation
 # ── Agent stacks (moshi / t3 / paseo) : Linux only ──
 # herdr is the exception: scripts deploy on every Unix host (binary via
 # Homebrew on macOS, herdr.dev one-liner on Linux). Ignore = do not re-apply.
-# Actual deletion of leftovers is run_once_12 (mac-pro only).
 # cursor / orca / happy are retired (2026-12-02): only their uninstallers ship.
 # The three uninstallers deploy on every Unix host (retire-agent-stacks runs
 # them; it only calls happy-uninstall on Linux).

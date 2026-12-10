@@ -169,7 +169,6 @@ class Fixture(unittest.TestCase):
             "{}", encoding="utf-8"
         )
         (self.private / "README.md").write_text("doc", encoding="utf-8")
-        (self.private / "packages.yaml").write_text("x: 1", encoding="utf-8")
 
     def manifest(self, name, text):
         (self.private / name).write_text(text, encoding="utf-8")
@@ -241,7 +240,6 @@ class ClassifyTests(Fixture):
             "README.md",
             "package-layers.json",
             "package-machines.json",
-            "packages.yaml",
         ):
             self.assertNotIn(name, rows)
 

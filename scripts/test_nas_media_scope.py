@@ -43,28 +43,9 @@ class MediaScriptsStayNasOnly(unittest.TestCase):
     def test_future_bin_siblings_are_covered_by_glob(self):
         self.assertIn("bin/**", nas_ignore_block())
 
-    def test_leaked_scripts_are_deleted_once_not_prompted(self):
+    def test_chezmoiremove_does_not_prompt_for_nas_scripts(self):
         remove = (ROOT / ".chezmoiremove.tmpl").read_text()
         self.assertNotIn("bin/serie_renommer.py", remove)
-        script = (
-            ROOT
-            / ".chezmoiscripts/02-install"
-            / "run_once_13-remove-nas-media-leftovers.sh.tmpl"
-        ).read_text()
-        for name in (
-            "serie_renommer.py",
-            "media_automation.py",
-            "audit_seasonless.sh",
-            "test_media_automation.py",
-            "anime_absolute_plan.py",
-            "anime_folder_plan.py",
-            "infuse_rename_plan.py",
-            "media_absolute_shows.py",
-            "media_absolute_refresh.py",
-        ):
-            self.assertIn(name, script, f"run_once_13 missing {name}")
-        self.assertIn("omv-nice", script)
-        self.assertIn("omv-dijon", script)
 
 
 if __name__ == "__main__":

@@ -324,10 +324,6 @@ class Routing(unittest.TestCase):
 
     def test_agent_alert_deploys_on_macos_but_not_windows(self):
         ignore = (ROOT / ".chezmoiignore.tmpl").read_text()
-        cleanup = (
-            ROOT
-            / ".chezmoiscripts/02-install/run_once_12-disable-macos-agent-stacks.sh.tmpl"
-        ).read_text()
         # Gone from the "not linux" block, still ignored on Windows.
         m = re.search(
             r'\{\{ if ne \.chezmoi\.os "linux" \}\}(.*?)\n\{\{ end \}\}', ignore, re.S
@@ -341,15 +337,10 @@ class Routing(unittest.TestCase):
             any(".local/bin/agent-alert\n" in b for b in win),
             "agent-alert must stay ignored on windows",
         )
-        # Work Mac (mac-pro): never deployed, wiped if already present; the
-        # wipe lives inside the mac-pro-only branch of the cleanup script.
+        # Work Mac (mac-pro): never deployed.
         mp = re.search(r'\{\{ if eq \$mp "mac-pro" \}\}(.*?)\n\{\{ end \}\}', ignore, re.S)
         self.assertIsNotNone(mp)
         self.assertIn(".local/bin/agent-alert", mp.group(1))
-        branch = cleanup.split('{{ if eq .machine_profile "mac-pro" -}}', 1)[1]
-        branch = branch.split("{{ end -}}", 1)[0]
-        self.assertIn('"${HOME}/.local/bin/agent-alert"', branch)
-        self.assertIn('"${HOME}/.config/agent-alert.conf"', branch)
 
     def test_work_mac_never_generates_telegram_config(self):
         gen = (

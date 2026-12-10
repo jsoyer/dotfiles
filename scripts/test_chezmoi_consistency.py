@@ -2,9 +2,8 @@
 """Guards for the chezmoi consistency review.
 
 These lock the remarks from the 2026-08-28 repo analysis: one ignore file,
-OmArchy target paths, no chezmoiremove fight over ~/.agents, machine_profile
-instead of a hardcoded hostname in apply scripts, and mac-pro-only leftover
-wipes.
+OmArchy target paths, no chezmoiremove fight over ~/.agents, and machine_profile
+instead of a hardcoded hostname in apply scripts.
 """
 
 import unittest
@@ -13,9 +12,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 IGNORE = ROOT / ".chezmoiignore.tmpl"
 REMOVE = ROOT / ".chezmoiremove.tmpl"
-RUN12 = (
-    ROOT / ".chezmoiscripts/02-install/run_once_12-disable-macos-agent-stacks.sh.tmpl"
-)
 NUSHELL = ROOT / "dot_config/nushell/env.nu.tmpl"
 FISH = ROOT / "dot_config/private_fish/config.fish.tmpl"
 ZSH_PATH = ROOT / "dot_zsh/01-path.zsh"
@@ -88,22 +84,6 @@ class MachineProfileNotHostname(unittest.TestCase):
             text = _read(ROOT / rel)
             self.assertIn("{{ .machine_profile }}", text)
             self.assertEqual(text.count("export MACHINE_PROFILE="), 1, rel)
-
-
-class MacProOnlyLeftoverWipe(unittest.TestCase):
-    def test_run_once_12_wipes_shims_only_on_mac_pro(self):
-        text = _read(RUN12)
-        # The shim list must sit inside a mac-pro guard, not a bare darwin block.
-        shim = text.index("moshi-hook-launch")
-        before = text[:shim]
-        self.assertIn('eq .machine_profile "mac-pro"', before)
-        # After the last mac-pro open before the shim, there must be no
-        # unmatched {{ end }} that would close the guard early.
-        last_guard = before.rfind('eq .machine_profile "mac-pro"')
-        self.assertGreater(last_guard, 0)
-        self.assertNotIn(
-            "moshi-hook-launch", text[text.find("{{ end -}}", last_guard) :]
-        )
 
 
 class NushellPath(unittest.TestCase):
