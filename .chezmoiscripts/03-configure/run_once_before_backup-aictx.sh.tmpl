@@ -1,0 +1,19 @@
+{{- if and (ne .chezmoi.os "windows") (index . "install_aictx" | default false) -}}
+#!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_before_backup-aictx.sh'
+# Back up any pre-external ~/.aictx directory once before chezmoi extracts the archive external.
+set -euo pipefail
+
+AICTX_DIR="{{ .chezmoi.destDir }}/.aictx"
+MARKER="${AICTX_DIR}/.external-migrated"
+
+if [[ -d "${AICTX_DIR}" && ! -L "${AICTX_DIR}" && ! -f "${MARKER}" ]]; then
+  BACKUP_DIR="${AICTX_DIR}.pre-external.$(date +%Y-%m-%d)"
+  if [[ -e "${BACKUP_DIR}" ]]; then
+    BACKUP_DIR="${AICTX_DIR}.pre-external.$(date +%Y-%m-%d-%H%M%S)"
+  fi
+  cp -a "${AICTX_DIR}" "${BACKUP_DIR}"
+  touch "${MARKER}"
+  echo "  📦 aictx: backed up pre-external ~/.aictx to ${BACKUP_DIR}"
+fi
+{{- end -}}

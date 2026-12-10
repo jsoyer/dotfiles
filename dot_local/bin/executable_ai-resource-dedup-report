@@ -1,26 +1,28 @@
 #!/usr/bin/env bash
-# Report duplicate AI resources between dot_claude and dot_aictx.
+# Report duplicate AI resources between dot_claude and ~/.aictx (jsoyer/aictx).
 
 set -euo pipefail
 
 SOURCE_DIR="${CHEZMOI_SOURCE_PATH:-${HOME}/.local/share/chezmoi}"
-if [[ ! -d "${SOURCE_DIR}/dot_claude" || ! -d "${SOURCE_DIR}/dot_aictx" ]]; then
+if [[ ! -d "${SOURCE_DIR}/dot_claude" ]]; then
     SOURCE_DIR="$(pwd)"
 fi
+AICTX_ROOT="${AICTX_DIR:-${HOME}/.aictx}"
 
-if [[ ! -d "${SOURCE_DIR}/dot_claude" || ! -d "${SOURCE_DIR}/dot_aictx" ]]; then
-    printf 'Could not find dot_claude and dot_aictx under %s\n' "${SOURCE_DIR}" >&2
+if [[ ! -d "${SOURCE_DIR}/dot_claude" || ! -d "${AICTX_ROOT}" ]]; then
+    printf 'Could not find dot_claude under %s or aictx dir under %s\n' "${SOURCE_DIR}" "${AICTX_ROOT}" >&2
     exit 1
 fi
 
 printf '# AI Resource Deduplication Report\n\n'
-printf 'Source: `%s`\n\n' "${SOURCE_DIR}"
+printf 'Claude source: `%s/dot_claude`\n' "${SOURCE_DIR}"
+printf 'aictx source: `%s`\n\n' "${AICTX_ROOT}"
 printf '| Category | Identical | Different | Claude only | aictx only |\n'
 printf '| --- | ---: | ---: | ---: | ---: |\n'
 
 for category in skills agents commands hooks rules; do
     claude_dir="${SOURCE_DIR}/dot_claude/${category}"
-    aictx_dir="${SOURCE_DIR}/dot_aictx/${category}"
+    aictx_dir="${AICTX_ROOT}/${category}"
     identical=0
     different=0
     claude_only=0

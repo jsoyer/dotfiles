@@ -945,10 +945,10 @@ class AlertConfig(FakeSecretRead, unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi required")
 class RenderedGenerators(unittest.TestCase):
-    def render(self, text, source):
+    def render(self, text, source, extra=""):
         config = source / "empty.toml"
         config.write_text("")
-        preamble = '{{ $_ := set . "machine_profile" "mac-personal" }}{{ $_ := set . "package_profile" "personal" }}{{ $_ := set .chezmoi "os" "darwin" }}'
+        preamble = '{{ $_ := set . "machine_profile" "mac-personal" }}{{ $_ := set . "package_profile" "personal" }}{{ $_ := set .chezmoi "os" "darwin" }}' + extra
         result = subprocess.run(
             [
                 "chezmoi",
@@ -980,12 +980,13 @@ class RenderedGenerators(unittest.TestCase):
             text = (
                 ROOT / ".chezmoiscripts/03-configure/run_onchange_build-aictx.sh.tmpl"
             ).read_text()
-            first = self.render(text, source)
+            enable = '{{ $_ := set . "install_aictx" true }}'
+            first = self.render(text, source, extra=enable)
             main.write_text("after")
-            second = self.render(text, source)
+            second = self.render(text, source, extra=enable)
             self.assertNotEqual(first, second)
             nested.write_text("nested changed")
-            self.assertNotEqual(second, self.render(text, source))
+            self.assertNotEqual(second, self.render(text, source, extra=enable))
             self.assertIn("--locked", first)
             self.assertIn("exit 1", first)
 

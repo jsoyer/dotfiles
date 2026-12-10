@@ -4,7 +4,7 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 
 ## Getting Started
 
-- **[ONBOARDING.md](ONBOARDING.md)** — Post-bootstrap setup, templates, profiles, AI skills (`dot_aictx/`), and secrets
+- **[ONBOARDING.md](ONBOARDING.md)** — Post-bootstrap setup, templates, profiles, AI skills (`jsoyer/aictx`), and secrets
 - **[QUICKREF.md](QUICKREF.md)** — Compact daily command cheat sheet
 - **[ALIASES.md](ALIASES.md)** — Full command aliases reference across shells
 
@@ -59,6 +59,6 @@ See [CHEZMOISCRIPTS.md](CHEZMOISCRIPTS.md) and [ARCHITECTURE.md#4-phase-lifecycl
 
 Package scope (`package_profile`) is independent of `machine_profile`. Shell aliases route package commands (`brew`, `apt`, `dnf`, `pacman`, `yay`, `rpm-ostree`, `flatpak`, `snap`, `apk`, `pkg`, `scoop`, `mise`) through wrappers in `dot_local/bin/` that update the host overlay manifest. See [PACKAGE_LAYERS.md](PACKAGE_LAYERS.md).
 
-### AI Resources (`dot_aictx/` & `dot_claude/`)
+### AI Resources (`jsoyer/aictx` & `dot_claude/`)
 
-Shared skills, agents, commands, rules, and hooks live in `dot_aictx/` (deployed to `~/.aictx/`) and `dot_claude/`. The Rust CLI `aictx` (`tools/aictx/`) manages per-CLI symlinks and runs automatically after `chezmoi apply` via `run_after_sync-aictx.sh`.
+Shared skills, agents, commands, rules, and hooks live in the external repo [`jsoyer/aictx`](https://github.com/jsoyer/aictx) (pulled opt-in to `~/.aictx/` via `.chezmoiexternal.toml.tmpl` when `install_aictx = true`) alongside Claude-specific files in `dot_claude/`. The Rust CLI `aictx` (`tools/aictx/`) manages per-CLI symlinks and runs after `chezmoi apply` via `run_after_sync-aictx.sh` when `install_aictx = true`.
