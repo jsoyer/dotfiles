@@ -239,7 +239,14 @@ KEY_OK, KEY_NOT_SIGNED_IN, KEY_MISSING, KEY_MALFORMED = "ok", "not-signed-in", "
 KEY_NEXT = ("overwrite the field public-key-%s in op://Infra/Fleet with the master's ssh-ed25519 "
             "public key (docs/FLEET.md, Key revocation)")
 SIGNIN_NEXT = "eval $(op signin)"
-CONNECT_NEXT = "secret-read --status, then secret-read --install-token connect"
+CONNECT_DIAGNOSTICS = {
+    "unreachable": ("the 1Password Connect probe failed",
+                    "secret-read --status, then check the Connect HTTPS endpoint over Tailscale"),
+    "auth": ("the 1Password Connect probe got HTTP 401 or 403",
+             "secret-read --status, then verify the Connect token and its vault access"),
+    "unconfigured": ("the 1Password Connect host or token is unconfigured or invalid",
+                     "secret-read --status"),
+}
 STATUS_TOKENS = {
     "backend": ("auto", "connect", "cloud", "unconfigured"),
     "connect": ("ok", "unreachable", "auth", "unconfigured"),
@@ -296,8 +303,8 @@ def op_preflight(env: Dict[str, str], run: Runner,
     if backend in ("auto", "connect") and st.get("connect") == "ok":
         return None
     if backend == "connect":
-        return ("the 1Password Connect server is %s" % st.get("connect", "in an unknown state"),
-                CONNECT_NEXT)
+        return CONNECT_DIAGNOSTICS.get(st.get("connect", ""),
+                                       ("the 1Password Connect status is unreadable", "secret-read --status"))
     mode = st.get("cloud", "none")
     if mode == "service-account":
         if st.get("token_service_account") == "present":
@@ -318,8 +325,9 @@ def op_preflight(env: Dict[str, str], run: Runner,
         cenv = _scrubbed(env)
         cenv["OP_BIOMETRIC_UNLOCK_ENABLED"] = "false"
         return _whoami(cenv, [op_bin, "whoami"])
-    if backend == "auto" and mode == "none" and st.get("connect") in ("unreachable", "auth"):
-        return ("the 1Password Connect server is %s and no cloud mode is set" % st["connect"], CONNECT_NEXT)
+    if backend == "auto" and st.get("connect") in ("unreachable", "auth"):
+        cause, next_step = CONNECT_DIAGNOSTICS[st["connect"]]
+        return (cause + " and no cloud mode is set", next_step)
     return ("no usable 1Password backend (connect %s, cloud %s)" % (st.get("connect", "?"), mode),
             "secret-read --status")
 
