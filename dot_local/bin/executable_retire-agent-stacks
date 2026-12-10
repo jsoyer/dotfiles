@@ -259,8 +259,16 @@ ${pending}"
   alert="${BIN}/agent-alert"
   [ -x "$alert" ] || alert="$(command -v agent-alert 2>/dev/null || true)"
   if [ -n "$alert" ]; then
-    "$alert" --category chezmoi --title "retire-agent-stacks: ${host}" "$msg" </dev/null >/dev/null 2>&1 \
-      || warn "agent-alert failed: message above stays in the log only."
+    rc=0
+    result="$("$alert" --report --category chezmoi --title "retire-agent-stacks: ${host}" "$msg" </dev/null 2>&1)" || rc=$?
+    result="${result##*$'\n'}"
+    if [[ "$rc" == 0 ]]; then result='alert result=ok backend=telegram reason=-'
+    elif ! [[ "$result" =~ ^alert\ result=fail\ backend=(none|telegram)\ reason=(no-backend|config-unreadable|network|http-[0-9]{3}|unknown)$ ]]; then
+      result='alert result=fail backend=unknown reason=unknown'
+    fi
+    warn "$result"
+  else
+    warn "alert result=fail backend=none reason=no-backend"
   fi
   [ -n "$failures" ] && exit 1
   exit 3
