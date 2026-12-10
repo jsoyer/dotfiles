@@ -63,7 +63,7 @@ clear_alert_state() {
 # Rate limit: one message per signature per 24 h (state: "<hash> <epoch>").
 notify_error() {
     local summary="$1" state sig now last_hash last_ts
-    command -v agent-alert >/dev/null 2>&1 || return 0
+    command -v agent-alert >/dev/null 2>&1 || { log "alert result=fail backend=none reason=no-backend"; return 0; }
     state="${CACHE_DIR}/last-alert"
     sig="$(alert_signature "${summary}")"
     [[ -n "${sig}" ]] || return 0
@@ -77,12 +77,18 @@ notify_error() {
         fi
     fi
     # --strict: a failed delivery exits 1, so only a sent alert starts the 24 h window.
-    if agent-alert --strict --category chezmoi --priority high \
-        --title "chezmoi-autoupdate error" -- "${summary}" >>"${LOG_FILE}" 2>&1; then
+    local result rc=0
+    result="$(agent-alert --strict --report --category chezmoi --priority high \
+        --title "chezmoi-autoupdate error" -- "${summary}" 2>&1)" || rc=$?
+    result="${result##*$'\n'}"
+    if [[ "$rc" == 0 ]]; then result='alert result=ok backend=telegram reason=-'
+    elif ! [[ "$result" =~ ^alert\ result=fail\ backend=(none|telegram)\ reason=(no-backend|config-unreadable|network|http-[0-9]{3}|unknown)$ ]]; then
+      result='alert result=fail backend=unknown reason=unknown'
+    fi
+    log "$result"
+    if [[ "$rc" == 0 ]]; then
         ( umask 077; printf '%s %s\n' "${sig}" "${now}" > "${state}" ) 2>/dev/null || true
         chmod 600 "${state}" 2>/dev/null || true
-    else
-        log "Phase D: agent-alert failed"
     fi
     return 0
 }

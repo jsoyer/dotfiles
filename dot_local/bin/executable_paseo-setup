@@ -292,8 +292,15 @@ STATE_DIR=/var/lib/paseo-health; mkdir -p "\$STATE_DIR"
 fails=0; [[ -r "\$STATE_DIR/fails" ]] && fails=\$(<"\$STATE_DIR/fails")
 notify() {
   logger -t paseo-health -p user.err "\$1: \$2"
-  [[ -x ${ALERT_BIN} ]] || return 0
-  ${ALERT_BIN} --title "\$1" --priority high --tags rotating_light "\$2" >/dev/null 2>&1 || true
+  [[ -x ${ALERT_BIN} ]] || { echo 'alert result=fail backend=none reason=no-backend' >&2; return 0; }
+  local result rc=0
+  result="\$(${ALERT_BIN} --title "\$1" --report --priority high --tags rotating_light "\$2" 2>&1)" || rc=\$?
+  result="\${result##*\$'\\n'}"
+  if [[ "\$rc" == 0 ]]; then result='alert result=ok backend=telegram reason=-'
+  elif ! [[ "\$result" =~ ^alert\\ result=fail\\ backend=(none|telegram)\\ reason=(no-backend|config-unreadable|network|http-[0-9]{3}|unknown)\$ ]]; then
+    result='alert result=fail backend=unknown reason=unknown'
+  fi
+  printf '%s\\n' "\$result" >&2
 }
 if curl -fsS -m 10 http://127.0.0.1:${PORT}/api/health >/dev/null 2>&1; then
   (( fails > 0 )) && logger -t paseo-health "Paseo answers again"
