@@ -13,12 +13,12 @@ This file documents tracked third-party or generated content that is not authore
 - Update command: `update-claude-upstream --check`, then `update-claude-upstream --update --dry-run`, then `update-claude-upstream --update` when ready.
 - Local patches: repository-specific RTK, Beads, and personal workflow instructions are tracked as normal commits under `dot_claude/`; see `docs/CLAUDE_LOCAL_PATCHES.md`.
 
-### `dot_aictx/`
+### `~/.aictx/` (`jsoyer/aictx`)
 
-- Purpose: AI resource cache deployed to `~/.aictx/` and linked into AI CLI config directories by `tools/aictx`.
-- Primary provenance index: `dot_aictx/dot_skill-lock.json` contains per-skill source names, source URLs, source types, install timestamps, and folder hashes where available.
-- Update command: use the maintained `aictx`/`cctx` workflow, typically `cctx plugin refresh`, resource install/update actions, then `chezmoi re-add ~/.aictx` for intentional cache changes.
-- Local patches: content may include curated local rules, commands, and workflow resources. Treat changes outside `dot_skill-lock.json` entries as local curation unless their source is documented in-file.
+- Purpose: AI resource cache pulled opt-in (`install_aictx = true`, non-Windows) as a pinned release tarball from https://github.com/jsoyer/aictx into `~/.aictx/` and linked into AI CLI config directories by `tools/aictx`.
+- Primary provenance index: `~/.aictx/.skill-lock.json` in `jsoyer/aictx` contains per-skill source names, source URLs, source types, install timestamps, and folder hashes where available.
+- Update command: update skills/resources in `jsoyer/aictx`, tag a release, and bump the pinned tag and SHA-256 checksum in `.chezmoiexternal.toml.tmpl`.
+- Local patches: curated local rules, commands, and workflow resources live in `jsoyer/aictx`; changes reach hosts only when the pinned tag in `.chezmoiexternal.toml.tmpl` is bumped.
 
 ## Binary Artifacts
 

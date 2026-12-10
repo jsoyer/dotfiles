@@ -39,7 +39,6 @@ PRIVATE_ALLOW = frozenset(
         "docs/GENERATED_CONFIG.md",
         "docs/ONBOARDING.md",
         "docs/SECRETS.md",
-        "dot_aictx/agents/dotfiles-engineer.md",
         "dot_config/isync/private_mbsyncrc.tmpl",
         "dot_config/msmtp/private_config.tmpl",
         "dot_config/nushell/config.nu",

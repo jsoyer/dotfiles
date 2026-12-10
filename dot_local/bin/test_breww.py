@@ -729,7 +729,7 @@ class SyncToGitStaging(unittest.TestCase):
         self.host.parent.mkdir(parents=True, exist_ok=True)
         self.host.write_text('cask "chatgpt"\n')
         self.base.write_text('brew "git"\n')
-        self.stray = self.tmp / "dot_aictx" / "skills" / "unrelated.md"
+        self.stray = self.tmp / "dot_config" / "aictx" / "unrelated.md"
         self.stray.parent.mkdir(parents=True, exist_ok=True)
         self.stray.write_text("pending work by something else\n")
 

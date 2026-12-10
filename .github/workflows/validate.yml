@@ -26,14 +26,6 @@ jobs:
         env:
           FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
-      - name: Prepare CI skill stubs
-        run: |
-          mkdir -p .agents/skills
-          if [[ -d dot_aictx/skills/find-skills ]]; then
-            rm -rf .agents/skills/find-skills
-            cp -R dot_aictx/skills/find-skills .agents/skills/
-          fi
-
       - name: Install chezmoi
         run: sh -c "$(curl -fsLS get.chezmoi.io)" -- -b /usr/local/bin
 
@@ -47,7 +39,9 @@ jobs:
         run: python3 scripts/test_nas_media_scope.py
 
       - name: Chezmoi consistency guards
-        run: python3 scripts/test_chezmoi_consistency.py
+        run: |
+          python3 scripts/test_chezmoi_consistency.py
+          python3 scripts/test_aictx_external.py
 
       - name: Chezmoi scripts never block an apply
         run: python3 scripts/test_chezmoi_scripts_nonblocking.py
@@ -135,6 +129,7 @@ jobs:
             machine_profile = "ubuntu-server"
             install_ocx   = false
             install_mas   = false
+            install_aictx = false
           [data.omarchy]
             override_shell = false
             override_nvim  = false
@@ -154,7 +149,7 @@ jobs:
               echo "$OUTPUT"
               ERRORS=$(( ERRORS + 1 ))
             fi
-          done < <(find . -name '*.tmpl' -not -path './.git/*' -not -path './dot_aictx/*' -not -name '.chezmoi.toml.tmpl' -not -name '.commit_message.tmpl')
+          done < <(find . -name '*.tmpl' -not -path './.git/*' -not -name '.chezmoi.toml.tmpl' -not -name '.commit_message.tmpl')
           echo "Template lint: $ERRORS errors"
           if [[ "$ERRORS" -gt 0 ]]; then
             exit 1
@@ -206,7 +201,7 @@ jobs:
         run: |
           PATTERNS="sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|xoxb-[0-9]{10,}|AKIA[0-9A-Z]{16}"
           FOUND=$(grep -rPl "$PATTERNS" --include='*.zsh' --include='*.bash' --include='*.toml' --include='*.json' --include='*.tmpl' . 2>/dev/null \
-            | grep -v '.git/' | grep -v 'README' | grep -v 'SKILL.md' | grep -v 'pre-commit' | grep -v 'dot_aictx/skills/' || true)
+            | grep -v '.git/' | grep -v 'README' | grep -v 'SKILL.md' | grep -v 'pre-commit' || true)
           if [[ -n "$FOUND" ]]; then
             echo "ERROR: Potential secrets found in:"
             echo "$FOUND"
@@ -224,7 +219,7 @@ jobs:
               echo "  FAIL: $f"
               ERRORS=$(( ERRORS + 1 ))
             fi
-          done < <(find . -name '*.json' -not -path './.git/*' -not -path './dot_aictx/skills/*')
+          done < <(find . -name '*.json' -not -path './.git/*')
           if [[ "$ERRORS" -gt 0 ]]; then
             echo "JSON validation: FAIL ($ERRORS errors)"
             exit 1
@@ -312,7 +307,7 @@ jobs:
             fi
           done < <(
             find . \( -name '*.sh' -o -name '*.bash' \) \
-              -not -path './.git/*' -not -path './dot_claude/*' -not -path './dot_aictx/skills/*' -not -path './dot_aictx/agents/*' 2>/dev/null
+              -not -path './.git/*' -not -path './dot_claude/*' 2>/dev/null
             # Only the first-line shebang counts — not a bash snippet embedded
             # in e.g. a Python script that emits a bash file (avoids SC1071).
             for f in $(find dot_local/bin -type f -not -name '*.tmpl' 2>/dev/null); do
