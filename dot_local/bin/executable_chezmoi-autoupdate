@@ -53,6 +53,69 @@ alert_signature() {
     fi
 }
 
+sha256_file() {
+    local path="$1"
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "${path}" | cut -d' ' -f1
+    else
+        sha256sum "${path}" | cut -d' ' -f1
+    fi
+}
+
+# Re-run `chezmoi init` non-interactively only when `.chezmoi.toml.tmpl` changed.
+maybe_init_chezmoi_config() {
+    local tmpl="${CHEZMOI_SOURCE}/.chezmoi.toml.tmpl"
+    [[ -f "${tmpl}" ]] || return 0
+    local state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/chezmoi-autoupdate"
+    local state_file="${state_dir}/config-template.sha256"
+    local current_hash previous_hash="" init_rc=0 tmp_file
+    current_hash="$(sha256_file "${tmpl}")"
+    [[ -n "${current_hash}" ]] || return 0
+    if [[ -r "${state_file}" ]]; then
+        read -r previous_hash < "${state_file}" || true
+    fi
+    if [[ "${current_hash}" == "${previous_hash}" ]]; then
+        return 0
+    fi
+    log "B1.5: .chezmoi.toml.tmpl changed; running chezmoi init --no-tty --promptDefaults"
+    timeout "${CHEZMOI_PHASE_TIMEOUT}s" chezmoi init --no-tty --promptDefaults >>"${LOG_FILE}" 2>&1 </dev/null || init_rc=$?
+    if [[ ${init_rc} -eq 0 ]]; then
+        mkdir -p -m 700 "${state_dir}" 2>/dev/null || true
+        tmp_file="${state_file}.tmp-$$"
+        if ( umask 077; printf '%s\n' "${current_hash}" > "${tmp_file}" ) 2>/dev/null \
+            && chmod 600 "${tmp_file}" 2>/dev/null \
+            && mv -f "${tmp_file}" "${state_file}" 2>/dev/null; then
+            log "B1.5: updated ${state_file}"
+        else
+            rm -f "${tmp_file}" 2>/dev/null || true
+            log_err "B1.5: failed to write ${state_file}"
+        fi
+    else
+        log_err "chezmoi init failed (exit ${init_rc}); continuing with plain apply"
+        ERRORS+=("B: chezmoi init failed (exit ${init_rc})")
+    fi
+    return 0
+}
+
+# Regenerate ~/.ssh/config when the 1Password SSH item(s) changed (no-op if unavailable).
+refresh_ssh_if_changed() {
+    local gen="" ssh_rc=0
+    if command -v dotfiles-generated-config >/dev/null 2>&1; then
+        gen="dotfiles-generated-config"
+    elif [[ -x "${HOME}/.local/bin/dotfiles-generated-config" ]]; then
+        gen="${HOME}/.local/bin/dotfiles-generated-config"
+    else
+        return 0
+    fi
+    log "B2.5: checking SSH configuration (ssh --if-changed)"
+    "${gen}" ssh --if-changed >>"${LOG_FILE}" 2>&1 </dev/null || ssh_rc=$?
+    if [[ ${ssh_rc} -ne 0 ]]; then
+        log_err "ssh --if-changed failed (exit ${ssh_rc}); existing SSH config kept"
+        ERRORS+=("B: ssh --if-changed exited with code ${ssh_rc}")
+    fi
+    return 0
+}
+
 # A successful run forgets the last alert so the next error alerts at once.
 clear_alert_state() {
     rm -f "${CACHE_DIR}/last-alert" 2>/dev/null || true
@@ -362,11 +425,15 @@ elif command -v chezmoi >/dev/null 2>&1; then
     timeout "${CHEZMOI_PHASE_TIMEOUT}s" git -C "${CHEZMOI_SOURCE}" pull --ff-only >>"${LOG_FILE}" 2>&1 </dev/null || UPDATE_EXIT=$?
 
     if [[ ${UPDATE_EXIT} -eq 0 ]]; then
+        maybe_init_chezmoi_config
         log "B2-preflight: checking sensitive targets"
         if preflight_sensitive_targets; then
             ensure_missing_parent_dirs
             log "B2: applying chezmoi changes"
             timeout "${CHEZMOI_PHASE_TIMEOUT}s" chezmoi apply --force --exclude dirs --no-tty --keep-going >>"${LOG_FILE}" 2>&1 </dev/null || UPDATE_EXIT=$?
+            if [[ ${UPDATE_EXIT} -eq 0 ]]; then
+                refresh_ssh_if_changed
+            fi
         else
             UPDATE_EXIT=1
         fi
