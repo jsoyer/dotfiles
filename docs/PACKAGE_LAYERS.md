@@ -1,7 +1,7 @@
 # Package layers
 
 For current implementation status and continuation notes, see
-[PACKAGE_LAYERS_HANDOFF.md](PACKAGE_LAYERS_HANDOFF.md).
+[PACKAGE_LAYERS_HANDOFF.md](archive/PACKAGE_LAYERS_HANDOFF.md).
 
 Package selection follows the three-part hierarchy you described:
 

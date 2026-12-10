@@ -1332,11 +1332,327 @@ The timer is `pct-snapshot-<id>.{service,timer}` (`Persistent=true`: a missed ru
 happens at boot) and runs a root-owned copy in `/usr/local/sbin`, not the
 chezmoi-managed one in root's home.
 
+## Script Catalog
+
+Entries below complete the `### <name>` catalog for scripts not already headed individually above (see the sections above for detailed usage and workflows).
+
+### agent-alert
+
+Backend-agnostic push alert sender (Telegram) for agent stacks, `agents-update`, and `chezmoi-autoupdate` (`--configure`, `--test`, `--strict`).
+
+### agent-host-setup
+
+Idempotent installer for the shared headless agent CLI mise set (`mise-agents.toml`) and `install-ai` handoff on T3 Code or Paseo hosts.
+
+### agentctl
+
+Unified lifecycle entry point (`install`, `configure`, `connect`, `hub`, `pair`, `status`, `update`, `uninstall`, `purge`) for hosted agent tools (`t3`, `paseo`, `moshi`, `herdr`).
+
+### agentsvc
+
+Service-level entry point for self-hosted agent stacks (`moshi`, `herdr`, `t3`, `paseo`, `livesync`).
+
+### apkw
+
+Native `apk` wrapper that tracks successful package changes in this machine's package layer via `package_layers.py`.
+
+### aptw
+
+Native `apt` wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
+
+### brew-deprecated
+
+List deprecated or disabled installed Homebrew formulae and casks.
+
+### brew-usage
+
+Estimate last usage of installed Homebrew formulae (Cellar binary atime) and casks (Spotlight `kMDItemLastUsedDate` / atime).
+
+### breww
+
+Smart Homebrew wrapper that updates the per-hostname `Brewfile_<hostname>` overlay (`installed - base - blacklist`) and syncs changes to Git without overwriting shared base Brewfiles.
+
+### chezmoi-autoupdate
+
+Scheduled auto-heal, `chezmoi update`, status JSON writer (`~/.cache/chezmoi-autoupdate/status.json`), and error-only desktop/`agent-alert` notifier.
+
+### chezmoi-state-backup
+
+Back up chezmoi state and age key into an age-encrypted archive (`--restore FILE` supported).
+
+### chezmoi-validate
+
+Post-apply validation check run by `chezmoi-autoupdate`; exits 0 on pass and non-zero with details on failure.
+
+### cmaudit
+
+Audit shell alias files (`~/.zsh/10-aliases.zsh`, `~/.bash/10-aliases.bash`) and report missing referenced commands.
+
+### cmaudit-packages
+
+Find installed Homebrew packages unused for 30+ days (`--days N`).
+
+### cmbench
+
+Benchmark interactive shell startup times across shells.
+
+### cmhealth
+
+Comprehensive chezmoi environment health check (`--quiet`).
+
+### cminventory
+
+Display local chezmoi auto-update status from `~/.cache/chezmoi-autoupdate/status.json`.
+
+### cmreload
+
+Reload shell configurations and running tmux sessions.
+
+### cmrollback
+
+Interactively roll back the chezmoi source repository to a previous commit.
+
+### cmwho
+
+Show who made the last push to the chezmoi source repository (`git log -1`).
+
+### config-search
+
+FZF-powered search across configuration files in `$XDG_CONFIG_HOME` (`~/.config`).
+
+### connect-enroll
+
+Interactively provision fleet hosts with per-host 1Password Connect tokens (`op connect token create` piped to `secret-read --install-token connect`) and `op_connect_host` in `chezmoi.toml`.
+
+### cursor-uninstall
+
+Remove retired `cursor-agent` and `cursor-worker` units, binaries, and store (preserving Cursor IDE and config unless `--purge`).
+
+### dnfw
+
+Native `dnf` wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
+
+### dotfiles-generated-config
+
+Atomically generate SSH configuration, shell secrets, and `agent-alert` config from 1Password without losing previous files on failure.
+
+### flatpakw
+
+Native `flatpak` wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
+
+### fleet
+
+Wrapper for the fleet-updates system (`ping`, `check`, `up`, `reboot`, `report`, `packages`, `hold`/`unhold`, `pin-keys`, `package-send`/`package-receive`).
+
+### happy-uninstall
+
+Remove retired Happy Agent from the machine while keeping shared `agent-alert` files and preserving user data unless `--purge`.
+
+### herdr-setup
+
+Idempotently install herdr (Homebrew on macOS, official installer on Linux) and enable its Linux daily update timer.
+
+### herdr-uninstall
+
+Stop the auto-daemonized herdr server and remove its binary (and Homebrew formula on macOS).
+
+### install-ai
+
+Idempotently install the seven mandatory AI CLIs (`claude`, `copilot-cli`, `codex`, `grok`, `pi`, `omp`, `agy`) using each tool's official channel.
+
+### install-docker
+
+Idempotently install the platform-appropriate container engine (Colima on macOS, Docker Engine on Debian/Ubuntu/RPi, Docker on Arch/OmArchy, Podman on Fedora).
+
+### livesync
+
+Instance-aware, lock-protected wrapper around the Self-hosted LiveSync CLI payload that blocks destructive commands and confines writes.
+
+### livesync-settings
+
+Generate (`render --from-op` / `--from-stdin`), check, and migrate per-vault LiveSync CLI `settings.json` (`0600`).
+
+### livesync-setup
+
+Per-vault instance installer (`--mode cli|daemon`, `--check`, `--reset-partial`) for the Self-hosted LiveSync CLI.
+
+### livesync-uninstall
+
+Remove a LiveSync CLI vault instance (or whole host via `--all`) and write opt-out markers without touching the vault directory.
+
+### livesync-update
+
+Build the pinned `livesync-cli` release from `pin.env`, test it, and atomically switch `current` (or push to receivers).
+
+### masw
+
+`mas` wrapper that keeps per-host `Brewfile_<hostname>` overlay `mas` entries in sync without modifying base Brewfiles.
+
+### mcp-add
+
+Register a tailnet Streamable HTTP + Bearer MCP server across every AI agent config in `$HOME`, using `MCP_<NAME>_TOKEN` env refs (or literal key for Cursor).
+
+### mcp-health
+
+Check MCP server health across configured environment variables and HTTP endpoints.
+
+### mise-java-macos-link
+
+Expose mise-installed JDKs to macOS by maintaining `mise-*.jdk` symlinks in `/Library/Java/JavaVirtualMachines`.
+
+### moshi-hook-launch
+
+Resolve the `moshi-hook` binary location on macOS (Apple Silicon, Intel, or `~/.local/bin`) and run `serve` for launchd.
+
+### moshi-uninstall
+
+Remove Moshi services, binaries, hooks, brew package/tap, and unit/plist files (keeping config/state unless `--purge`).
+
+### nuke
+
+Interactive factory-reset kill switch for dotfiles, Homebrew, caches, and home directory (rendered from `executable_nuke.tmpl`, requires typing `NUKE`).
+
+### obsidian-update
+
+Nightly updater for the Obsidian CLI (`obsidian-headless`, `ob`) via mise or npm and global `obsidianmd/obsidian-skills`.
+
+### orca-uninstall
+
+Remove retired Orca components from the machine while keeping shared `agent-alert` config and user config unless `--purge`.
+
+### ostreew
+
+Native `rpm-ostree` wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
+
+### package-plan
+
+Inspect layered package selections and previews without installing anything (Windows PowerShell wrapper: `package-plan.ps1`).
+
+### pacmanw
+
+Native `pacman` wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
+
+### paseo-hub
+
+Link, inspect, or disconnect this machine's Paseo daemon from a Paseo Hub (`status`, `connect`, `disconnect`).
+
+### paseo-pair
+
+Interactive pass-through to `paseo daemon pair` (`--relay` supported) run as the Paseo service user.
+
+### paseo-setup
+
+Idempotently configure a Linux host as an always-on, tailnet-only Paseo server (`config.json`, `paseo-firewall.service`, `paseo.service`, `paseo-health.timer`).
+
+### paseo-uninstall
+
+Remove Paseo systemd units, nftables firewall guard, and `/usr/local/sbin/paseo-health` on Linux (or note macOS cask), optionally purging `~/.paseo`.
+
+### paseo-version
+
+Read-only display of the installed Paseo CLI version, mise version request, and latest published `@getpaseo/cli`.
+
+### pkgw
+
+Native FreeBSD `pkg` wrapper that tracks successful package changes in this machine's layer via `package_layers.py`.
+
+### proxmox-mcp-add
+
+Thin wrapper around `mcp-add` that registers the tailnet `proxmox` MCP server across all AI agent configs in `$HOME`.
+
+### retire-agent-stacks
+
+Remove retired `cursor-agent`/`cursor-worker`, Orca, and Happy artifacts from Linux and macOS hosts (run on apply via `run_onchange_after_20-retire-agent-stacks`).
+
+### scoopw
+
+Unix launcher for `scoopw.ps1`, the Scoop wrapper that tracks changes in the machine's layer.
+
+### secret-age
+
+Check the age of SSH keys, age keys, and tokens and warn when older than threshold (`--days N`, default 90).
+
+### secret-read
+
+Single 1Password read entry point for automation (`connect`, `cloud`, or `auto` backends), refusing the admin vault and never printing values to argv/journal.
+
+### snapw
+
+Native `snap` wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
+
+### sysup
+
+Unified system updater (OS packages, Flatpak, Homebrew, OMZ, AI CLIs, mise, herdr) ending with `sysup-os-check` (`--reboot` optional).
+
+### sysup-os-check
+
+Notify-only check for a newer OS major/feature release called at the end of `sysup`; never installs or prompts (Windows counterpart: `sysup-os-check.ps1`).
+
+### t3-connect
+
+Enable or inspect (`--status`, `--unlink`) the upstream T3 Connect link (`t3 up --connect`) for a T3 Code host.
+
+### t3-health
+
+Watch user-scope `t3code.service`, `t3 status`, listening port, and restart deltas, pushing failures via `agent-alert`.
+
+### t3-install
+
+Install only the upstream T3 Code CLI in `~/.local/bin` without creating the service or linking T3 Connect (`--dry-run` supported).
+
+### t3-pair
+
+Interactive pass-through to `t3 pair` (`--tailscale`, `--status`) for pairing clients with the local T3 Code server.
+
+### t3-setup
+
+Configure T3 Code as a headless systemd user service (`~/.t3/service.env`, linger, `t3-health.timer`, `zz-user-path.conf`, OpenCode v2 binary path).
+
+### t3-uninstall
+
+Remove T3 Code monitoring/updater units, `t3 service uninstall`, and `t3 uninstall` on Linux (keeping `~/.t3` unless `--purge`).
+
+### t3-version
+
+Read-only display of the installed T3 Code version, running service version, and whether a restart is pending.
+
+### tldoctor
+
+Read-only health check for the local TeX Live installation.
+
+### update-moshi
+
+Update `moshi-hook` (`moshi-hook update` or `brew upgrade`), verify it responds, restart the service on version change, and roll back on failure.
+
+### update-paseo
+
+Thin wrapper over `agents-update` that adds `--restart-on paseo=paseo.service` for manual Paseo CLI updates.
+
+### update-t3
+
+Update T3 Code via `t3 update --yes`, restart `t3code.service` if the version changed, and smoke-test with `t3-health`.
+
+### vault-git-backup
+
+Commit-only GitHub backup of a LiveSync vault (`init`, `run`, `--install-timer`, `--readonly-clone`) that never writes to the vault directory.
+
+### vault-reorg
+
+Safely reorganize a Git-tracked Obsidian vault on a branch (`start`, `mv`, `check`, `status`, `abort`, `finish`), rewriting broken links on `mv`.
+
+### yayw
+
+Native `yay` (AUR) wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
+
+### zsh-profiler
+
+Measure per-file startup time for zsh configuration files.
+
 ## Related Documentation
 
-- [RUNBOOK.md](../docs/RUNBOOK.md#script-reference) — Script reference
-- [ARCHITECTURE.md](../docs/ARCHITECTURE.md#package-management) — Package management system
-- [ONBOARDING.md](../docs/ONBOARDING.md#working-with-ai-agents-and-skills) — Adding custom agents and skills
+- [RUNBOOK.md](../../docs/RUNBOOK.md#script-reference) — Script reference
+- [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#package-management) — Package management system
+- [ONBOARDING.md](../../docs/ONBOARDING.md#working-with-ai-agents-and-skills) — Adding custom agents and skills
 
 ## Example Workflows
 
