@@ -2,6 +2,22 @@
 
 This repository is the source of truth for chezmoi-managed dotfiles. Keep it focused on declarative configuration and small source tools. Generated, downloaded, compiled, and runtime state should either be ignored or have explicit provenance.
 
+## Error messages
+
+Write failures to stderr as `<tool>: <what failed>: <cause>. Next: <command>`.
+Name the affected item and a command the operator can run to diagnose or fix it.
+When the evidence is inconclusive, say so and give the diagnostic command.
+
+The Brew bundle installer names the selected manifest for a missing formula.
+An unrecognized failure keeps the apply pending for retry. Sysup continues independent
+updates and returns a failing status after a failed upgrade.
+
+Capture alert diagnostics in memory. Write only
+`alert result=ok|fail backend=<name> reason=<class>` to the caller's log or journal.
+Reasons for failure are `network`, `http-<code>`, `no-backend`, `config-unreadable`
+and `unknown`. Successful delivery uses `reason=-`. Raw diagnostics can contain
+credentials. Run `agent-alert --test` to check delivery.
+
 ## Repository Layers
 
 - Dotfiles: shell, terminal, editor, tmux, zellij, OS-specific config.

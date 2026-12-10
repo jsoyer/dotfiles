@@ -240,6 +240,18 @@ class AgentAlert(SandboxCase):
         self.assertEqual(sb.run("agent-alert", "--strict", "msg").returncode, 1)
         self.assertEqual(sb.run("agent-alert", "--test").returncode, 1)
 
+    def test_report_classifies_delivery(self):
+        for config, env, code, fields in [
+            (TG_CONF, {}, 0, "ok backend=telegram reason=-"),
+            (TG_CONF, {"TG_SEQ": "503"}, 1, "fail backend=telegram reason=http-503"),
+            (TG_CONF, {"CURL_RC": "7"}, 1, "fail backend=telegram reason=network"),
+            ('ALERT_BACKEND="none"\n', {}, 1, "fail backend=none reason=no-backend"),
+        ]:
+            with self.subTest(fields=fields):
+                run = self.box(config, env=env).run("agent-alert", "--report", "message")
+                self.assertEqual(run.returncode, code)
+                self.assertEqual(run.stderr.splitlines()[-1], "alert result=" + fields)
+
     def test_test_mode_reports_backend_without_secrets(self):
         sb = self.box(
             'ALERT_BACKEND="telegram"\nALERT_TELEGRAM_BOT_TOKEN="%s"\n'

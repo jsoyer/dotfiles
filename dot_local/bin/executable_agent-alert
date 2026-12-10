@@ -6,6 +6,7 @@
 #
 # Usage:
 #   agent-alert [--category C] [--title T] [--priority low|default|high] [--tags a,b] [--strict] "message"
+#   --report makes sends strict and appends a classified result for callers capturing stderr.
 #   echo "message" | agent-alert --title T      message from stdin when no argument
 #   agent-alert --configure [--system]          write the config (0600), prompts, secrets via read -s
 #   agent-alert --test [--category C]           send a test alert, one status line per backend (exit 1 on failure)
@@ -42,6 +43,7 @@
 #
 set -uo pipefail
 
+REPORT=0
 CATEGORIES="fleet agents chezmoi media livesync"
 TITLE="alert"; PRIO="default"; TAGS=""; STRICT=0; MSG=""; ACTION="send"; SYSTEM=0; CATEGORY="agents"
 usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; }
@@ -54,6 +56,7 @@ while [[ $# -gt 0 ]]; do
     --tags)      TAGS="${2:?tags missing}"; shift ;;
     --category)  CATEGORY="${2:?category missing}"; shift ;;
     --strict)    STRICT=1 ;;
+    --report)    REPORT=1; STRICT=1 ;;
     --configure) ACTION="configure" ;;
     --system)    SYSTEM=1 ;;
     --test)      ACTION="test" ;;
@@ -175,6 +178,7 @@ tg_post() {
   } | curl -sS --max-time 10 -o "$RESPFILE" -w '%{http_code}' --config - 2>/dev/null
 }
 
+SEND_REASON=unknown
 send_telegram() {
   local urgent="" code rc
   if [[ -z "$TG_TOKEN" || -z "$TG_CHAT" ]]; then
@@ -191,6 +195,10 @@ send_telegram() {
     code="$(tg_post "" "$TGFILE2")"; rc=$?
     [[ $rc -eq 0 && "$code" == 200 ]] && return 0
   fi
+  case "$rc" in
+    0) [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] && SEND_REASON="http-$code" ;;
+    5|6|7|28|35|52|55|56) SEND_REASON=network ;;
+  esac
   return 1
 }
 
@@ -246,6 +254,11 @@ elif [[ -z "$MSG" && ! -t 0 ]]; then
 fi
 [[ -n "$MSG" ]] || { warn "no message (argument or stdin)"; exit 2; }
 
+# Callers capture stderr and accept only the fixed status line on its last line.
+report() {
+  [[ "$REPORT" != 1 ]] || printf 'alert result=%s backend=%s reason=%s\n' "$1" "$2" "$3" >&2
+}
+
 load_conf || true
 BACKEND="${ALERT_BACKEND:-}"
 if [[ -z "$BACKEND" ]]; then
@@ -275,6 +288,7 @@ if [[ -z "$BLIST" ]]; then
   # (or for nothing usable) gets a loud ERROR in the journal.
   if [[ "$UNKNOWN" -eq 1 || "$LEGACY" -eq 1 ]]; then
     warn "ERROR: no usable alert backend (config=${CONF_USED:-$LEGACY_CONF}), alert NOT delivered; run: agent-alert --configure (or sudo agent-alert --configure --system)"
+    report fail none no-backend
     [[ "$STRICT" -eq 1 ]] && exit 1
     exit 0
   fi
@@ -282,14 +296,16 @@ if [[ -z "$BLIST" ]]; then
   # chezmoi-autoupdate next to the root-only /etc/agent-alert.conf).
   if [[ -z "$CONF_USED" && -n "$UNREADABLE" ]]; then
     warn "ERROR: ${UNREADABLE} not readable by ${USER:-$(id -un 2>/dev/null)}, alert NOT delivered; user callers need ~/.config/agent-alert.conf: run dotfiles-generated-config alert (1Password) or agent-alert --configure"
+    report fail none config-unreadable
     [[ "$STRICT" -eq 1 ]] && exit 1
     exit 0
   fi
+  if [[ "$REPORT" == 1 ]]; then report fail none no-backend; exit 1; fi
   [[ "$ACTION" == "test" ]] && warn "backend=none config=${CONF_USED:-none} nothing was sent"
   exit 0
 fi
 
-command -v curl >/dev/null 2>&1 || { warn "curl not found"; [[ "$STRICT" -eq 1 ]] && exit 1; exit 0; }
+command -v curl >/dev/null 2>&1 || { warn "curl not found"; report fail telegram unknown; [[ "$STRICT" -eq 1 ]] && exit 1; exit 0; }
 TGFILE="$(mktemp)"; chmod 600 "$TGFILE"
 TGFILE2="$(mktemp)"; chmod 600 "$TGFILE2"
 RESPFILE="$(mktemp)"; chmod 600 "$RESPFILE"
@@ -310,5 +326,6 @@ for b in $BLIST; do
   fi
 done
 [[ "$UNKNOWN" -eq 1 ]] && FAILED=1
+if [[ "$FAILED" == 1 ]]; then report fail telegram "$SEND_REASON"; else report ok telegram -; fi
 [[ "$FAILED" -eq 1 && "$STRICT" -eq 1 ]] && exit 1
 exit 0

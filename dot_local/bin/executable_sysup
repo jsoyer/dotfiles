@@ -283,6 +283,30 @@ _update_herdr_if_present() {
   fi
 }
 
+# Keep each upgrade failure sticky while giving the same diagnosis as chezmoi.
+_sysup_brew() (
+  local output status classifier manifest
+  output="$(mktemp)" || return 1
+  trap 'rm -f "$output"' EXIT
+  "$@" 2>&1 | tee "$output"
+  status=("${PIPESTATUS[@]}")
+  [[ "${status[1]}" == 0 ]] || return 1
+  [[ "${status[0]}" != 0 ]] || return 0
+  classifier="$(dirname "${BASH_SOURCE[0]:-$0}")/brew-bundle-classify.py"
+  if [[ -f "$classifier" ]]; then
+    local manifests=()
+    if command -v package-plan >/dev/null; then
+      while IFS= read -r manifest; do
+        [[ ! -f "$manifest" ]] || manifests+=("$manifest")
+      done < <(package-plan files --manager brew)
+    fi
+    python3 "$classifier" --upgrade "${status[0]}" ${manifests[@]+"${manifests[@]}"} < "$output"
+  else
+    printf 'sysup: %s failed: other brew failure. Next: brew doctor\n' "$*" >&2
+  fi
+  return 1
+)
+
 # `sysup --reboot`: reboot after successful updates. Fedora desktop/server stage
 # the dnf upgrade offline; other host platforms use their native reboot command.
 # Exit status: non-zero when an OS, Homebrew, App Store or mise update failed
@@ -306,13 +330,13 @@ sysup() {
   case "$os" in
     darwin)
       _update_mise_if_present || _sysup_rc=1
-      breww upgrade || _sysup_rc=1       # was alias bup
+      _sysup_brew breww upgrade || _sysup_rc=1       # was alias bup
       # Intel Macs: brew skips every unbottled upgrade; point at the ones mise
       # can install prebuilt instead (cached for a week, see misew).
       if [[ "$(uname -m)" == x86_64 ]] && command -v misew &>/dev/null; then
         misew suggest || true
       fi
-      breww cu -a || _sysup_rc=1         # was alias bcu (brew-cask-upgrade)
+      _sysup_brew breww cu -a || _sysup_rc=1         # was alias bcu (brew-cask-upgrade)
       if command -v mas &>/dev/null; then
         echo "📱 Updating App Store apps..."
         mas upgrade || _sysup_rc=1
@@ -413,9 +437,9 @@ sysup() {
         eval "$(brew shellenv)"
         echo "🍺 Updating Linuxbrew packages..."
         if command -v breww &>/dev/null; then
-          breww upgrade || _sysup_rc=1
+          _sysup_brew breww upgrade || _sysup_rc=1
         else
-          brew update && brew upgrade || _sysup_rc=1
+          _sysup_brew brew update && _sysup_brew brew upgrade || _sysup_rc=1
         fi
         # --prune=all removes ALL cached downloads (not just those older than 120
         # days), -s also clears the download cache itself. On a Pi with a small

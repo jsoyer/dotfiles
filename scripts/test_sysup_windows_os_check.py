@@ -35,9 +35,7 @@ class SysupWindowsBranchTest(unittest.TestCase):
             f.chmod(0o755)
         # Run the real script but pretend to be on msys.
         self.script = self.tmp / "sysup"
-        self.script.write_text(
-            SYSUP.read_text().replace('case "$OSTYPE" in', 'case "msys" in', 1)
-        )
+        self.script.write_text("OSTYPE=msys\n" + SYSUP.read_text())
 
     def run_sysup(self, **env):
         e = {k: v for k, v in os.environ.items() if not k.startswith("SYSUP_")}

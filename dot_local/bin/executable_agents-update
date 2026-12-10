@@ -105,8 +105,18 @@ usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; }
 notify() {  # notify <urgent|default|low> <title> <body>
   local prio="$1"
   [[ "$prio" == urgent ]] && prio=high
-  "$ALERT_BIN" --title "$2" --priority "$prio" --tags robot "$3" >/dev/null 2>&1 \
-    || warn "agent-alert: failed to send"
+  if ! command -v "$ALERT_BIN" >/dev/null; then
+    printf '%s\n' 'alert result=fail backend=none reason=no-backend' >&2
+    return 0
+  fi
+  local result rc=0
+  result="$("$ALERT_BIN" --title "$2" --report --priority "$prio" --tags robot "$3" 2>&1)" || rc=$?
+  result="${result##*$'\n'}"
+  if [[ "$rc" == 0 ]]; then result='alert result=ok backend=telegram reason=-'
+  elif ! [[ "$result" =~ ^alert\ result=fail\ backend=(none|telegram)\ reason=(no-backend|config-unreadable|network|http-[0-9]{3}|unknown)$ ]]; then
+    result='alert result=fail backend=unknown reason=unknown'
+  fi
+  printf '%s\n' "$result" >&2
 }
 
 # --- Timer installation (needs root) ------------------------------------------

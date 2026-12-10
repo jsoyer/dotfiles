@@ -83,7 +83,16 @@ alert() {
   bin="$(command -v agent-alert 2>/dev/null || true)"
   [ -n "$bin" ] || bin="$(dirname "$(real_path "$0")")/agent-alert"
   if [ -x "$bin" ]; then
-    "$bin" --category livesync --title "vault-git-backup $HOST" --priority high "$*" >/dev/null 2>&1 || true
+    local result rc=0
+    result="$("$bin" --category livesync --title "vault-git-backup $HOST" --priority high --report "$*" 2>&1)" || rc=$?
+    result="${result##*$'\n'}"
+    if [[ "$rc" == 0 ]]; then result='alert result=ok backend=telegram reason=-'
+    elif ! [[ "$result" =~ ^alert\ result=fail\ backend=(none|telegram)\ reason=(no-backend|config-unreadable|network|http-[0-9]{3}|unknown)$ ]]; then
+      result='alert result=fail backend=unknown reason=unknown'
+    fi
+    log "$result"; printf '%s\n' "$result" >&2
+  else
+    err "alert result=fail backend=none reason=no-backend"
   fi
 }
 

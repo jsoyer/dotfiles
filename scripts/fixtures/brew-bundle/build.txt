@@ -1,0 +1,4 @@
+==> false
+Report this issue to the cleanup-fixtures/homebrew-test tap.
+Installing cleanup-fixtures/test/broken-build has failed!
+`brew bundle` failed! 1 Brewfile dependency failed to install
