@@ -56,27 +56,116 @@ while [[ $# -gt 0 ]]; do
 done
 
 run_installer() {
-  # $1 label, $2 shell command (one-liner, shown verbatim in --dry-run)
+  # $1 label, $2 shell command (one-liner, shown verbatim in --dry-run), $3 optional PATH
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '  %s+%s %s\n' "$c_y" "$c_0" "$2"
     return 0
   fi
-  bash -c "$2" || { warn "$1: installer failed"; return 1; }
+  PATH="${3:-$PATH}" bash -c "$2" || { warn "$1: installer failed"; return 1; }
 }
 
 # --- Per-CLI presence probes ---------------------------------------------------
+# A CLI is present only when SOME copy on PATH comes from its official channel.
+# Copies from an old channel (mise shims/installs, npm global, brew leftovers)
+# count as missing, so the native installer really runs; a broken copy ahead of
+# a working one never hides it (see first_hit/good_hit and the status table).
 # grok: NEVER probe `agent` on PATH — cursor-agent used to own that name (it
 # caused the cursor-worker crash-loop). The Grok CLI home is authoritative.
-has_claude()  { command -v claude       >/dev/null 2>&1; }
-has_copilot() { command -v copilot-cli  >/dev/null 2>&1 || command -v copilot >/dev/null 2>&1; }
-# codex must be the official standalone (installer drops it in ~/.local/bin).
-# An npm copy (the old Brewfile channel) counts as "missing" so the install
-# step runs after migrate_codex clears it.
-has_codex() {
-  local tgt
-  command -v codex >/dev/null 2>&1 || return 1
-  tgt="$(readlink -f "$(command -v codex)" 2>/dev/null || true)"
-  [[ "$tgt" != *"node_modules/@openai/codex"* ]]
+
+# Every executable <name> on PATH, in PATH order.
+path_hits() {
+  local IFS=: d n
+  for n in "$@"; do
+    for d in $PATH; do
+      [[ -n "$d" && -f "$d/$n" && -x "$d/$n" ]] && printf '%s\n' "${d%/}/$n"
+    done
+  done
+}
+
+# A path (or its resolved target) living in mise's shims/ or installs/.
+in_mise() {
+  local p="${1:-}" d="${MISE_DATA_DIR:-$HOME/.local/share/mise}"
+  d="${d%/}"
+  case "$p" in
+    */mise/shims/*|*/mise/installs/*|"$d"/shims/*|"$d"/installs/*) return 0 ;;
+  esac
+  return 1
+}
+
+BREW_PREFIX_CACHE=""
+brew_prefix() {
+  [[ -n "$BREW_PREFIX_CACHE" ]] || BREW_PREFIX_CACHE="$(brew --prefix 2>/dev/null || echo none)"
+  [[ "$BREW_PREFIX_CACHE" == none ]] || printf '%s' "$BREW_PREFIX_CACHE"
+}
+
+# old_channel CLI PATH: 0 when this copy is NOT the official channel's.
+old_channel() {
+  local cli="$1" p="$2" tgt bp
+  tgt="$(readlink -f "$p" 2>/dev/null || true)"
+  in_mise "$p" && return 0
+  in_mise "$tgt" && return 0
+  case "$cli" in
+    claude)  # old npm channel (@anthropic-ai/claude-code): broken without its native binary
+      [[ "$tgt" == *node_modules/@anthropic-ai/claude-code* || "$p" == "$HOME/.npm-global/"* ]] && return 0 ;;
+    codex)   # npm copy = the old Brewfile channel
+      [[ "$tgt" == *node_modules/@openai/codex* ]] && return 0 ;;
+    pi)      # old scope @mariozechner, or a Brewfile leftover (field fix on diabolo)
+      [[ "$tgt" == *"@mariozechner/pi-coding-agent"* ]] && return 0
+      bp="$(brew_prefix)"; [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 0 ;;
+    omp|agy) # macOS: Homebrew is the channel; elsewhere a Linuxbrew copy is old
+      [[ "$(uname -s)" == "Darwin" ]] && return 1
+      bp="$(brew_prefix)"; [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 0 ;;
+  esac
+  return 1
+}
+
+first_hit() { path_hits "$@" | head -1; }
+
+# First copy of CLI (binary names $2...) that is not from an old channel.
+good_hit() {
+  local cli="$1" p; shift
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    old_channel "$cli" "$p" || { printf '%s\n' "$p"; return 0; }
+  done <<EOT
+$(path_hits "$@")
+EOT
+  return 0
+}
+
+has_copy() { [[ -n "$(good_hit "$@")" ]]; }
+has_claude()  { has_copy claude claude; }
+has_copilot() { has_copy copilot copilot-cli copilot; }
+has_codex()   { has_copy codex codex; }
+has_grok()    { [[ -x "$HOME/.grok/bin/agent" ]]; }
+has_pi()      { has_copy pi pi; }
+has_omp()     { has_copy omp omp; }
+has_agy()     { has_copy agy agy; }
+
+# Bounded --version probe (coreutils timeout where it exists).
+answers() {
+  if command -v timeout >/dev/null 2>&1; then timeout 20 "$1" --version >/dev/null 2>&1
+  else "$1" --version >/dev/null 2>&1; fi
+}
+
+# The old npm channel of claude: remove it only once the native copy answers
+# --version, so the host is never left without a working claude.
+finish_claude() {
+  local native
+  command -v npm >/dev/null 2>&1 || return 0
+  npm ls -g @anthropic-ai/claude-code >/dev/null 2>&1 || return 0
+  native="$(good_hit claude claude)"
+  if [[ -z "$native" ]] || ! answers "$native"; then
+    warn "claude: npm copy (old channel) kept: the native copy ${native:-<none>} does not answer --version yet."
+    return 0
+  fi
+  log "claude: native copy ${native} answers --version — uninstalling the npm copy (old channel)…"
+  [[ "$DRY_RUN" -eq 1 ]] && return 0
+  if ! npm uninstall -g @anthropic-ai/claude-code >/dev/null 2>&1; then
+    warn "claude: npm uninstall -g @anthropic-ai/claude-code failed — run it by hand."
+    missing=$((missing+1))
+  fi
+  hash -r
 }
 
 migrate_codex() {
@@ -85,24 +174,6 @@ migrate_codex() {
     [[ "$DRY_RUN" -eq 1 ]] || npm uninstall -g @openai/codex >/dev/null 2>&1 || true
   fi
 }
-has_grok()    { [[ -x "$HOME/.grok/bin/agent" ]]; }
-# pi must be the CURRENT npm scope (@earendil-works). The Brewfiles used to
-# install the old @mariozechner scope; its bin link occupies ~/.npm-global/bin/pi
-# and makes the official installer fail with EEXIST. An old-scope pi counts as
-# "missing" so the install step runs (after migrate_pi clears the way).
-has_pi() {
-  local tgt bp
-  command -v pi >/dev/null 2>&1 || return 1
-  tgt="$(readlink -f "$(command -v pi)" 2>/dev/null || true)"
-  [[ "$tgt" == *"@mariozechner/pi-coding-agent"* ]] && return 1
-  # A pi living under the brew prefix is a Brewfile leftover, not the official
-  # install — it shadows or blocks the pi.dev installer. Field-verified on
-  # diabolo: `rm -f /home/linuxbrew/.linuxbrew/bin/pi` was the actual fix.
-  bp="$(brew --prefix 2>/dev/null || true)"
-  [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 1
-  return 0
-}
-
 # Clear the old scope and any orphaned bin link before the pi.dev installer runs.
 migrate_pi() {
   if npm ls -g @mariozechner/pi-coding-agent >/dev/null 2>&1; then
@@ -126,21 +197,6 @@ migrate_pi() {
   fi
 }
 
-# omp (omp.sh / can1357/oh-my-pi). Binary is `omp`, never `pi` — the npm
-# package is @oh-my-pi/pi-coding-agent for historical reasons only.
-# macOS: Homebrew is the channel (can1357/tap/omp); leave it alone.
-# Linux and the rest: official curl|sh. A Linuxbrew copy counts as missing
-# so migrate_omp clears it before the installer runs.
-has_omp() {
-  local tgt bp
-  command -v omp >/dev/null 2>&1 || return 1
-  [[ "$(uname -s)" == "Darwin" ]] && return 0
-  tgt="$(readlink -f "$(command -v omp)" 2>/dev/null || true)"
-  bp="$(brew --prefix 2>/dev/null || true)"
-  [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 1
-  return 0
-}
-
 migrate_omp() {
   [[ "$(uname -s)" == "Darwin" ]] && return 0
   if ! command -v brew >/dev/null 2>&1; then
@@ -161,21 +217,6 @@ migrate_omp() {
   fi
 }
 
-# agy (Antigravity CLI). macOS: the Homebrew cask antigravity-cli is the
-# channel (bup upgrades it); leave it alone. Linux: the official installer
-# (~/.local/bin/agy, self-updating). A Linuxbrew cask copy counts as missing
-# so migrate_agy clears it — the installer exits early while any agy exists
-# at its target, and a brew copy on PATH would shadow the official one.
-has_agy() {
-  local tgt bp
-  command -v agy >/dev/null 2>&1 || return 1
-  [[ "$(uname -s)" == "Darwin" ]] && return 0
-  tgt="$(readlink -f "$(command -v agy)" 2>/dev/null || true)"
-  bp="$(brew --prefix 2>/dev/null || true)"
-  [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 1
-  return 0
-}
-
 migrate_agy() {
   [[ "$(uname -s)" == "Darwin" ]] && return 0
   command -v brew >/dev/null 2>&1 || return 0
@@ -192,15 +233,32 @@ migrate_agy() {
 
 ver() { "$@" 2>/dev/null | head -1 | tr -d '\r'; }
 
+# One status cell. $1 CLI, $2... binary names. A copy from an old channel, or a
+# first copy that fails --version, is named instead of a bare "missing".
+status_cell() {
+  local cli="$1" first good v; shift
+  first="$(first_hit "$@")"; good="$(good_hit "$cli" "$@")"
+  if [[ -z "$good" ]]; then
+    if [[ -n "$first" ]]; then echo "missing (only an old-channel copy: ${first})"; else echo missing; fi
+    return 0
+  fi
+  v="$(ver "$good" --version)"
+  if [[ -z "$v" ]]; then echo "present but ${good} fails --version"; return 0; fi
+  if [[ "$first" != "$good" ]] && ! answers "$first"; then
+    echo "${v} (WARNING: ${first} comes first on PATH and fails --version)"; return 0
+  fi
+  echo "$v"
+}
+
 do_status() {
   printf '%sMandatory AI CLIs%s\n' "$c_b" "$c_0"
-  printf '  %-13s %s\n' "claude"       "$(has_claude  && ver claude --version            || echo missing)"
+  printf '  %-13s %s\n' "claude"       "$(status_cell claude claude)"
   printf '  %-13s %s\n' "copilot-cli"  "$(has_copilot && echo present                    || echo missing)"
-  printf '  %-13s %s\n' "codex"        "$(has_codex   && ver codex --version             || echo missing)"
+  printf '  %-13s %s\n' "codex"        "$(status_cell codex codex)"
   printf '  %-13s %s\n' "grok"         "$(has_grok    && ver "$HOME/.grok/bin/agent" --version || echo missing)"
-  printf '  %-13s %s\n' "pi"           "$(has_pi      && ver pi --version                || echo missing)"
-  printf '  %-13s %s\n' "omp"          "$(has_omp     && ver omp --version               || echo missing)"
-  printf '  %-13s %s\n' "agy"          "$(has_agy     && ver agy --version               || echo missing)"
+  printf '  %-13s %s\n' "pi"           "$(status_cell pi pi)"
+  printf '  %-13s %s\n' "omp"          "$(status_cell omp omp)"
+  printf '  %-13s %s\n' "agy"          "$(status_cell agy agy)"
 }
 
 [[ "$ACTION" == "status" ]] && { do_status; exit 0; }
@@ -228,15 +286,47 @@ want() {
 
 missing=0; installed=0
 
+# PATH for pi.dev/install.sh: hide mise shims and installs (a mise `pi` makes
+# pi.dev abort with PI_OTHER_PI_PATH in non-interactive runs) while keeping
+# node and npm reachable when they only live in mise.
+pi_installer_path() {
+  local IFS=: d q clean="" tool tpath tdir
+  for d in $PATH; do
+    [[ -n "$d" ]] || continue
+    q="${d%/}"
+    in_mise "$q/pi" && continue
+    clean="${clean:+$clean:}$d"
+  done
+  if command -v mise >/dev/null 2>&1; then
+    for tool in node npm; do
+      if ! PATH="$clean" command -v "$tool" >/dev/null 2>&1; then
+        tpath="$(mise which "$tool" 2>/dev/null || true)"
+        if [[ "$tpath" == */* ]]; then
+          tdir="${tpath%/*}"
+          if [[ -n "$tdir" && -d "$tdir" && ! -e "$tdir/pi" ]]; then
+            case ":$clean:" in
+              *":$tdir:"*) ;;
+              *) clean="${clean:+$clean:}$tdir" ;;
+            esac
+          fi
+        fi
+      fi
+    done
+  fi
+  printf '%s' "$clean"
+}
+
 step() {
   # $1 key, $2 label, $3 has_fn, $4 one-liner
+  local inst_path="$PATH"
   want "$1" || return 0
   if "$3"; then
     log "$2: already installed — skipping (update-ai upgrades it)"
     return 0
   fi
   log "$2: installing…"
-  if run_installer "$2" "$4"; then
+  [[ "$1" == pi ]] && inst_path="$(pi_installer_path)"
+  if run_installer "$2" "$4" "$inst_path"; then
     hash -r
     if "$3" || [[ "$DRY_RUN" -eq 1 ]]; then ok "$2 installed."; installed=$((installed+1)); return 0; fi
     warn "$2: installer succeeded but the binary is still not found (PATH?)"
@@ -252,6 +342,7 @@ if want claude && ! has_claude && [[ "$(uname -s)" == Linux && "$(uname -m)" == 
   missing=$((missing+1))
 else
   step claude  "Claude Code"  has_claude  'curl -fsSL https://claude.ai/install.sh | bash'
+  want claude && finish_claude
 fi
 step copilot "Copilot CLI"  has_copilot 'curl -fsSL https://gh.io/copilot-install | bash'
 want codex && ! has_codex && migrate_codex
