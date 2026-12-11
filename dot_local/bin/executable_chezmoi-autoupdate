@@ -215,14 +215,20 @@ ensure_missing_parent_dirs() {
 # ---------------------------------------------------------------------------
 mkdir -p "${CACHE_DIR}"
 
-# Guard: skip if another chezmoi instance is running
+# Let flock supervise the updater with its descriptor closed in the child.
+# Descendants that survive an apply timeout must not keep the updater locked.
 readonly LOCK_FILE="${CACHE_DIR}/autoupdate.lock"
-if command -v flock &>/dev/null; then
-  exec 9>"${LOCK_FILE}"
-  if ! flock -n 9; then
+if [[ "${CHEZMOI_AUTOUPDATE_LOCKED:-}" == "1" ]]; then
+  unset CHEZMOI_AUTOUPDATE_LOCKED
+elif command -v flock &>/dev/null; then
+  lock_rc=0
+  CHEZMOI_AUTOUPDATE_LOCKED=1 flock --nonblock --conflict-exit-code 75 --close \
+    "${LOCK_FILE}" "${BASH}" "$0" "$@" || lock_rc=$?
+  if [[ "${lock_rc}" == "75" ]]; then
     echo "[$(date '+%H:%M:%S')] Skipped: another instance is running" >> "${LOG_FILE}"
     exit 0
   fi
+  exit "${lock_rc}"
 else
   if [[ -f "${LOCK_FILE}" ]]; then
     lock_pid="$(cat "${LOCK_FILE}" 2>/dev/null)"
