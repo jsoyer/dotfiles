@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/telegram_egress_check.py"
-FLEET_YML = ROOT / "dot_local/share/fleet/fleet.yml"
+FLEET_YML = ROOT / "dot_local/share/fleet/fleet.example.yml"
 
 _spec = importlib.util.spec_from_file_location("telegram_egress_check", SCRIPT)
 egress = importlib.util.module_from_spec(_spec)

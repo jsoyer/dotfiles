@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check, host by host, that api.telegram.org is reachable from every agent host.
 
-Reads the fleet inventory (dot_local/share/fleet/fleet.yml via lib/inventory.py, read only),
+Reads the installed Fleet inventory (via lib/inventory.py, read only),
 keeps the hosts that have an ssh_user and an agent kind, and runs one harmless HTTPS probe on each
 over the OPERATOR's own ssh configuration (no fleet key, no -i/-F, no token: the probe only asks
 for the Telegram front page and prints the HTTP status).
@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_INVENTORY = ROOT / "dot_local/share/fleet/fleet.yml"
 INVENTORY_PY = ROOT / "dot_local/share/fleet/lib/inventory.py"
 
 AGENT_KINDS = (
@@ -55,11 +54,11 @@ class Host(NamedTuple):
     kind: str
 
 
-def load_inventory(path: str) -> Dict[str, Any]:
+def load_inventory(path: Optional[str] = None) -> Dict[str, Any]:
     spec = importlib.util.spec_from_file_location("fleet_inventory_ro", INVENTORY_PY)
     module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
     spec.loader.exec_module(module)  # type: ignore[union-attr]
-    return module.load_inventory(path)
+    return module.load_inventory(path or module.default_file())
 
 
 def select_hosts(
@@ -165,7 +164,7 @@ def main(
         "--dry-run", action="store_true", help="print the ssh commands, run nothing"
     )
     parser.add_argument(
-        "--inventory", default=str(DEFAULT_INVENTORY), help=argparse.SUPPRESS
+        "--inventory", help="inventory file (default: FLEET_YML or the installed inventory)"
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 

@@ -1,0 +1,15 @@
+{{- $mp := includeTemplate "machine-profile" . -}}
+{{- $profile := index . "package_profile" | default "legacy" -}}
+{{- $controller := eq (index . "fleet_controller" | default false | toString) "true" -}}
+{{- if and (ne .chezmoi.os "windows") (ne $mp "mac-pro") (ne $profile "base") -}}
+#!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_generate-fleet-inventory.sh'
+# Refresh the private inventory after the secret-read configuration is applied.
+SOURCE={{ .chezmoi.sourceDir | quote }}
+if command -v python3 >/dev/null 2>&1; then
+    SECRET_READ_BIN="$SOURCE/dot_local/bin/executable_secret-read" \
+        python3 "$SOURCE/dot_local/bin/executable_dotfiles-generated-config" fleet{{ if not $controller }} --if-master{{ end }} \
+        </dev/null || true
+fi
+exit 0
+{{- end -}}

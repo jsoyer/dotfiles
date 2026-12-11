@@ -4,8 +4,9 @@ Update every machine of the tailnet from one command, by phases, with a canary,
 holds, reports and Telegram notifications. Source of truth: the code in
 `dot_local/bin/executable_fleet` (wrapper), `dot_local/share/fleet/lib/*.py`
 (orchestrator, bootstrap, API clients), `dot_local/share/fleet/agent/fleet-agent.sh`
-(agent) and `dot_local/share/fleet/fleet.yml` (inventory). The spec and sprint notes are
-kept in the internal PRD (private notes repo).
+(agent). The inventory comes from the `Fleet Inventory` document in the
+`Infra` vault. The repo includes `dot_local/share/fleet/fleet.example.yml` as a
+fictional example. The spec and sprint notes are kept in the private notes repo.
 
 Status of this document: covers Linux hosts, appliances (OMV, PiKVM, Proxmox,
 OPNsense, Home Assistant, guardians) and workstations (Windows, macOS, WSL, pull mode,
@@ -26,6 +27,16 @@ Everything is tested in simulation; first real runs are still pending (see
   by the master (tailnet only, credentials read from 1Password at run time).
 - `fleet.yml` lists the hosts; it is validated on every run (a bad value rejects the
   whole file).
+
+## Controller inventory
+
+On current masters, Chezmoi refreshes the local inventory after applying the
+secret-read configuration. A new controller or operator console can opt in by
+setting `fleet_controller = true` under `[data]` in its local Chezmoi config.
+On Unix, run `dotfiles-generated-config fleet` to refresh it immediately.
+Fleet reads `~/.local/share/fleet/fleet.yml` by default. `XDG_DATA_HOME`,
+`FLEET_DIR` and `FLEET_YML` can override the default location. To edit the
+original document, see [the Secrets runbook](SECRETS.md#fleet-inventory-document).
 
 ## Prerequisites
 
@@ -519,7 +530,14 @@ reason `timeout` (`timeout` itself is a master-only status). Test overrides
 
 Macs, Windows PCs and hosts without the fleet agent cannot be polled by `fleet packages`, so they push their report (`package-plan report --json`: no secrets, never an `installed` list) to a master with `tailscale file cp`.
 
-- Sender (every non-master machine, `lib/package_taildrop.py send`, run by `.chezmoiscripts/03-configure/run_after_send-package-report.{sh,ps1}.tmpl` after every `chezmoi apply`/`update`, hence also after chezmoi-autoupdate): sends `<hostname>.package-report.json` only when the report differs from the last successfully sent one (`~/.local/state/package-report/last-sent.sha256`, written after the send, so a failure retries on the next run), to the first reachable master (the `master_priority` master of the machine's own site first). Silent when `tailscale`, `package-plan` or `fleet.yml` is absent, on masters, and on the work MacBook (profile `mac-pro`). Log of the latest run: `~/.local/state/package-report/send.log`.
+- Sender (non-master, excluding the work MacBook): Chezmoi runs
+  `lib/package_taildrop.py send` after apply. Existing senders can use their
+  local `fleet.yml`, with the site master first. A sender can instead keep the
+  trusted master MagicDNS labels in `~/.local/share/fleet/package-masters`, one
+  short label per line in priority order. This works on Windows and needs only
+  the destinations. Successful sends record the report hash so unchanged
+  reports are skipped. The latest run is logged in
+  `~/.local/state/package-report/send.log`.
 - Receiver (masters only, `fleet package-receive`, chezmoi-autoupdate phase B4): `tailscale file get` into `~/.local/state/fleet/taildrop-staging` (0700). A `*.package-report.json` file is accepted only if it is at most 64 KiB, passes the fleet schema (the validator of `package_rollout.py`) and its `hostname` equals the file stem (case-insensitive); it is written 0600 to `~/.local/state/fleet/packages/taildrop/<hostname>.json` (latest wins). Invalid reports are logged and discarded. Any other received file is moved to `~/Downloads` (created if needed, never overwritten: `name-2.ext`, `name-3.ext`). Received content is never executed or sourced.
 - Threat model: any device of the tailnet can send, or overwrite, a host's report (latest wins). Reports are only data: size-capped, validated, stored under a name taken from the validated file stem and never executed. `pin-keys` trusts the tailnet (trust on first use over WireGuard, MagicDNS name and suffix must match one peer) and never replaces a known key.
 - Never fatal: both sides always exit 0, every external call is bounded (Python deadline `FLEET_TAILDROP_DEADLINE`, default 120 s, plus a watchdog in the shell / `WaitForExit` in the PowerShell wrapper; no GNU `timeout`), failures are logged locally (no Telegram alert; `ntfy` was removed) and retried on the next run.
@@ -668,7 +686,7 @@ Nothing below has been done by the code.
 - `fleet check` prints `unsupported` for API hosts (OPNsense, Home Assistant): the
   wrapper only calls the SSH agent; the API `check` and privilege verification exist in
   `lib/api_*.py` but have no CLI verb. `fleet up` does handle them.
-- API URLs in `fleet.yml` are placeholders (`example-tailnet.ts.net`) and must be replaced.
+- API URLs in the private inventory use `{tailnet}`, resolved by the master.
 - API URL policy: `https://<name>.ts.net`, or a literal tailnet IP in
   `100.64.0.0/10` (http or https). Anything else is refused. No redirects.
 - Sudoers fragments are **not applied**; they await Jerome's review. Commands without
