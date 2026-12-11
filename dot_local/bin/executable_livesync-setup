@@ -239,7 +239,7 @@ ensure_xdg() {
 
 current_user() { printf '%s' "${USER:-$(id -un 2>/dev/null)}"; }
 
-# Coffre vide = absent, or no entry other than .git; base vide = absent, or no file.
+# Empty vault = absent, or no entry other than .git; empty db = absent, or no file.
 vault_is_empty() {
   [ -d "$1" ] || return 0
   [ -z "$(find "$1" -mindepth 1 -maxdepth 1 ! -name .git 2>/dev/null | head -n 1)" ]
@@ -727,7 +727,7 @@ fi
 # daemon guards: refusals (4) before anything is written
 if [ "$MODE" = daemon ]; then
   if w="$(syncthing_root "$VAULT")"; then
-    warn "dossier Syncthing (.stfolder dans $w) : deux synchroniseurs, démon refusé"; exit 4
+    warn "Syncthing folder (.stfolder in $w): two syncers, daemon refused"; exit 4
   fi
   if db_is_empty "$DB"; then
     if ! vault_is_empty "$VAULT"; then
@@ -735,7 +735,7 @@ if [ "$MODE" = daemon ]; then
       exit 4
     fi
   elif vault_is_empty "$VAULT"; then
-    warn "base existante et coffre vide : le premier scan propagerait des suppressions, démon refusé"; exit 4
+    warn "existing database and empty vault: first scan would propagate deletions, daemon refused"; exit 4
   fi
 fi
 
@@ -824,7 +824,7 @@ bootstrap_fetch() {
   refuse_if_partial
   # both emptiness checks were made before the lock: another run may have filled either since
   if ! { db_is_empty "$DB" && vault_is_empty "$VAULT"; }; then
-    warn "base ou coffre rempli pendant l'attente du verrou : rien n'est récupéré, relancer livesync-setup"
+    warn "database or vault populated while waiting for lock: nothing fetched, rerun livesync-setup"
     exit 4
   fi
   command -v python3 >/dev/null 2>&1 || die "python3 not found: cannot record the partial-sync marker, nothing fetched"
@@ -847,7 +847,7 @@ bootstrap_fetch() {
   release_lock
   trap - EXIT TERM INT HUP
   if vault_is_empty "$VAULT" && ! db_is_empty "$DB"; then
-    warn "base distante vide : coffre vide avec une base existante, démon non activé"; exit 4
+    warn "empty remote database: empty vault with an existing database, daemon not enabled"; exit 4
   fi
 }
 

@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
-"""Applique a une serie deja rangee la convention de nommage de l'importeur.
+"""Apply the importer's naming convention to an already-organized series.
 
-L'importeur nomme desormais chaque arrivee d'apres son titre ; la bibliotheque
-dont il a herite, elle, porte des codes nus. Cet outil applique la meme regle
-apres coup, serie par serie.
+The importer now names each incoming file after its title; the inherited
+library carries bare codes instead. This tool applies the same rule
+retroactively, series by series.
 
-La regle n'est pas reecrite ici : elle est empruntee a media_automation, seule
-source de verite, deja fixee par sa batterie de tests. Une regle recopiee est
-une regle qui divergera — la premiere version de cet outil reconstruisait le nom
-a la main et perdait le second numero des episodes doubles, transformant
-« S02E01-E02 » en « S02E01 » et faisant disparaitre un episode de la
-bibliotheque.
+The rule is not rewritten here: it is borrowed from media_automation, the single
+source of truth already pinned by its test suite. A copied rule is a rule that
+will diverge — the first version of this tool rebuilt the name by hand and lost
+the second number of double episodes, turning "S02E01-E02" into "S02E01" and
+making an episode disappear from the library.
 
-L'outil est idempotent : un fichier deja conforme est laisse tel quel, un
-passage peut donc etre repris ou relance sans plan intermediaire. Il ne renomme
-jamais vers une cible existante, et un titre que TMDb ne fournit pas laisse le
-code nu en place plutot que d'etre invente.
+The tool is idempotent: a compliant file is left as is, so a run can be
+resumed or rerun without an intermediate plan. It never renames onto an
+existing target, and a title not provided by TMDb keeps the bare code rather
+than inventing one.
 
-Sans --appliquer, rien n'est touche.
+Without --appliquer, nothing is touched.
 """
 
 import argparse
@@ -31,18 +30,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_automation as ma  # noqa: E402
 
-# Le code complet, plage d'episodes doubles comprise. La garde finale evite de
-# lire « S01E1109 » comme « S01E110 » sur les series longues.
+# Full code, including double-episode range. The trailing guard avoids reading
+# "S01E1109" as "S01E110" on long-running series.
 CODE = re.compile(r"S(?P<s>\d{2})E(?P<e>\d{2,4})(?:-E(?P<e2>\d{2,4}))?(?!\d)")
 VIDEO = (".mkv", ".mp4", ".avi", ".wmv", ".m4v", ".mov")
-# Suffixes d'illustration propres a un episode : ils font partie de ce sur quoi
-# Emby apparie, et doivent suivre leur episode plutot qu'etre pris pour une
-# extension.
+# Episode-specific artwork suffixes: Emby matches on these, and they must
+# follow their episode rather than being treated as plain extensions.
 SUFFIXES_ART = ("-thumb.jpg", "-thumb.png", "-poster.jpg", "-landscape.jpg")
 
 
 def suffixe_de(nom):
-    """Renvoie le suffixe complet d'un fichier, illustration d'episode comprise."""
+    """Return the full file suffix, including episode artwork."""
     for suffixe in SUFFIXES_ART:
         if nom.lower().endswith(suffixe):
             return nom[-len(suffixe) :]
@@ -50,11 +48,10 @@ def suffixe_de(nom):
 
 
 def base_cible(serie, saison, episodes, titre):
-    """Nom de base d'un episode, tel que l'importeur le construirait.
+    """Base name of an episode, as the importer would build it.
 
-    On passe par get_episode_target_name pour que l'outil et l'importeur ne
-    puissent pas diverger, puis on retire l'extension : les annexes s'y
-    raccrochent ensuite avec leur propre suffixe.
+    Route through get_episode_target_name so this tool and the importer cannot
+    diverge, then strip the extension: sidecars attach with their own suffix.
     """
     nom = ma.get_episode_target_name(Path("x.mkv"), serie, saison, episodes, titre)
     return nom[: -len(".mkv")]
@@ -88,12 +85,12 @@ def main():
     p.add_argument("--tmdb-id", type=int, required=True)
     p.add_argument("--cle", required=True)
     p.add_argument(
-        "--serie", required=True, help="nom de serie a inscrire dans les fichiers"
+        "--serie", required=True, help="series name to write into filenames"
     )
     p.add_argument(
         "--renommer-dossier",
         metavar="NOUVEAU_NOM",
-        help="renomme aussi le dossier de la serie, avant tout le reste",
+        help="also rename the series folder before anything else",
     )
     p.add_argument("--appliquer", action="store_true")
     args = p.parse_args()

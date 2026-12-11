@@ -975,11 +975,21 @@ left the list (`livesync-uninstall --instance <n>`). On a host with a payload it
 calls `livesync-update` once first (build, or wait for a push).
 
 ```bash
+livesync --instance noxys status             # instance, mode, unit, last_exit, last_alert, state_log, journal
 livesync-setup --check                       # linger=, update_hook=, per instance mode/unit/settings
+livesync-setup --reset-partial noxys         # undo an interrupted first sync before rerunning setup
 livesync-setup --force --instance noxys      # reinstall after a livesync-uninstall
 livesync-uninstall --instance noxys --yes    # opt out one vault (--all: the whole host)
 livesync --instance noxys --pause-daemon cat "Notes/x.md"
 ```
+
+`livesync status` reads no database and takes no lock: it prints `last_exit` and
+`last_alert` from the per-instance state log (`~/.local/state/livesync-cli/<instance>.log`,
+plus `journal=ok|empty` and hints when journald is empty or volatile). If an
+initial `fetch` fails or is interrupted (leaving `~/.local/state/livesync-cli/<instance>.bootstrap-partial`),
+run `livesync-setup --reset-partial <instance>` to quarantine only fetch-created
+files into `~/.local/share/livesync-cli/<instance>/reset-partial-<utc>/` and
+clear the new database before retrying `livesync-setup`.
 
 A daemon needs `loginctl enable-linger <user>`: `livesync-setup` prints the exact
 root command (exit 1) when it cannot do it itself.

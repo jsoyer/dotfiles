@@ -326,7 +326,7 @@ def _visual_menu(prompt: str, options: list[str], default: int = 0) -> str:
             screen.addnstr(
                 1,
                 2,
-                "DOTFILES  /  GESTION DES PAQUETS",
+                "DOTFILES  /  PACKAGE MANAGEMENT",
                 width - 4,
                 curses.color_pair(1) | curses.A_BOLD
                 if curses.has_colors()
@@ -358,7 +358,7 @@ def _visual_menu(prompt: str, options: list[str], default: int = 0) -> str:
             screen.addnstr(
                 height - 2,
                 2,
-                "↑/↓ choisir   Entrée valider   Échap = choix par défaut",
+                "↑/↓ select   Enter confirm   Esc = default",
                 width - 4,
             )
             screen.refresh()
@@ -411,11 +411,11 @@ def _visual_checklist(
             screen.erase()
             height, width = screen.getmaxyx()
             screen.addnstr(
-                1, 2, "DOTFILES  /  GESTION DES PAQUETS", width - 4, curses.A_BOLD
+                1, 2, "DOTFILES  /  PACKAGE MANAGEMENT", width - 4, curses.A_BOLD
             )
             screen.addnstr(3, 2, title, width - 4, curses.A_BOLD)
             if query:
-                screen.addnstr(4, 2, f"Filtre : {query}", width - 4)
+                screen.addnstr(4, 2, f"Filter: {query}", width - 4)
             visible = max(1, height - 9)
             if cursor < first:
                 first = cursor
@@ -436,7 +436,7 @@ def _visual_checklist(
             screen.addnstr(
                 height - 2,
                 2,
-                "↑↓ déplacer Space cocher / filtre a+ *=tout -=rien Entrée valider Esc annuler",
+                "↑↓ move  Space toggle  / filter  a add  * all  - none  Enter save  Esc cancel",
                 width - 4,
             )
             screen.refresh()
@@ -466,7 +466,7 @@ def _visual_checklist(
             elif keypress == ord("/"):
                 curses.echo()
                 curses.curs_set(1)
-                screen.addnstr(height - 3, 2, "Filtrer : ", width - 4)
+                screen.addnstr(height - 3, 2, "Filter: ", width - 4)
                 screen.refresh()
                 raw = screen.getstr(height - 3, 12, max(1, width - 14))
                 query = raw.decode("utf-8", errors="replace").strip()
@@ -506,13 +506,13 @@ def select_packages(
         else:
             action = "fallback"
         if action == "fallback":
-            print(f"\n{title} — coche les numéros à basculer, Entrée termine")
+            print(f"\n{title} — enter numbers to toggle, Enter to finish")
             visible = sorted(labels)
             for index, identity in enumerate(visible, 1):
                 marker = "x" if identity in selected else " "
                 print(f"  {index:>3}. [{marker}] {labels[identity]}")
             answer = input(
-                "Numéros séparés par des virgules (a=ajouter, q=annuler): "
+                "Comma-separated numbers (a=add, q=cancel): "
             ).strip()
             if not answer:
                 action = "save"
@@ -527,7 +527,7 @@ def select_packages(
                         identity = visible[index]
                         selected.symmetric_difference_update({identity})
                 except (ValueError, IndexError):
-                    print("Sélection invalide.")
+                    print("Invalid selection.")
                     continue
                 continue
         if action == "cancel":
@@ -535,7 +535,7 @@ def select_packages(
         if action == "save":
             return selected, added
         if action == "add":
-            name = prompt_text("Nom du paquet (Homebrew : formule ou cask:nom) : ")
+            name = prompt_text("Package name (Homebrew: formula or cask:name): ")
             if not name:
                 continue
             identity = entry_identity(manager, name, entries)
@@ -556,20 +556,20 @@ def choose(prompt: str, options: list[str], *, default: int = 0) -> str:
     while True:
         print(f"\n{prompt}")
         for number, option in enumerate(options, 1):
-            marker = " (par défaut)" if number - 1 == default else ""
+            marker = " (default)" if number - 1 == default else ""
             print(f"  {number}. {option}{marker}")
-        answer = input(f"Choix [1-{len(options)}, défaut {default + 1}]: ").strip()
+        answer = input(f"Choice [1-{len(options)}, default {default + 1}]: ").strip()
         if not answer:
             return options[default]
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             return options[int(answer) - 1]
-        print("Choisis l'un des numéros affichés.")
+        print("Choose one of the displayed numbers.")
 
 
 def confirm(prompt: str, *, default: bool = False) -> bool:
     if _VISUAL_TUI and sys.stdin.isatty() and sys.stdout.isatty():
-        return choose(prompt, ["Oui", "Non"], default=0 if default else 1) == "Oui"
-    suffix = "O/n" if default else "o/N"
+        return choose(prompt, ["Yes", "No"], default=0 if default else 1) == "Yes"
+    suffix = "Y/n" if default else "y/N"
     while True:
         answer = input(f"{prompt} [{suffix}] ").strip().lower()
         if not answer:
@@ -578,7 +578,7 @@ def confirm(prompt: str, *, default: bool = False) -> bool:
             return True
         if answer in ("n", "no", "non"):
             return False
-        print("Réponds par oui ou non.")
+        print("Answer yes or no.")
 
 
 def prompt_text(prompt: str, *, default: str = "") -> str:
@@ -591,7 +591,7 @@ def prompt_text(prompt: str, *, default: str = "") -> str:
                 screen.erase()
                 height, width = screen.getmaxyx()
                 screen.addnstr(
-                    2, 2, "DOTFILES  /  GESTION DES PAQUETS", width - 4, curses.A_BOLD
+                    2, 2, "DOTFILES  /  PACKAGE MANAGEMENT", width - 4, curses.A_BOLD
                 )
                 label = f"{prompt} [{default}]" if default else prompt
                 screen.addnstr(4, 2, label, width - 4)
@@ -624,7 +624,7 @@ def _visual_view(title: str, content: str) -> None:
             for row, line in enumerate(lines[offset : offset + visible], 3):
                 screen.addnstr(row, 2, line, width - 4)
             screen.addnstr(
-                height - 2, 2, "↑/↓ défiler   Entrée/Échap continuer", width - 4
+                height - 2, 2, "↑/↓ scroll   Enter/Esc continue", width - 4
             )
             screen.refresh()
             key = screen.getch()
@@ -649,15 +649,15 @@ def show_file_changes(source: Path, updates: dict[Path, str]) -> None:
         diff = difflib.unified_diff(
             before.splitlines(keepends=True),
             content.splitlines(keepends=True),
-            fromfile=f"{path.relative_to(source)} (avant)",
-            tofile=f"{path.relative_to(source)} (après)",
+            fromfile=f"{path.relative_to(source)} (before)",
+            tofile=f"{path.relative_to(source)} (after)",
         )
         rendered = "".join(diff)
-        sections.append(rendered or f"{path.relative_to(source)}: aucune différence")
+        sections.append(rendered or f"{path.relative_to(source)}: no differences")
     content = "\n".join(sections)
     if _VISUAL_TUI and sys.stdin.isatty() and sys.stdout.isatty():
         try:
-            _visual_view("Aperçu des changements", content)
+            _visual_view("Change preview", content)
             return
         except Exception:
             pass
@@ -676,9 +676,9 @@ def configure_machine(
     source = Path(source)
     catalog = read_json(source / "dot_private/package-layers.json")
     profiles = catalog["profiles"]
-    host = (host or prompt_text("Nom court de la machine : ")).split(".", 1)[0]
+    host = (host or prompt_text("Machine short name: ")).split(".", 1)[0]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", host):
-        raise LayerError(f"Nom de machine invalide : {host!r}")
+        raise LayerError(f"Invalid machine name: {host!r}")
     discovered = discover_machine_manifests(source)
     matched_host = next(
         (name for name in discovered if name.casefold() == host.casefold()), None
@@ -687,21 +687,21 @@ def configure_machine(
         host = matched_host
 
     labels = {
-        "mac-personal": "macOS — personnel",
-        "mac-pro": "macOS — professionnel",
-        "ubuntu-desktop": "Linux — Ubuntu avec bureau",
-        "ubuntu-server": "Linux — Ubuntu serveur",
+        "mac-personal": "macOS — personal",
+        "mac-pro": "macOS — professional",
+        "ubuntu-desktop": "Linux — Ubuntu desktop",
+        "ubuntu-server": "Linux — Ubuntu server",
         "debian": "Linux — Debian",
         "rpi": "Linux — Raspberry Pi / Debian",
-        "fedora-desktop": "Linux — Fedora avec bureau",
-        "fedora-server": "Linux — Fedora serveur",
+        "fedora-desktop": "Linux — Fedora desktop",
+        "fedora-server": "Linux — Fedora server",
         "toolbox": "Linux — Fedora Toolbox",
         "fedora-atomic": "Linux — Fedora Atomic",
-        "arch-desktop": "Linux — Arch avec bureau",
-        "arch-server": "Linux — Arch serveur",
+        "arch-desktop": "Linux — Arch desktop",
+        "arch-server": "Linux — Arch server",
         "omarchy": "Linux — Omarchy",
         "alpine": "Linux — Alpine",
-        "arch-container": "Linux — Arch en conteneur",
+        "arch-container": "Linux — Arch container",
         "freebsd": "BSD — FreeBSD",
         "windows": "Windows",
     }
@@ -721,33 +721,33 @@ def configure_machine(
         ),
     )
     selected_os = choose(
-        "Système d'exploitation", [os_names.get(key, key) for key in os_keys]
+        "Operating system", [os_names.get(key, key) for key in os_keys]
     )
     os_key = next(key for key in os_keys if os_names.get(key, key) == selected_os)
     available = groups[os_key]
     profile_labels = [labels.get(key, key) for key in available]
-    selected_label = choose("Profil de base", profile_labels)
+    selected_label = choose("Base profile", profile_labels)
     machine_profile = available[profile_labels.index(selected_label)]
     target_kind = profiles[machine_profile].get("target_kind", "host")
     if os_key == "linux":
-        target_options = ["Machine hôte", "Conteneur"]
+        target_options = ["Host machine", "Container"]
         default_target = 1 if target_kind == "container" else 0
         selected_target = choose(
-            "Type de cible", target_options, default=default_target
+            "Target type", target_options, default=default_target
         )
-        target_kind = "container" if selected_target == "Conteneur" else "host"
+        target_kind = "container" if selected_target == "Container" else "host"
     usage_labels = {
-        "base": "Base uniquement",
-        "personal": "Personnel",
-        "professional": "Professionnel",
-        "server": "Serveur",
+        "base": "Base only",
+        "personal": "Personal",
+        "professional": "Professional",
+        "server": "Server",
     }
     existing_manifests = discovered.get(host, [])
     usage_options = list(usage_labels.values())
     if existing_manifests or replace_existing or allow_legacy:
-        usage_labels["legacy"] = "Conserver les listes historiques (legacy)"
+        usage_labels["legacy"] = "Keep historical manifests (legacy)"
         usage_options.append(usage_labels["legacy"])
-    selected_usage = choose("Variante de la base", usage_options)
+    selected_usage = choose("Base variant", usage_options)
     usage = next(key for key, label in usage_labels.items() if label == selected_usage)
 
     registry_path = machine_registry(source)
@@ -770,51 +770,51 @@ def configure_machine(
         host = existing_key
         previous = machines[existing_key]
         print(
-            "Configuration enregistrée : base "
+            "Saved configuration: base "
             f"{base_profile_name(previous.get('machine_profile', '?'), previous.get('package_profile', '?'))}"
         )
         if previous.get("package_profile") == "legacy":
-            print("  Mode compatibilité avec les manifestes historiques")
-        if not confirm("Remplacer ce profil ?", default=False):
+            print("  Historical manifest compatibility mode")
+        if not confirm("Replace this profile?", default=False):
             return None
 
     context = Context(source, machine_profile, usage, host, target_kind=target_kind)
     collisions = discover_machine_manifests(source).get(host, [])
     if collisions:
-        print("Manifestes déjà présents : " + ", ".join(collisions))
+        print("Existing manifests found: " + ", ".join(collisions))
         if not confirm(
-            "Associer ces manifestes à cette machine ? Vérifie le hostname.",
+            "Associate these manifests with this machine? Verify the hostname.",
             default=False,
         ):
-            print("Enregistrement annulé ; aucun fichier modifié.")
+            print("Registration canceled; no files modified.")
             return None
 
     title = (
-        "Profil de machine mis à jour"
+        "Updated machine profile"
         if existing_key
-        else "Machine existante à configurer"
+        else "Existing machine to configure"
         if collisions
-        else "Nouvelle machine"
+        else "New machine"
     )
-    print(f"\n{title} : {host}")
-    print(f"  Système : {os_names.get(os_key, os_key)}")
-    print(f"  Base :    {base_profile_name(machine_profile, usage)}")
+    print(f"\n{title}: {host}")
+    print(f"  System:   {os_names.get(os_key, os_key)}")
+    print(f"  Base:     {base_profile_name(machine_profile, usage)}")
     print(
-        f"  Cible :   {'conteneur' if target_kind == 'container' else 'machine hôte'}"
+        f"  Target:   {'container' if target_kind == 'container' else 'host machine'}"
     )
     if usage == "legacy":
-        print("  Mode :    compatibilité avec les manifestes historiques")
+        print("  Mode:     historical manifest compatibility")
     for manager in context.managers:
         plan = context.selection(manager)
         count = len(context.entries(manager))
-        print(f"  {manager} : {count} paquets déclarés")
-        print("    couches : " + ", ".join(plan["files"] or ["aucun manifeste actif"]))
-        print(f"    manifeste machine : {plan['host']}")
-    print("  Aucun paquet ne sera installé.")
+        print(f"  {manager}: {count} declared packages")
+        print("    layers: " + ", ".join(plan["files"] or ["no active manifest"]))
+        print(f"    machine manifest: {plan['host']}")
+    print("  No packages will be installed.")
     if not confirm(
-        "Enregistrer cette machine dans package-machines.json ?", default=False
+        "Save this machine in package-machines.json?", default=False
     ):
-        print("Aucun fichier modifié.")
+        print("No files modified.")
         return None
 
     machines[host] = {
@@ -828,13 +828,13 @@ def configure_machine(
     )
     if changed_paths is not None:
         changed_paths.append(registry_path)
-    print(f"Créé : {registry_path.relative_to(source)}")
+    print(f"Created: {registry_path.relative_to(source)}")
     print(
-        "Le prochain `chezmoi apply` utilisera ce profil pour sélectionner les paquets."
+        "The next `chezmoi apply` will use this profile to select packages."
     )
     if not existing_key:
         print(
-            "Une première initialisation chezmoi sur ce hostname enregistrera aussi ce choix localement."
+            "An initial chezmoi init on this hostname will also record this choice locally."
         )
     return context
 
@@ -888,9 +888,9 @@ def select_machine_for_tui(
     machines = registry["machines"]
     registered_names = {hostname.casefold() for hostname in machines}
     candidates = discover_machine_manifests(current.source)
-    current_target = "conteneur" if current.target_kind == "container" else "hôte"
+    current_target = "container" if current.target_kind == "container" else "host"
     choices = [
-        f"Cette machine — {current.hostname} ({current.machine_profile}, "
+        f"This machine — {current.hostname} ({current.machine_profile}, "
         f"{current.package_profile}, {current_target})"
     ]
     targets = [(choices[0], "current", current.hostname)]
@@ -906,8 +906,8 @@ def select_machine_for_tui(
         label = (
             f"{hostname} — {details.get('machine_profile', '?')}, "
             f"{details.get('package_profile', '?')}, "
-            f"{'conteneur' if details.get('target_kind') == 'container' else 'hôte'} "
-            "(enregistrée)"
+            f"{'container' if details.get('target_kind') == 'container' else 'host'} "
+            "(registered)"
         )
         choices.append(label)
         targets.append((label, "registered", hostname))
@@ -919,12 +919,12 @@ def select_machine_for_tui(
             or hostname.casefold() == current.hostname.casefold()
         ):
             continue
-        label = f"{hostname} — machine à configurer ({', '.join(files)})"
+        label = f"{hostname} — machine to configure ({', '.join(files)})"
         choices.append(label)
         targets.append((label, "candidate", hostname))
-    choices.append("Configurer un autre hostname…")
+    choices.append("Configure another hostname…")
     targets.append((choices[-1], "manual", ""))
-    selected = choose("Quelle machine veux-tu gérer ?", choices)
+    selected = choose("Which machine do you want to manage?", choices)
     _, kind, hostname = next(item for item in targets if item[0] == selected)
     if kind == "current":
         return current
@@ -943,7 +943,7 @@ def select_machine_for_tui(
             details.get("target_kind"),
         )
     if kind == "manual":
-        hostname = prompt_text("Nom court de la machine : ").split(".", 1)[0]
+        hostname = prompt_text("Machine short name: ").split(".", 1)[0]
         registered = next(
             (
                 value
@@ -970,18 +970,18 @@ def run_package_tui(context: Context, changed_paths: list[Path]) -> int:
     """Top-level editor for system/base assignment and base/machine packages."""
     while True:
         action = choose(
-            f"{context.hostname} · que veux-tu modifier ?",
+            f"{context.hostname} · what do you want to edit?",
             [
-                "Système et base — choisir OS, distribution et profil",
-                "Base — cocher les paquets partagés",
-                "Machine — cocher les paquets propres à cette machine",
-                "Terminer et finaliser",
+                "System and base — choose OS, distribution and profile",
+                "Base — check shared packages",
+                "Machine — check packages specific to this machine",
+                "Finish and finalize",
             ],
             default=3,
         )
-        if action == "Terminer et finaliser":
+        if action == "Finish and finalize":
             return 0
-        if action.startswith("Système et base"):
+        if action.startswith("System and base"):
             registry_path = machine_registry(context.source)
             registry = read_json(registry_path) if registry_path.exists() else {}
             machines = registry.get("machines", {})
@@ -1022,28 +1022,28 @@ def publish_tui_changes(
 
     if apply_local:
         actions = [
-            "Garder les fichiers enregistrés, sans apply",
-            "Appliquer avec chezmoi, sans commit",
-            "Appliquer et committer",
-            "Appliquer, committer et pousser vers origin",
+            "Keep saved files without applying",
+            "Apply with chezmoi without committing",
+            "Apply and commit",
+            "Apply, commit, and push to origin",
         ]
         default_action = 2
     else:
         actions = [
-            "Garder les fichiers enregistrés en local",
-            "Committer les changements",
-            "Committer et pousser vers origin",
+            "Keep saved files locally",
+            "Commit changes",
+            "Commit and push to origin",
         ]
         default_action = 1
         print(
-            "La cible est une autre machine ; chezmoi apply devra être lancé sur celle-ci."
+            "Target is another machine; chezmoi apply must be run on that host."
         )
-    action = choose("Finaliser les changements", actions, default=default_action)
+    action = choose("Finalize changes", actions, default=default_action)
     if action in (
-        "Garder les fichiers enregistrés, sans apply",
-        "Garder les fichiers enregistrés en local",
+        "Keep saved files without applying",
+        "Keep saved files locally",
     ):
-        print("Fichiers enregistrés localement ; aucune autre action lancée.")
+        print("Files saved locally; no further action taken.")
         return
     branch = subprocess.run(
         ["git", "branch", "--show-current"],
@@ -1057,14 +1057,14 @@ def publish_tui_changes(
     if not branch:
         raise LayerError("Cannot publish TUI changes from a detached HEAD")
     if apply_local:
-        print("Application des dotfiles et des changements de paquets : chezmoi apply")
+        print("Applying dotfiles and package changes: chezmoi apply")
         apply_result = subprocess.run(["chezmoi", "apply"], cwd=root)
         if apply_result.returncode:
             raise LayerError(
-                "chezmoi apply a échoué ; les fichiers sont enregistrés, aucun commit n'a été créé."
+                "chezmoi apply failed; files are saved, no commit was created."
             )
-        if action == "Appliquer avec chezmoi, sans commit":
-            print("Apply terminé ; les modifications restent non commitées.")
+        if action == "Apply with chezmoi without committing":
+            print("Apply finished; changes remain uncommitted.")
             return
 
     status = subprocess.run(
@@ -1091,12 +1091,12 @@ def publish_tui_changes(
     ).stdout
     if _VISUAL_TUI and sys.stdin.isatty() and sys.stdout.isatty():
         try:
-            _visual_view("Diff qui sera commité", staged_diff or "Aucun changement.")
+            _visual_view("Diff to be committed", staged_diff or "No changes.")
         except Exception:
-            print(staged_diff or "Aucun changement.")
+            print(staged_diff or "No changes.")
     else:
-        print(staged_diff or "Aucun changement.")
-    if not confirm("Confirmer ce commit ?", default=False):
+        print(staged_diff or "No changes.")
+    if not confirm("Confirm this commit?", default=False):
         unstage = [path for path in relative if path not in staged_before]
         if unstage:
             subprocess.run(
@@ -1104,11 +1104,11 @@ def publish_tui_changes(
                 cwd=root,
                 check=True,
             )
-        print("Commit annulé ; les fichiers restent modifiés localement.")
+        print("Commit canceled; files remain modified locally.")
         return
 
     message = prompt_text(
-        "Message du commit", default="chore(packages): update package manifests"
+        "Commit message", default="chore(packages): update package manifests"
     )
     commit = subprocess.run(
         ["git", "commit", "--only", "-m", message, "--", *relative],
@@ -1125,8 +1125,8 @@ def publish_tui_changes(
             print(commit.stderr, file=sys.stderr, end="")
         raise LayerError("Git commit failed; the TUI changes remain available locally")
     if action in (
-        "Appliquer, committer et pousser vers origin",
-        "Committer et pousser vers origin",
+        "Apply, commit, and push to origin",
+        "Commit and push to origin",
     ):
         push = subprocess.run(
             ["git", "push", "origin", branch],
@@ -1142,7 +1142,7 @@ def publish_tui_changes(
             print(push.stderr, file=sys.stderr, end="")
         if push.returncode:
             raise LayerError(
-                "Commit créé localement, mais le push a échoué. Synchronise la branche puis repousse."
+                "Commit created locally, but push failed. Sync the branch and push again."
             )
 
 
@@ -1169,7 +1169,7 @@ def edit_packages(
     while True:
         managers = list(context.managers)
         manager_label = choose(
-            "Système · choisir le gestionnaire de paquets",
+            "System · choose package manager",
             [manager_labels.get(item, item) for item in managers],
         )
         manager = managers[
@@ -1178,23 +1178,23 @@ def edit_packages(
         selection = context.selection(manager)
         scopes = []
         if scope_filter in (None, "machine"):
-            scopes.append(("machine", f"Cette machine — {selection['host']}", None))
+            scopes.append(("machine", f"This machine — {selection['host']}", None))
         if context.package_profile != "legacy" and scope_filter in (None, "base"):
             scopes.extend(
-                ("base", f"Base partagée — {filename}", filename)
+                ("base", f"Shared base — {filename}", filename)
                 for filename in selection["base"]
             )
             scopes.extend(
-                ("usage", f"Variante partagée — {filename}", filename)
+                ("usage", f"Shared variant — {filename}", filename)
                 for filename in selection["usage"]
             )
         if not scopes:
             print(
-                "Cette machine est encore en compatibilité legacy ; migre-la avant de modifier ses bases partagées."
+                "This machine is still in legacy compatibility mode; migrate it before editing its shared bases."
             )
             return 0
         scope_label = choose(
-            "Base ou manifeste machine à modifier",
+            "Base or machine manifest to edit",
             [item[1] for item in scopes],
         )
         scope, _, filename = next(item for item in scopes if item[1] == scope_label)
@@ -1217,16 +1217,16 @@ def edit_packages(
         if scope in ("base", "usage"):
             consumers = manifest_consumers(context, manager, filename)
             print(
-                f"Ce manifeste est partagé par : {', '.join(consumers) or 'aucun autre profil'}"
+                f"This manifest is shared by: {', '.join(consumers) or 'no other profile'}"
             )
         selected, added = select_packages(
-            f"{manager_label} · {scope_label} · coche les paquets à conserver",
+            f"{manager_label} · {scope_label} · check packages to keep",
             manager,
             entries,
             origins,
         )
         if selected is None:
-            print("Sélection annulée ; aucun fichier modifié.")
+            print("Selection canceled; no files modified.")
         else:
             additions = {key: value for key, value in added.items() if key in selected}
             updates = plan_selection_changes(
@@ -1240,25 +1240,25 @@ def edit_packages(
             )
             if updates:
                 show_file_changes(context.source, updates)
-                if confirm("Sauvegarder cette sélection ?", default=False):
+                if confirm("Save this selection?", default=False):
                     for path, content in updates.items():
                         atomic_write(path, content)
                         if changed_paths is not None:
                             changed_paths.append(path)
-                    print("Sélection sauvegardée :")
+                    print("Selection saved:")
                     for path in updates:
                         print(f"  {path.relative_to(context.source)}")
                 else:
-                    print("Aucun fichier modifié.")
+                    print("No files modified.")
             else:
-                print("La sélection n'a pas changé.")
+                print("Selection unchanged.")
 
         next_action = choose(
-            "Gestion des paquets",
-            ["Modifier un autre manifeste", "Terminer et finaliser"],
+            "Package management",
+            ["Edit another manifest", "Finish and finalize"],
             default=1,
         )
-        if next_action == "Terminer et finaliser":
+        if next_action == "Finish and finalize":
             return 0
 
 
@@ -2300,13 +2300,13 @@ def main(argv=None) -> int:
                     "freebsd": "BSD",
                     "windows": "Windows",
                 }.get(system, system)
-                print(f"Machine : {context.hostname}")
-                print(f"Système : {system_name}")
+                print(f"Machine:  {context.hostname}")
+                print(f"System:   {system_name}")
                 print(
-                    f"Base :    {base_profile_name(context.machine_profile, context.package_profile)}"
+                    f"Base:     {base_profile_name(context.machine_profile, context.package_profile)}"
                 )
                 if context.package_profile == "legacy":
-                    print("Mode :    compatibilité avec les manifestes historiques")
+                    print("Mode:     historical manifest compatibility")
                 for plan in plans:
                     print(f"\n{plan['manager']}: {plan['count']} declarations")
                     for name in plan["files"]:
