@@ -98,6 +98,17 @@ To inspect SSH parsing without applying a config, the helper validates using
 `ssh -G`. It suppresses includes and `Match exec` while checking, so validation
 does not run commands from the user's config.
 
+Automatic regeneration on 1Password changes:
+
+- Run `dotfiles-generated-config ssh --if-changed` to regenerate only when the
+  SHA-256 fingerprint of the source 1Password item(s) (`Infra/SSH Hosts` and, on
+  macOS, `Private/.ssh/config`) differs from the cached fingerprint in
+  `~/.local/state/dotfiles/`.
+- Both `sysup` and `chezmoi-autoupdate` (phase B2.5) run
+  `dotfiles-generated-config ssh --if-changed` automatically, so SSH updates in
+  1Password propagate without needing a template hash change in chezmoi. Failures
+  keep the existing SSH config intact.
+
 ## aictx settings
 
 Shared AI resources (`~/.aictx/`) are opt-in via `install_aictx = true` in `chezmoi.toml` (sourced from a pinned release tarball of [`jsoyer/aictx`](https://github.com/jsoyer/aictx) without `exact = true`, so `~/.aictx/settings.json` is preserved; any pre-external `~/.aictx` is backed up once to `~/.aictx.pre-external.<date>`).

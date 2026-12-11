@@ -81,30 +81,30 @@ graph LR
 
 | Phase | Script | Trigger | Platform |
 |-------|--------|---------|----------|
-| 01 | `setup-macos.sh` | once | macOS |
-| 01 | `setup-linux.sh` | once | Linux |
-| 02 | `install-1password.sh` | once | macOS, Linux |
-| 02 | `install-1password.ps1` | once | Windows |
-| 02 | `install-linuxbrew.sh` | once | Linux desktop (not RPi, not Atomic) |
-| 02 | `install-linux-flatpak.sh` | once | Linux (Flatpak support) |
-| 02 | `install-toolboxes.sh` | once | Fedora Atomic only |
-| 02 | `install-opencode-tools.sh` | once | Desktop profiles |
-| 02 | `install-claude-plugins.sh` | once | Desktop profiles |
-| 02 | `install-windows-packages.ps1` | once | Windows |
-| 02 | `brew-bundle.sh` | onchange | macOS, Linux (Homebrew) |
-| 02 | `install-linux-packages.sh` | onchange | Linux |
-| 03 | `configure-atuin.sh` | once | All (interactive) |
-| 03 | `configure-gpg.sh` | once | macOS (1Password) |
-| 03 | `configure-linux.sh` | once | Linux |
-| 03 | `configure-mail.sh` | onchange | All |
-| 03 | `generate-ssh-config.sh` | onchange | All |
-| 03 | `backup-aictx.sh` | once before | Non-Windows (`install_aictx = true`) |
-| 03 | `build-aictx.sh` | onchange | Non-Windows, non-base (`install_aictx = true`) |
-| 03 | `sync-aictx.sh` | after apply | Non-Windows (`install_aictx = true`) |
-| 04 | `update-appstore.sh` | onchange | mac-personal |
-| 04 | `update-homebrew.sh` | onchange | macOS |
-| 04 | `update-linux.sh` | onchange | Linux |
-| 04 | `update-windows.ps1` | onchange | Windows |
+| 01 | `run_once_setup-macos.sh` | once | macOS |
+| 01 | `run_once_setup-linux.sh` | once | Linux |
+| 02 | `run_once_01-install-1password.sh` | once | macOS, Linux |
+| 02 | `run_once_01-install-1password.ps1` | once | Windows |
+| 02 | `run_once_02-install-linuxbrew.sh` | once | Linux (x86_64/arm64, non-OMV) |
+| 02 | `run_onchange_05-install-linux-flatpak.sh` | onchange | Linux Desktop |
+| 02 | `run_onchange_05-install-toolboxes.sh` | onchange | Fedora Atomic only |
+| 02 | `run_once_06-install-opencode-tools.sh` | once | Desktop profiles (`install_ocx`) |
+| 02 | `run_once_06-install-claude-plugins.sh` | once | Desktop profiles (`install_ocx`) |
+| 02 | `run_onchange_04-install-windows-packages.ps1` | onchange | Windows |
+| 02 | `run_onchange_03-brew-bundle.sh` | onchange | macOS, Linux (Homebrew) |
+| 02 | `run_onchange_04-install-linux-packages.sh` | onchange | Linux |
+| 03 | `run_once_configure-atuin.sh` | once | All (interactive) |
+| 03 | `run_once_configure-gpg.sh` | once | macOS (1Password) |
+| 03 | `run_once_configure-linux.sh` | once | Linux |
+| 03 | `run_onchange_configure-mail.sh` | onchange | All |
+| 03 | `run_onchange_generate-ssh-config.sh` | onchange | All |
+| 03 | `run_once_before_backup-aictx.sh` | once before | Non-Windows (`install_aictx = true`) |
+| 03 | `run_onchange_build-aictx.sh` | onchange | Non-Windows, non-base (`install_aictx = true`) |
+| 03 | `run_after_sync-aictx.sh` | after apply | Non-Windows (`install_aictx = true`) |
+| 04 | `run_onchange_update-appstore.sh` | onchange | mac-personal |
+| 04 | `run_onchange_update-homebrew.sh` | onchange | macOS |
+| 04 | `run_onchange_update-linux.sh` | onchange | Linux |
+| 04 | `run_onchange_update-windows.ps1` | onchange | Windows |
 
 ## Package Layers
 
@@ -153,50 +153,35 @@ All manifests live in `dot_private/` (mapped to `~/.private/`).
 ```mermaid
 graph TD
     subgraph Sources
-        VA[VoltAgent<br>132 agents]
-        MS[msitarzewski<br>22 agents]
-        ECC[ECC<br>27 agents]
-        CU[Custom<br>11 agents]
-        SK[Skills<br>654 modules]
+        VA[VoltAgent / msitarzewski<br>dot_claude/ agents & skills]
+        AX[jsoyer/aictx v1.0.0<br>pinned archive external]
     end
 
     subgraph Scripts
-        UCA[update-claude-agents]
-        UCS[update-claude-skills]
-        SYNC[sync-aictx.sh<br>runs after chezmoi apply]
+        UCA[update-claude-agents / skills]
+        SYNC[run_after_sync-aictx.sh<br>runs aictx apply when install_aictx=true]
     end
 
     subgraph Targets
-        CA[~/.claude/agents/]
-        CS[~/.claude/skills/]
-        QS[~/.qwen/skills/]
-        VS[~/.vibe/skills/]
+        CA[~/.claude/]
+        QA[~/.qwen/skills/]
+        VA2[~/.vibe/skills/]
+        CX[~/.codex/ / ~/.opencode/]
     end
 
-    VA --> UCA
-    MS --> UCA
-    ECC --> UCA
-    CU --> UCA
-    UCA --> CA
-
-    SK --> UCS
-    UCS --> |jsoyer/aictx → ~/.aictx/| SYNC
-    SYNC --> CS
-    SYNC --> QS
-    SYNC --> VS
+    VA --> UCA --> CA
+    AX -->|install_aictx=true| SYNC
+    SYNC --> CA
+    SYNC --> QA
+    SYNC --> VA2
+    SYNC --> CX
 ```
 
-**Plugins** (managed via `run_once_install-claude-plugins.sh`):
+**Plugins** (managed via `run_once_06-install-claude-plugins.sh`):
 - `octo@nyldn-plugins` -- Claude Octopus multi-AI orchestrator (39 commands, 32 personas, 50 skills)
 - LSP plugins: lua, pyright, swift, typescript, gopls
 
-**Commands**: 60 slash commands in `dot_claude/commands/` (`/plan`, `/verify`, `/code-review`, `/tdd`, `/build-fix`, language builds/reviews, etc.)
-
-**Rules**: 64 rule files in `dot_claude/rules/` (common best practices + 12 language-specific: TypeScript, Python, Rust, Go, Swift, C++, C#, Java, Kotlin, Perl, PHP)
-
-**Hooks**: `rtk-rewrite.sh` (token optimization on Bash calls), `claude-island-state.py` (state tracking), `console-log-check.sh` (debug statement warnings), `config-protection.sh` (protected file guard), `desktop-notify.sh` (macOS/Linux notifications)
-
-**MCP Servers**: 19 provided by the vendored `dot_claude/private_settings.json` (context7, fetch, github, 1password, playwright, 4x cloudflare, token-optimizer, etc.)
+**Commands / Rules / Hooks**: vendored in `dot_claude/` (pinned upstream commit `59f35666` in `docs/CLAUDE_UPSTREAM.json`), with native `rtk hook claude` PreToolUse hook wired in `dot_claude/private_settings.json`. Shared cross-CLI skills, agents, commands, and rules live in the opt-in [`jsoyer/aictx`](https://github.com/jsoyer/aictx) archive external (`~/.aictx/`).
 
 ## Shell Configuration
 
@@ -246,9 +231,9 @@ Managed via `.chezmoiexternal.toml.tmpl`. Git repos are cloned and refreshed eve
 | `.oh-my-zsh/custom/plugins/zsh-syntax-highlighting` | zsh-users/zsh-syntax-highlighting | Syntax highlighting |
 | `.config/tmux/plugins/tpm` | tmux-plugins/tpm | Tmux plugin manager |
 | `.wallpapers` | orangci/walls-catppuccin-mocha | Desktop wallpapers |
-| `.aictx` | jsoyer/aictx (pinned `v1.0.0` tarball, opt-in `install_aictx = true`) | Shared AI skills, agents, commands, rules |
+| `.aictx` | jsoyer/aictx (pinned `v1.0.0` tarball, SHA-256 `836121c6a0938e1a6bff6433b5aa7036c5742da5803c81140cc9cf55e48de27c`, opt-in `install_aictx = true`) | Shared AI skills, agents, commands, rules |
 
-Wallpapers are only fetched on desktop profiles (`package_profile != "base"`). `.aictx` is only fetched on non-Windows hosts when `install_aictx = true` (pinned by tag URL + SHA-256). Everything else is skipped on `fedora-atomic` and Windows.
+Wallpapers are only fetched on desktop profiles (`package_profile != "base"`). `.aictx` is opt-in (`install_aictx = false` by default) and is only fetched on non-Windows hosts when `install_aictx = true` (pinned by tag URL `v1.0.0` + SHA-256 in `.chezmoiexternal.toml.tmpl`). Everything else is skipped on `fedora-atomic` (`rpm-ostree`) and Windows.
 
 ## Security Architecture
 

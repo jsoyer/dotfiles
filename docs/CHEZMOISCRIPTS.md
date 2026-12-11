@@ -32,18 +32,22 @@ Handles manifests-based package installation and CLI tool setup, runs on manifes
 | Script | Trigger | OS/Profiles | Purpose |
 |--------|---------|-----|---------|
 | `run_onchange_02-untap-blacklisted-taps.sh` | Blacklist hash change | Homebrew hosts | Untap leftover `Brewfile_blacklist` taps so Homebrew 6 does not abort `brew update` on stale cask DSL (sidneys/homebrew). |
-| `run_onchange_03-brew-bundle.sh` | Brewfile hash change | macOS, Linuxbrew | `brew bundle` from the profile Brewfile + hostname overlay. Drops formulae Homebrew cannot pour (Tier 3 / no bottle, including bottled formulae with an unbottled required dep) so Intel Sequoia does not print `Installing X has failed!`. Already-installed copies are kept. |
-| `run_onchange_install-linux-packages.sh` | Manifest change | All Linux | Install packages from Aptfile/Dnffile/Pacfile manifests, GitHub CLI, 1Password CLI, uv |
-| `run_onchange_after_brew-bundle.sh` | Manifest change | macOS | Run post-Homebrew tasks (setup Python, Node via version managers) |
-| `run_once_install-linuxbrew.sh` | Once | Linux (all profiles except OMV hosts; x86_64/arm64 only, needs sudo) | Install Linuxbrew by default (RPi/servers/debian too; servers/debian get only `Brewfile_minimal` = `mise`, RPi keeps its existing set). 32-bit Pis skip it and get a standalone mise |
-| `run_once_install-1password.sh` | Once | macOS, Linux | Install 1Password CLI via official repos |
-| `run_once_install-1password.ps1` | Once | Windows | Install 1Password CLI via Scoop |
-| `run_once_install-windows-packages.ps1` | Once | Windows | Install packages from Scoop manifests |
-| `run_once_install-toolboxes.sh` | Once | Fedora (host) | Create and configure Fedora toolbox containers |
-| `run_once_install-linux-flatpak.sh` | Once | Linux Desktop | Install Flatpak and optional Flatpak apps (fallback GUI apps) |
-| `run_once_install-pi-apps.sh` | Once | Raspberry Pi (GUI) | Install Pi-Apps manager and GUI applications (Brave, Signal, Obsidian, etc.) |
-| `run_once_install-claude-plugins.sh` | Once | Desktop profiles | Install Claude Code plugins (octo@nyldn-plugins, LSP plugins) if `install_ocx` enabled |
-| `run_once_install-opencode-tools.sh` | Once | Desktop profiles | Install OpenCode CLI tools (ocx, oh-my-openagent) if `install_ocx` enabled |
+| `run_onchange_03-brew-bundle.sh` | Brewfile hash change | macOS, Linuxbrew | `brew bundle` from the profile Brewfile + hostname overlay. Drops formulae Homebrew cannot serve (Tier 3 / no bottle) via `brewfile-filter-bottled`, and classifies errors via `brew-bundle-classify.py` (`upstream-removed` prunes/retries and does not block apply). Already-installed copies are kept. |
+| `run_onchange_04-install-linux-packages.sh` | Manifest change | All Linux | Install packages from Aptfile/Dnffile/Pacfile manifests, GitHub CLI, 1Password CLI, uv |
+| `run_onchange_04-install-windows-packages.ps1` | Manifest change | Windows | Install packages from Scoop manifests |
+| `run_once_01-install-1password.sh` | Once | macOS, Linux | Install 1Password CLI via official repos |
+| `run_once_01-install-1password.ps1` | Once | Windows | Install 1Password CLI via Scoop |
+| `run_once_02-install-linuxbrew.sh` | Once | Linux (all profiles except OMV hosts; x86_64/arm64 only, needs sudo) | Install Linuxbrew by default (RPi/servers/debian too; servers/debian get only `Brewfile_minimal` = `mise`, RPi keeps its existing set). 32-bit Pis skip it and get a standalone mise |
+| `run_onchange_05-install-linux-flatpak.sh` | Manifest change | Linux Desktop | Install Flatpak and Flatpak apps from `Flatpakfile_*` |
+| `run_onchange_05-install-toolboxes.sh` | Script/profile change | Fedora Atomic (host) | Create and configure Fedora toolbox containers |
+| `run_once_05-install-pi-apps.sh` | Once | Raspberry Pi (GUI) | Install Pi-Apps manager and GUI applications (Brave, Signal, Obsidian, etc.) |
+| `run_once_06-install-claude-plugins.sh` | Once | Desktop profiles | Install Claude Code plugins (octo@nyldn-plugins, LSP plugins) if `install_ocx` enabled |
+| `run_once_06-install-opencode-tools.sh` | Once | Desktop profiles | Install OpenCode CLI tools (ocx, oh-my-openagent) if `install_ocx` enabled |
+| `run_once_install-claude-plugins-from-list.sh` | Once | Desktop profiles | Install additional Claude Code plugins from list |
+| `run_once_after_14-install-herdr.sh` | Once | Unix | Install herdr multiplexer (`--no-service` on Linux) |
+| `run_onchange_after_15-install-docker.{sh,ps1}` | Config change | `install_docker = true` | Install Docker / Podman / Colima / Docker Desktop |
+
+Retired one-time cleanup/migration scripts (`run_once_07-*` through `run_once_15-*`, `run_once_migrate-aictx-config`) and `dot_private/packages.yaml` have been removed after completing fleet-wide rollout.
 
 **Manifest system:**
 All packages are declared in `dot_private/` manifest files:
@@ -121,6 +125,7 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 - **Opt-out default**: `install_aictx` defaults to `false` everywhere, so hosts that have not opted in keep any existing `~/.aictx` untouched (ignored via `.chezmoiignore.tmpl`)
 
 **SSH Config Generation:**
+- Triggered on script/template change by `run_onchange_generate-ssh-config.sh` during `chezmoi apply`, and also checked on every `sysup` and `chezmoi-autoupdate` (phase B2.5) run via `dotfiles-generated-config ssh --if-changed` so 1Password `Infra/SSH Hosts` / `Private/.ssh/config` edits propagate without requiring a chezmoi template change
 - Linux preserves `~/.ssh/config` and adds the validated managed fragment under `config.d/`
 - macOS validates and installs the SSH document from 1Password; skips when 1Password is unavailable
 - Shell secrets are read once from 1Password and published as a validated pair; failed reads preserve prior files
