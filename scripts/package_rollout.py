@@ -22,7 +22,7 @@ two editable TSV tables (hosts.tsv, manifests.tsv) and ingested report files.
   verify --reports DIR_OR_FILE... --table-dir DIR [--source .] [--fleet fleet.yml]
       One line `OK <host>` or `FAIL <host> <reason>[,<reason>]` per host to migrate
       (source fleet|manual, usage not exclude); exit 1 on any FAIL.
-  diff-installed AVANT.json APRES.json
+  diff-installed BEFORE.json AFTER.json
       Two `report --json --installed` captures of one host: `manager: identity` per
       identity lost (exit 1), additions only counted on stderr; exit 2 when the
       captures cannot be compared. These three commands never write anything.
@@ -1096,8 +1096,8 @@ def build_parser():
     verify.add_argument("--source", default=str(ROOT))
     verify.add_argument("--fleet")
     diff = sub.add_parser("diff-installed")
-    diff.add_argument("before", metavar="AVANT.json")
-    diff.add_argument("after", metavar="APRES.json")
+    diff.add_argument("before", metavar="BEFORE.json")
+    diff.add_argument("after", metavar="AFTER.json")
     return parser
 
 
