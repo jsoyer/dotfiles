@@ -8,9 +8,9 @@ Type=oneshot
 ExecStart=%h/.local/bin/chezmoi-autoupdate
 TimeoutStartSec=300
 Environment="PATH=%h/.local/bin:%h/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:/usr/local/bin:/usr/bin:/bin:/snap/bin"
-# Fichier d'environnement facultatif (le tiret l'autorise absent). Il ne sert
-# plus aux notifications : les alertes d'echec passent par `agent-alert`, qui
-# lit lui-meme ~/.config/agent-alert.conf (genere ou `agent-alert --configure`).
+# Optional environment file (leading '-' allows it to be absent). No longer
+# used for notifications: failure alerts go through `agent-alert`, which reads
+# ~/.config/agent-alert.conf (generated or `agent-alert --configure`).
 EnvironmentFile=-%h/.config/chezmoi-autoupdate.env
 StandardOutput=journal
 StandardError=journal
