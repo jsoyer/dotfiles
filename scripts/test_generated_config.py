@@ -36,7 +36,7 @@ import os, re, sys
 fake = os.environ["FAKE_DIR"]
 with open(os.path.join(fake, "argv.log"), "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
-ref = sys.argv[sys.argv.index("--item") + 1] if "--item" in sys.argv else ""
+ref = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] in ("--item", "--document") else ""
 name = re.sub(r"[^A-Za-z0-9]", "_", ref)
 code = os.path.join(fake, name + ".exit")
 if os.path.exists(code):
@@ -92,6 +92,32 @@ class FakeSecretRead:
         config = home / ".config/secret-read/config"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text('OP_CLOUD_MODE="%s"\n' % mode)
+
+
+@unittest.skipUnless(os.name == "posix", "Unix file permissions required")
+class GeneratedFleet(FakeSecretRead, unittest.TestCase):
+    def test_private_inventory_preserves_original_bytes_and_retains_previous_on_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.install_fake(directory)
+            home = Path(directory) / "home"
+            output = home / ".local/share/fleet/fleet.yml"
+            ref = generated.FLEET_INVENTORY_REF
+            content = (ROOT / "dot_local/share/fleet/fleet.example.yml").read_bytes()
+            self.serve(ref, content)
+            with patch.dict(os.environ, {"XDG_DATA_HOME": ""}):
+                generated.generate_fleet(home)
+                self.assertEqual(output.read_bytes(), content)
+                self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+                self.assertIn("--document " + ref, self.requested())
+                for invalid in (b"", b"bad: value", b"secret: \xff"):
+                    self.serve(ref, invalid)
+                    with self.assertRaisesRegex(generated.ConfigError, "Invalid Fleet inventory"):
+                        generated.generate_fleet(home)
+                    self.assertEqual(output.read_bytes(), content)
+                self.fail_with(ref, 4)
+                with self.assertRaisesRegex(generated.ConfigError, "existing files were preserved"):
+                    generated.generate_fleet(home)
+                self.assertEqual(output.read_bytes(), content)
 
 
 @unittest.skipUnless(
