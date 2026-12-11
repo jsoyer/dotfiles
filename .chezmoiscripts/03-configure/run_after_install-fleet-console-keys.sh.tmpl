@@ -1,6 +1,6 @@
 {{- if eq .chezmoi.os "linux" -}}
 #!/usr/bin/env bash
-[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_onchange_after_install-fleet-console-keys.sh'
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_install-fleet-console-keys.sh'
 # Appends "console" public keys (dot_local/share/fleet/console-keys) to
 # ~/.ssh/authorized_keys, ONLY on a master (hostname in `masters:` of fleet.yml):
 # a console host (e.g. a Proxmox host) can thus open a shell on the master with
@@ -8,11 +8,12 @@
 # See docs/FLEET.md "Console keys". Never fails `chezmoi apply` (exit 0).
 #   keys sha256: {{ include "dot_local/share/fleet/console-keys" | sha256sum }}
 #   lib sha256: {{ include "dot_local/share/fleet/lib/console_keys.py" | sha256sum }}
-#   masters sha256: {{ include "dot_local/share/fleet/fleet.yml" | sha256sum }}
 set -uo pipefail
 command -v python3 >/dev/null 2>&1 || { echo "fleet-console-keys: python3 missing, skipped" >&2; exit 0; }
 SRC="{{ .chezmoi.sourceDir }}/dot_local/share/fleet"
-FLEET_YML="$SRC/fleet.yml" FLEET_CONSOLE_KEYS="$SRC/console-keys" \
+FLEET_DIR="${FLEET_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/fleet}"
+[ -r "${FLEET_YML:-$FLEET_DIR/fleet.yml}" ] || exit 0
+FLEET_DIR="$FLEET_DIR" FLEET_CONSOLE_KEYS="$SRC/console-keys" \
     python3 "$SRC/lib/console_keys.py" </dev/null || true
 exit 0
 {{- end -}}

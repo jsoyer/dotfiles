@@ -104,7 +104,7 @@ class GeneratedFleet(FakeSecretRead, unittest.TestCase):
             ref = generated.FLEET_INVENTORY_REF
             content = (ROOT / "dot_local/share/fleet/fleet.example.yml").read_bytes()
             self.serve(ref, content)
-            with patch.dict(os.environ, {"XDG_DATA_HOME": ""}):
+            with patch.dict(os.environ, {"XDG_DATA_HOME": "", "FLEET_DIR": "", "FLEET_YML": ""}):
                 generated.generate_fleet(home)
                 self.assertEqual(output.read_bytes(), content)
                 self.assertEqual(output.stat().st_mode & 0o777, 0o600)
@@ -118,6 +118,28 @@ class GeneratedFleet(FakeSecretRead, unittest.TestCase):
                 with self.assertRaisesRegex(generated.ConfigError, "existing files were preserved"):
                     generated.generate_fleet(home)
                 self.assertEqual(output.read_bytes(), content)
+
+    def test_automatic_refresh_only_for_an_existing_master(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.install_fake(directory)
+            home = Path(directory) / "home"
+            output = home / "fleet.yml"
+            ref = generated.FLEET_INVENTORY_REF
+            original = (ROOT / "dot_local/share/fleet/fleet.example.yml").read_bytes()
+            updated = original + b"# reload\n"
+            self.serve(ref, updated)
+            with patch.dict(os.environ, {"FLEET_HOSTNAME": "sample-controller"}):
+                generated.generate_fleet(home, output, if_master=True)
+                self.assertEqual(self.requested(), [])
+                home.mkdir(exist_ok=True)
+                output.write_bytes(original)
+            with patch.dict(os.environ, {"FLEET_HOSTNAME": "sample-worker"}):
+                generated.generate_fleet(home, output, if_master=True)
+                self.assertEqual(self.requested(), [])
+                self.assertEqual(output.read_bytes(), original)
+            with patch.dict(os.environ, {"FLEET_HOSTNAME": "sample-controller"}):
+                generated.generate_fleet(home, output, if_master=True)
+                self.assertEqual(output.read_bytes(), updated)
 
 
 @unittest.skipUnless(

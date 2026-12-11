@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -193,16 +194,27 @@ def read_item(ref: str) -> bytes:
     return read_secret(ref, "--item")
 
 
-def generate_fleet(home: Path, target: Path | None = None) -> None:
+def generate_fleet(
+    home: Path, target: Path | None = None, *, if_master: bool = False
+) -> None:
     library = Path(__file__).resolve().parents[1] / "share/fleet/lib"
     sys.path.insert(0, str(library))
     try:
-        from inventory import parse_yaml_subset, validate
+        from inventory import InventoryError, load_inventory, parse_yaml_subset, validate
     finally:
         sys.path.pop(0)
     if target is None:
         data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
-        target = data_home / "fleet/fleet.yml"
+        fleet_dir = Path(os.environ.get("FLEET_DIR") or data_home / "fleet")
+        target = Path(os.environ.get("FLEET_YML") or fleet_dir / "fleet.yml")
+    if if_master:
+        try:
+            masters = load_inventory(str(target)).get("masters") or []
+        except InventoryError:
+            return
+        hostname = (os.environ.get("FLEET_HOSTNAME") or socket.gethostname()).split(".")[0].lower()
+        if hostname not in masters:
+            return
     with locked(home):
         content = read_secret(FLEET_INVENTORY_REF, "--document")
         try:
@@ -848,10 +860,11 @@ def main() -> int:
         "--home", type=Path, default=Path.home(), help=argparse.SUPPRESS
     )
     parser.add_argument("--fleet-output", type=Path, help="Fleet inventory output for a canary")
+    parser.add_argument("--if-master", action="store_true", help="For fleet: only refresh an existing master")
     parser.add_argument("--platform", default=sys.platform, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.fleet_output is not None and args.kind != "fleet":
-        parser.error("--fleet-output requires fleet")
+    if (args.fleet_output is not None or args.if_master) and args.kind != "fleet":
+        parser.error("--fleet-output and --if-master require fleet")
 
     def interrupted(_signal, _frame):
         raise InterruptedError("Generation interrupted")
@@ -865,7 +878,7 @@ def main() -> int:
         elif args.kind == "alert":
             generate_alert(args.home)
         elif args.kind == "fleet":
-            generate_fleet(args.home, args.fleet_output)
+            generate_fleet(args.home, args.fleet_output, if_master=args.if_master)
         else:
             generate_secrets(args.home)
     except (OSError, ConfigError, subprocess.SubprocessError) as error:

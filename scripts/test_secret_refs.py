@@ -230,7 +230,7 @@ class TestVaultRules(RuleCase):
 
     def test_private_guard_mutation_on_fleet_yml(self):
         """Re-introducing the Telegram token ref in fleet.yml must turn the guard red."""
-        label = "dot_local/share/fleet/fleet.yml"
+        label = "dot_local/share/fleet/fleet.example.yml"
         real = os.path.join(REPO, label)
         rule = RULES["private-vault"]
         self.assertEqual(scan_file(rule, real, label), [])

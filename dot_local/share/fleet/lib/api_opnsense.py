@@ -218,7 +218,7 @@ def default_tailnet_suffix() -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
-# fleet.yml is public: api urls write the tailnet domain as {tailnet}, filled in on the
+# API URLs use the {tailnet} placeholder, filled in on the
 # master from FLEET_TAILNET_SUFFIX or, unset, from Tailscale itself.
 TAILNET_PLACEHOLDER = "{tailnet}"
 _TAILNET_SUFFIX_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\.ts\.net$")
