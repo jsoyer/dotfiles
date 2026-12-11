@@ -802,7 +802,7 @@ fi
 
 if [ "$RECEIVER" = 1 ]; then
   if [ "$BUILD" = no-hardware ] && [ -z "$CURRENT" ] && [ "$INSTALL" = 1 ] && ! has_incoming; then
-    warn "$SELF: skipped: mémoire < 1 900 000 kio : poser LIVESYNC_BUILD=0 et le pousser depuis un constructeur (LIVESYNC_PUSH_TO)"
+    warn "$SELF: skipped: memory < 1 900 000 kB: set LIVESYNC_BUILD=0 and push from a builder (LIVESYNC_PUSH_TO)"
     exit 1
   fi
   acquire_lock

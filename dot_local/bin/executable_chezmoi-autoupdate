@@ -528,10 +528,10 @@ if [[ "${STATUS}" == "error" ]]; then
         osascript -e "display notification \"${_error_summary}\" with title \"chezmoi-autoupdate\"" \
             2>>"${LOG_FILE}" || true
     elif command -v notify-send >/dev/null 2>&1; then
-        # urgency=critical rend la notification PERSISTANTE sous GNOME : elle
-        # ne se ferme jamais toute seule et s'empile a chaque run horaire.
-        # normal la laisse expirer, et le hint x-canonical-private-synchronous
-        # fait REMPLACER la precedente au lieu d'en ajouter une (GNOME/mako).
+        # urgency=critical makes the notification PERSISTENT under GNOME: it never
+        # closes on its own and piles up on every hourly run.
+        # normal lets it expire, and the x-canonical-private-synchronous hint
+        # REPLACES the previous notification instead of adding a new one (GNOME/mako).
         notify-send --urgency=normal \
             --app-name="chezmoi-autoupdate" \
             -h "string:x-canonical-private-synchronous:chezmoi-autoupdate" \

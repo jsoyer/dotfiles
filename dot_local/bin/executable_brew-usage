@@ -211,8 +211,8 @@ class C:
 
 def color_days(c: C, d: int | None) -> str:
     if d is None:
-        return c.grey("jamais/?")
-    label = f"{d}j"
+        return c.grey("never/?")
+    label = f"{d}d"
     if d <= 30:
         return c.green(label)
     if d <= 180:
@@ -225,8 +225,8 @@ def fmt_date(t: float | None) -> str:
 
 
 def summary(c: C, rows: list[dict]) -> None:
-    buckets = [("≤7j", 0, 7), ("≤30j", 8, 30), ("≤90j", 31, 90),
-               ("≤180j", 91, 180), ("≤1an", 181, 365), (">1an", 366, 10**9)]
+    buckets = [("≤7d", 0, 7), ("≤30d", 8, 30), ("≤90d", 31, 90),
+               ("≤180d", 91, 180), ("≤1yr", 181, 365), (">1yr", 366, 10**9)]
     counts = []
     for _lbl, lo, hi in buckets:
         counts.append(sum(1 for r in rows
@@ -235,12 +235,12 @@ def summary(c: C, rows: list[dict]) -> None:
     n_form = sum(1 for r in rows if r["type"] == "formula")
     n_cask = sum(1 for r in rows if r["type"] == "cask")
     stale = sum(1 for r in rows if r["days"] is None or r["days"] > 180)
-    print(c.bold(f"  {len(rows)} paquets analysés  ")
+    print(c.bold(f"  {len(rows)} packages analyzed  ")
           + c.dim(f"· {n_form} formulae · {n_cask} casks · "
-                  f"{stale} dorment >180j/inconnu"))
+                  f"{stale} idle >180d/unknown"))
     print()
     mx = max(counts + [unknown, 1])
-    allb = list(zip([b[0] for b in buckets], counts)) + [("inconnu", unknown)]
+    allb = list(zip([b[0] for b in buckets], counts)) + [("unknown", unknown)]
     tint = [c.green, c.green, c.yellow, c.yellow, c.red, c.red, c.grey]
     for (lbl, n), paint in zip(allb, tint):
         bar = paint("█" * int(n / mx * 34)) if n else ""
@@ -250,27 +250,27 @@ def summary(c: C, rows: list[dict]) -> None:
 
 def print_table(c: C, rows: list[dict], show_dates: bool) -> None:
     w = min(max((len(r["name"]) for r in rows), default=10), 34)
-    head = f"  {'PAQUET':<{w}}  {'TYPE':<4}  {'DERNIER':>10}"
+    head = f"  {'PACKAGE':<{w}}  {'TYPE':<4}  {'LAST USED':>10}"
     if show_dates:
-        head += f"  {'LE':<10}  {'INSTALLÉ':>9}"
+        head += f"  {'ON':<10}  {'INSTALLED':>9}"
     print(c.dim(head))
     for r in rows:
         name = r["name"] if len(r["name"]) <= w else r["name"][:w - 1] + "…"
         typ = c.cyan("cask") if r["type"] == "cask" else c.dim("form")
         # color codes have zero visible width, so pad the plain label first
-        d_plain = "jamais/?" if r["days"] is None else f"{r['days']}j"
+        d_plain = "never/?" if r["days"] is None else f"{r['days']}d"
         used_cell = color_days(c, r["days"]) + " " * max(0, 10 - len(d_plain))
         line = f"  {c.bold(name)}{' ' * max(0, w - len(name))}  {typ}{' ' * (4 - 4)}  {used_cell}"
         if show_dates:
             line += f"  {c.dim(fmt_date(r['last_used'])):<10}"
-            age = f"{r['age']}j" if r["age"] is not None else "—"
+            age = f"{r['age']}d" if r["age"] is not None else "—"
             line += f"  {c.dim(age):>9}"
         print(line)
 
 
-HTML_TEMPLATE = r"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
+HTML_TEMPLATE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Audit d'usage Homebrew</title>
+<title>Homebrew Usage Audit</title>
 <style>
   :root{
     --ground:#F6F5F1; --panel:#FFFFFF; --ink:#1B1A17; --ink2:#57534A;
@@ -349,63 +349,63 @@ HTML_TEMPLATE = r"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
 </style></head><body>
 <div class="wrap">
   <header>
-    <p class="eyebrow">Homebrew · audit d'usage · __DATE__</p>
-    <h1>Qui sert vraiment, et qui dort ?</h1>
-    <p class="sub">Homebrew ne compte pas les usages. Cette estimation s'appuie sur le
-      dernier <em>accès fichier</em> (<code>atime</code>) des binaires pour les formulae, et sur la date de
-      dernier lancement <em>Spotlight</em> pour les casks. Un usage <b>ancien est fiable</b> (le paquet dort) ;
-      un usage récent l'est moins (un scan d'arrière-plan peut toucher un fichier).</p>
+    <p class="eyebrow">Homebrew · usage audit · __DATE__</p>
+    <h1>What is actually used, and what is idle?</h1>
+    <p class="sub">Homebrew keeps no usage counter. This estimate relies on the
+      latest <em>file access</em> (<code>atime</code>) of binaries for formulae, and on the
+      latest <em>Spotlight</em> launch date for casks. <b>Old timestamps are reliable</b> (the package is idle);
+      recent ones are less so (a background scan can touch a file).</p>
   </header>
   <div class="stats">
-    <div class="stat"><div class="k">Formulae directes</div><div class="v">__NFORM__ <small>leaves</small></div></div>
+    <div class="stat"><div class="k">Direct formulae</div><div class="v">__NFORM__ <small>leaves</small></div></div>
     <div class="stat"><div class="k">Casks (apps)</div><div class="v">__NCASK__</div></div>
-    <div class="stat"><div class="k">Dépendances tirées</div><div class="v">__NDEPS__ <small>auto</small></div></div>
-    <div class="stat"><div class="k">Dorment &gt; 180j / inconnu</div><div class="v" style="color:var(--stale)">__NSTALE__</div></div>
+    <div class="stat"><div class="k">Pulled dependencies</div><div class="v">__NDEPS__ <small>auto</small></div></div>
+    <div class="stat"><div class="k">Idle &gt; 180d / unknown</div><div class="v" style="color:var(--stale)">__NSTALE__</div></div>
   </div>
-  <div class="hist"><h2>Répartition par dernier usage</h2><div class="bars" id="bars"></div></div>
+  <div class="hist"><h2>Distribution by last usage</h2><div class="bars" id="bars"></div></div>
   <div class="toolbar">
     <div class="segs" id="segs">
-      <button class="seg on" data-f="all">Tout</button>
+      <button class="seg on" data-f="all">All</button>
       <button class="seg" data-f="form">Formulae</button>
       <button class="seg" data-f="cask">Casks</button>
-      <button class="seg" data-f="stale">À nettoyer</button>
+      <button class="seg" data-f="stale">Stale</button>
     </div>
-    <div class="search"><input id="q" type="search" placeholder="filtrer par nom…" aria-label="filtrer"></div>
+    <div class="search"><input id="q" type="search" placeholder="filter by name…" aria-label="filter"></div>
     <div class="count" id="count"></div>
   </div>
   <div class="tablewrap"><div class="scroll">
     <table>
       <thead><tr>
         <th class="stripe"></th>
-        <th data-s="n">Paquet <span class="ar">▲▼</span></th>
+        <th data-s="n">Package <span class="ar">▲▼</span></th>
         <th data-s="t">Type <span class="ar">▲▼</span></th>
-        <th class="num" data-s="d">Dernier usage <span class="ar">▲▼</span></th>
+        <th class="num" data-s="d">Last used <span class="ar">▲▼</span></th>
         <th class="num col-hide" data-s="lu">Date <span class="ar">▲▼</span></th>
-        <th class="num col-hide" data-s="a">Installé depuis <span class="ar">▲▼</span></th>
+        <th class="num col-hide" data-s="a">Installed age <span class="ar">▲▼</span></th>
       </tr></thead>
       <tbody id="tb"></tbody>
     </table>
   </div></div>
   <p class="foot">
-    <b>Lecture.</b> La colonne « dernier usage » compte les jours depuis le dernier accès détecté.
-    <span class="pill fresh">&le;30j</span> actif · <span class="pill aging">&le;180j</span> occasionnel ·
-    <span class="pill stale">&gt;180j</span> candidat · <span class="pill unk">?</span> jamais vu / non résolu.<br>
-    <b>Limites.</b> L'<code>atime</code> APFS est mis à jour paresseusement ; Spotlight, l'antivirus ou une
-    commande <code>brew</code> peuvent rafraîchir un fichier sans que tu aies lancé l'outil. Les
-    <b>__NDEPS__ dépendances</b> ne sont pas listées : elles suivent l'usage de ce qui en dépend.
-    Avant toute purge : <code>brew uses --installed &lt;paquet&gt;</code>.
+    <b>Reading guide.</b> The "Last used" column counts days since the last detected access.
+    <span class="pill fresh">&le;30d</span> active · <span class="pill aging">&le;180d</span> occasional ·
+    <span class="pill stale">&gt;180d</span> candidate · <span class="pill unk">?</span> never seen / unresolved.<br>
+    <b>Caveats.</b> APFS <code>atime</code> updates lazily; Spotlight, antivirus, or a
+    <code>brew</code> command can touch a file without you launching the tool. The
+    <b>__NDEPS__ dependencies</b> are not listed: they follow whatever depends on them.
+    Before removing anything: <code>brew uses --installed &lt;package&gt;</code>.
   </p>
 </div>
 <script>
 const DATA = __DATA__;
 const bucketDefs = [
-  {k:"≤7j",  test:d=>d!=null&&d<=7,   c:"var(--fresh)"},
-  {k:"≤30j", test:d=>d!=null&&d>7&&d<=30,  c:"#5A8E5A"},
-  {k:"≤90j", test:d=>d!=null&&d>30&&d<=90, c:"#8C8F3C"},
-  {k:"≤180j",test:d=>d!=null&&d>90&&d<=180,c:"var(--aging)"},
-  {k:"≤1an", test:d=>d!=null&&d>180&&d<=365,c:"#B5622A"},
-  {k:">1an",  test:d=>d!=null&&d>365, c:"var(--stale)"},
-  {k:"inconnu",test:d=>d==null,       c:"var(--unk)"},
+  {k:"≤7d",  test:d=>d!=null&&d<=7,   c:"var(--fresh)"},
+  {k:"≤30d", test:d=>d!=null&&d>7&&d<=30,  c:"#5A8E5A"},
+  {k:"≤90d", test:d=>d!=null&&d>30&&d<=90, c:"#8C8F3C"},
+  {k:"≤180d",test:d=>d!=null&&d>90&&d<=180,c:"var(--aging)"},
+  {k:"≤1yr", test:d=>d!=null&&d>180&&d<=365,c:"#B5622A"},
+  {k:">1yr",  test:d=>d!=null&&d>365, c:"var(--stale)"},
+  {k:"unknown",test:d=>d==null,       c:"var(--unk)"},
 ];
 const counts = bucketDefs.map(b=>DATA.filter(r=>b.test(r.d)).length);
 const maxc = Math.max(...counts, 1);
@@ -417,7 +417,7 @@ bucketDefs.forEach((b,i)=>{
   requestAnimationFrame(()=>{col.querySelector(".bar").style.height=(counts[i]/maxc*100)+"%";});
 });
 function cls(d){ if(d==null)return"unk"; if(d<=30)return"fresh"; if(d<=180)return"aging"; return"stale"; }
-function label(d){ if(d==null)return"jamais / ?"; return d+" j"; }
+function label(d){ if(d==null)return"never / ?"; return d+" d"; }
 function stripeColor(d){ if(d==null)return"var(--unk)"; if(d<=30)return"var(--fresh)"; if(d<=180)return"var(--aging)"; return"var(--stale)"; }
 let filter="all", q="", sortKey="d", sortDir=-1;
 const tb=document.getElementById("tb"), countEl=document.getElementById("count");
@@ -443,8 +443,8 @@ function render(){
     +'<td><span class="badge '+r.t+'">'+(r.t==="cask"?"cask":"formula")+'</span></td>'
     +'<td class="num"><span class="pill '+cls(r.d)+'">'+label(r.d)+'</span></td>'
     +'<td class="num col-hide dt">'+(r.lu||"—")+'</td>'
-    +'<td class="num col-hide dt">'+(r.a!=null?r.a+" j":"—")+'</td></tr>').join("");
-  countEl.textContent=rows.length+" / "+DATA.length+" affichés";
+    +'<td class="num col-hide dt">'+(r.a!=null?r.a+" d":"—")+'</td></tr>').join("");
+  countEl.textContent=rows.length+" / "+DATA.length+" shown";
 }
 document.getElementById("segs").addEventListener("click",e=>{
   const b=e.target.closest(".seg"); if(!b)return;
@@ -500,7 +500,7 @@ def main() -> int:
         return 0
 
     if not run(["brew", "--version"]).strip():
-        sys.stderr.write("brew introuvable dans le PATH.\n")
+        sys.stderr.write("brew not found in PATH.\n")
         return 1
 
     prefix = brew_prefix()
@@ -543,9 +543,9 @@ def main() -> int:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(html)
         except OSError as e:
-            sys.stderr.write(f"Écriture impossible ({path}): {e}\n")
+            sys.stderr.write(f"Failed to write ({path}): {e}\n")
             return 1
-        print(f"Rapport écrit : {path}")
+        print(f"Report written: {path}")
         if args.open:
             opener = "open" if sys.platform == "darwin" else "xdg-open"
             subprocess.run([opener, path], check=False)
@@ -566,7 +566,7 @@ def main() -> int:
         print("# Each package is checked with `brew uses` so nothing depended-on is removed.")
         print("set -euo pipefail\n")
         for r in leaves:
-            d = "jamais/inconnu" if r["days"] is None else f"{r['days']}j idle"
+            d = "never/unknown" if r["days"] is None else f"{r['days']}d idle"
             kind = "--cask " if r["type"] == "cask" else ""
             print(f'# {r["name"]} ({d})')
             if r["type"] == "formula":
@@ -576,7 +576,7 @@ def main() -> int:
             else:
                 print(f'brew uninstall --cask {r["name"]}')
             print()
-        sys.stderr.write(f"# {len(leaves)} paquets candidats.\n")
+        sys.stderr.write(f"# {len(leaves)} candidate packages.\n")
         return 0
 
     color = C(on=sys.stdout.isatty() and not args.no_color)
@@ -584,8 +584,8 @@ def main() -> int:
     print_table(color, rows, show_dates=True)
     if args.stale is not None:
         print()
-        print(color.dim(f"  → {len(rows)} candidats (idle > {args.stale}j). "
-                        f"Génère un script : brew-usage --uninstall-script --stale {args.stale}"))
+        print(color.dim(f"  → {len(rows)} candidates (idle > {args.stale}d). "
+                        f"Generate a script: brew-usage --uninstall-script --stale {args.stale}"))
     return 0
 
 
