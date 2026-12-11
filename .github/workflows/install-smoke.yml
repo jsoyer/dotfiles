@@ -1,0 +1,65 @@
+name: Install smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - README.md
+      - scripts/bootstrap.sh
+      - '.chezmoi*'
+      - '.chezmoi*/**'
+      - .github/workflows/install-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Base install / ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: Ubuntu
+            image: ubuntu:24.04
+            profile: ubuntu-server
+          - os: Fedora
+            image: fedora:44
+            profile: fedora-desktop
+    container: ${{ matrix.image }}
+    steps:
+      - name: Prepare regular account and download tools
+        shell: bash
+        run: |
+          if command -v apt-get >/dev/null; then
+            apt-get update
+            apt-get install -y sudo git curl ca-certificates
+          else
+            dnf install -y sudo git shadow-utils
+          fi
+          useradd -m smoke
+          echo 'smoke ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/smoke
+          chmod 440 /etc/sudoers.d/smoke
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Apply reviewed revision and inspect managed files
+        shell: bash
+        run: |
+          # Bootstrap clones its usual URL. Resolve it to the checked-out revision.
+          git config --system safe.directory "$GITHUB_WORKSPACE"
+          git config --system url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/jsoyer/dotfiles.git
+          cd scripts
+          sudo -Hu smoke bash -eo pipefail <<'SMOKE'
+          DOTFILES_PACKAGE_PROFILE=base bash bootstrap.sh --non-interactive
+          export PATH="$HOME/.local/bin:$PATH"
+          test "$(chezmoi execute-template '{{ .package_profile }}')" = base
+          test "$(chezmoi execute-template '{{ .machine_profile }}')" = "${{ matrix.profile }}"
+          chezmoi managed | sed -n '1,10p'
+          test -f "$HOME/.bashrc"
+          SMOKE
+          test "$(git -C /home/smoke/.local/share/chezmoi -c safe.directory='*' rev-parse HEAD)" = "$GITHUB_SHA"
