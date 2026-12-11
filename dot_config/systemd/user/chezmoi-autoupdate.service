@@ -6,7 +6,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=%h/.local/bin/chezmoi-autoupdate
-TimeoutStartSec=300
+# The updater bounds individual phases. Leave time for fetch, init, apply and reporting.
+TimeoutStartSec=20min
 Environment="PATH=%h/.local/bin:%h/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:/usr/local/bin:/usr/bin:/bin:/snap/bin"
 # Optional environment file (leading '-' allows it to be absent). No longer
 # used for notifications: failure alerts go through `agent-alert`, which reads
