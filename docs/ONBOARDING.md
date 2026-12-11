@@ -194,20 +194,32 @@ What tools it has access to.
 
 ### Adding a skill
 
-Shared skills live in the external repository [`jsoyer/aictx`](https://github.com/jsoyer/aictx) (deployed opt-in to `~/.aictx/` when `install_aictx = true` in `chezmoi.toml`). Add a directory under `skills/` in `jsoyer/aictx`:
+Shared skills live in the external repository [`jsoyer/aictx`](https://github.com/jsoyer/aictx), pulled opt-in to `~/.aictx/` as a pinned archive external (`v1.0.0`, SHA-256 `836121c6a0938e1a6bff6433b5aa7036c5742da5803c81140cc9cf55e48de27c` in `.chezmoiexternal.toml.tmpl`; `install_aictx = false` by default). Add a directory under `skills/` in `jsoyer/aictx`:
 
 ```bash
 mkdir -p skills/my-skill
 vim skills/my-skill/SKILL.md
 ```
 
-Tag a release in `jsoyer/aictx`, bump the version and SHA-256 checksum in `.chezmoiexternal.toml.tmpl`, then apply dotfiles to update `~/.aictx/` and refresh CLI symlinks:
+Tag a release in `jsoyer/aictx`, bump the version tag and SHA-256 checksum in `.chezmoiexternal.toml.tmpl`, then apply dotfiles (with `install_aictx = true` in `chezmoi.toml`) to update `~/.aictx/` and refresh CLI symlinks:
 
 ```bash
 chezmoi apply
 ```
 
 > On hosts with `install_aictx = true`, `run_after_sync-aictx.sh` runs after `chezmoi apply` (`aictx apply` manages symlinks).
+
+### Installing and updating AI CLIs (`install-ai` & `agent-host-setup`)
+
+Seven AI CLIs are owned by `install-ai` (check with `install-ai --list-owned`:
+`claude`, `copilot`, `codex`, `grok`, `pi`, `omp`, `agy`), installed via each
+tool's official channel so they never conflict with Homebrew/mise duplicates
+(`install-ai --status`, `install-ai --only <cli>`, upgraded by `update-ai` /
+`sysup`). On headless Linux agent hosts, `agent-host-setup` installs the
+separate mise toolset (`dot_local/share/agent-host/mise-agents.toml`: Node, Bun,
+uv, OpenCode v1/v2, Cline, Obsidian Headless, Gemini CLI, Mistral Vibe, RTK,
+plus optional `--paseo`), runs `install-ai`, and cleans up any legacy mise copies
+of `install-ai`-owned CLIs (headless agent setup not verified on macOS/Windows).
 
 ### Updating agents from upstream
 
@@ -270,7 +282,7 @@ Scripts gracefully degrade:
 |-------------|---------|
 | Apply dotfiles | `ca` (wrapper for `chezmoi apply -v` that flags warnings) |
 | Sync from git + apply | `cu` (alias for `chezmoi update -v`) |
-| Update everything | `cup` (update + upgrade packages) |
+| Update everything | `cup` (update + `sysup` + docker update) or `cmupgrade` (`sysup` wrapper) |
 | Add a file to chezmoi | `chezmoi add ~/.config/tool/config` |
 | Re-sync a changed file | `chezmoi re-add ~/.config/tool/config` |
 | Preview changes | `chezmoi diff` |

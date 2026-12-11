@@ -179,13 +179,13 @@ chezmoi data | grep machine_profile
 
 ### Skill symlinks broken
 
-**Symptom**: `~/.claude/skills/` has dangling symlinks.
+**Symptom**: `~/.claude/skills/` or other AI CLI skill directories have dangling symlinks (on hosts with `install_aictx = true`).
 
-**Fix**: Re-trigger the sync script:
+**Fix**: Refresh the `~/.aictx/` archive external (if needed) and re-run `aictx apply`:
 
 ```bash
-touch ~/.local/share/chezmoi/dot_agents/dot_skill-lock.json
 chezmoi apply -v
+aictx apply --yes
 ```
 
 ### SSH config not generated
@@ -318,60 +318,24 @@ chezmoi re-add --encrypt <each encrypted file>
 
 ### Lifecycle Scripts (`.chezmoiscripts/`)
 
-| Phase | Script | Trigger | Platform |
-|-------|--------|---------|----------|
-| 01-setup | `setup-macos.sh` | once | macOS |
-| 01-setup | `setup-linux.sh` | once | Linux |
-| 02-install | `install-1password.sh` | once | macOS, Linux |
-| 02-install | `install-1password.ps1` | once | Windows |
-| 02-install | `install-linuxbrew.sh` | once | Linux desktop |
-| 02-install | `install-linux-flatpak.sh` | once | Linux (Flatpak) |
-| 02-install | `install-toolboxes.sh` | once | Fedora Atomic |
-| 02-install | `install-opencode-tools.sh` | once | Desktop profiles |
-| 02-install | `install-claude-plugins.sh` | once | Desktop profiles |
-| 02-install | `install-windows-packages.ps1` | once | Windows |
-| 02-install | `brew-bundle.sh` | onchange | macOS, Linux (Homebrew) |
-| 02-install | `install-linux-packages.sh` | onchange | Linux |
-| 03-configure | `configure-atuin.sh` | once | All |
-| 03-configure | `configure-gpg.sh` | once | macOS |
-| 03-configure | `configure-linux.sh` | once | Linux |
-| 03-configure | `configure-mail.sh` | onchange | All |
-| 03-configure | `generate-ssh-config.sh` | onchange | All |
-| 03-configure | `backup-aictx.sh` | once before | Non-Windows (`install_aictx = true`) |
-| 03-configure | `build-aictx.sh` | onchange | Non-Windows, non-base (`install_aictx = true`) |
-| 03-configure | `sync-aictx.sh` | after apply | Non-Windows (`install_aictx = true`) |
-| 04-update | `update-appstore.sh` | onchange | mac-personal |
-| 04-update | `update-homebrew.sh` | onchange | macOS |
-| 04-update | `update-linux.sh` | onchange | Linux |
-| 04-update | `update-windows.ps1` | onchange | Windows |
-| 05-maintenance | `maintenance-container.sh` | always | All |
+See [CHEZMOISCRIPTS.md](CHEZMOISCRIPTS.md) for the complete reference across stages (`01-setup`, `02-install`, `03-configure`, `04-update`, `99-retry`).
 
-### Utility Scripts (`~/.local/bin/`)
+### Key Utility Scripts (`~/.local/bin/`)
+
+See [dot_local/bin/README.md](../dot_local/bin/README.md) for the full catalog of all utility scripts. Highlights:
 
 | Script | Purpose | Usage |
 |--------|---------|-------|
-| `breww` | Homebrew wrapper, auto-syncs Brewfile | `brew install foo` (aliased) |
-| `aptw` | APT wrapper, auto-syncs Aptfile | `apt install foo` (aliased) |
-| `dnfw` | DNF wrapper, auto-syncs Dnffile | `dnf install foo` (aliased) |
-| `pacmanw` | Pacman wrapper, auto-syncs Pacfile | `pacman -S foo` (aliased) |
-| `yayw` | YAY/AUR wrapper, auto-syncs Pacfile_aur | `yay -S foo` (aliased) |
-| `ostreew` | rpm-ostree wrapper, auto-syncs Pacfile | `ostreew install foo` |
-| `scoopw` | Scoop wrapper, auto-syncs Scoopfile | `scoop install foo` (aliased) |
-| `update-claude-agents` | Pull agents from upstream sources | `update-claude-agents [--dry-run]` |
-| `update-claude-skills` | Pull skills from upstream sources | `update-claude-skills [--dry-run]` |
-| `sync-mcp-servers` | Sync Claude MCP config to OpenCode | `sync-mcp-servers [--dry-run]` |
-| `claude-init` | Generate CLAUDE.md for new projects | `claude-init` |
-| `tbx-app` | Create .desktop wrapper for toolbox app | `tbx-app <container> <app>` |
-| `tbx-export-apps` | Bulk export toolbox apps | `tbx-export-apps <container>` |
+| `breww`, `aptw`, `dnfw`, `pacmanw`, `yayw`, `ostreew`, `scoopw`, `apkw`, `pkgw`, `flatpakw`, `masw` | Package manager wrappers tracking host manifests | `brew install foo` (aliased) |
+| `sysup` / `cmupgrade` | Unified system updater (`cmupgrade` wraps `sysup`) | `sysup [--reboot]` / `cmupgrade [--dry-run]` |
+| `install-ai` / `update-ai` | Official installers/updaters for `claude`, `copilot`, `codex`, `grok`, `pi`, `omp`, `agy` | `install-ai [--status\|--list-owned]` |
+| `livesync` / `livesync-setup` / `livesync-update` / `livesync-settings` | Self-hosted LiveSync CLI wrapper, setup, builder, and settings | `livesync [--instance N] status\|sync` |
+| `fleet` | Tailnet fleet orchestrator (`ping`, `check`, `up`, `reboot`, `packages`, `bootstrap`) | `fleet check` / `fleet up` |
+| `mcp-add` / `proxmox-mcp-add` | Register tailnet MCP servers (`MCP_<NAME>_TOKEN` env refs) | `mcp-add [--check]` |
+| `dotfiles-generated-config` | Atomic SSH, shell secrets, and `agent-alert` generator | `dotfiles-generated-config ssh [--if-changed]\|secrets\|alert` |
+| `agent-alert` | Telegram-only remote alerts with classified logging | `agent-alert --test` |
 | `chezmoi-autoupdate` | Central auto-update + auto-heal daemon | `chezmoi-autoupdate [--dry-run] [--rollback]` |
-| `chezmoi-validate` | Pre-apply validation suite | `chezmoi-validate [--strict]` |
-| `cmhealth` | Full system health check | `cmhealth` |
-| `cmbench` | Shell startup performance benchmark | `cmbench` |
-| `cmaudit` | Audit missing command dependencies | `cmaudit` |
-| `cmrollback` | Interactive commit rollback | `cmrollback` |
-| `cmreload` | Live reload configs in active shell | `cmreload [--tmux-only]` |
-| `cmwho` | Show last dotfile pusher | `cmwho` |
-| `cminventory` | Fleet status from heartbeats | `cminventory` |
+| `cmhealth` / `cmstatus` / `cmlog` / `cmrollback` / `cminventory` | Health, auto-update status, logs, rollback | `cmhealth` |
 
 ---
 
@@ -475,7 +439,7 @@ chezmoi-autoupdate --rollback
 
 ### Debug Notification Failures
 
-**Remote alerts (Telegram) go through `agent-alert`:**
+**Remote alerts are Telegram-only via `agent-alert`** (no `ntfy`; failures are classified and logged via `alert result=ok|fail backend=<name> reason=<class>`, never silently discarded):
 ```bash
 agent-alert --test                          # reports backend + config file, exits 1 on failure
 dotfiles-generated-config alert             # regenerate ~/.config/agent-alert.conf from 1Password
@@ -486,11 +450,6 @@ agent-alert --configure                     # hosts without op (root: sudo agent
 `chezmoi` topic (`agent-alert --category chezmoi`); a successful run resets the
 limiter (`~/.cache/chezmoi-autoupdate/last-alert`). There is no success heartbeat.
 
-Discord (optional) is still read from `~/.zsh/secrets.zsh`:
-```bash
-echo $DISCORD_WEBHOOK_URL
-```
-
 **Test notification manually:**
 ```bash
 # Test desktop notification
@@ -498,11 +457,20 @@ notify-send "Test" "This is a test notification"
 
 # Test the remote alert path (Telegram)
 agent-alert --category chezmoi --test
+```
 
-# Test Discord webhook
-curl -X POST -H "Content-Type: application/json" \
-  -d '{"content":"Test from chezmoi"}' \
-  "$DISCORD_WEBHOOK_URL"
+### LiveSync CLI Diagnostics (`livesync status`, `--reset-partial`)
+
+Inspect a Self-hosted LiveSync CLI instance without touching the database or taking a lock:
+```bash
+livesync --instance <name> status
+# Prints: instance=, mode=, unit=, last_exit=, last_alert=,
+#         state_log=~/.local/state/livesync-cli/<name>.log, journal=ok|empty
+```
+If an initial daemon bootstrap sync was interrupted (marker `~/.local/state/livesync-cli/<name>.bootstrap-partial`), recover cleanly before retrying setup:
+```bash
+livesync-setup --reset-partial <name> [--dry-run]
+livesync-setup --instance <name> --mode daemon
 ```
 
 ### Rollback a Bad Update

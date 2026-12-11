@@ -89,17 +89,24 @@ Linux and also refreshes mise itself when it is the standalone release binary.
 
 Headless agent hosts use a separate config template:
 [mise-agents.toml](../dot_local/share/agent-host/mise-agents.toml). The shared
-agent CLIs are declared there and copied to `~/.config/mise/config.toml` by
-`agent-host-setup`. Most agent CLI versions are pinned as a tested set so
-`agents-update` can restore the config if a CLI fails its smoke test. Node
-tracks `lts`; the updater resolves and pins the tested version when it updates
-the set.
+agent CLIs owned by mise are declared there and copied to
+`~/.config/mise/config.toml` by `agent-host-setup` (not verified on Windows/macOS;
+headless agent hosts are Linux-only). Most agent CLI versions are pinned as a
+tested set so `agents-update` can restore the config if a CLI fails its smoke
+test. Node tracks `lts`; the updater resolves and pins the tested version when
+it updates the set.
 
-The agent-host config manages Node, Bun, uv, Claude Code, Codex, GitHub
-Copilot, OpenCode v1 and v2, Pi, Oh My Pi, Cline, Obsidian Headless, Gemini
-CLI, Mistral Vibe, and RTK. Paseo is added only when requested. Grok, Antigravity
-CLI, Cursor Agent, and Devin use their vendors' installers/updaters instead of
-mise; they are not mise-managed.
+The agent-host config (`dot_local/share/agent-host/mise-agents.toml`) manages
+Node, Bun, uv, OpenCode v1 (`opencode-ai`) and v2 (`@opencode/cli`), Cline,
+Obsidian Headless, Gemini CLI, Mistral Vibe, and RTK. Paseo is added only when
+requested (`agent-host-setup --paseo`).
+
+Seven AI CLIs are owned by `install-ai` (`install-ai --list-owned`: `claude`,
+`copilot`, `codex`, `grok`, `pi`, `omp`, `agy`) using each vendor's official
+installer/channel (one channel per CLI), so they are never declared in
+`mise-agents.toml`. When `agent-host-setup` runs, it invokes `install-ai` and
+removes any old mise copy/pin of those seven CLIs once the native binary answers
+`--version`. Cursor Agent and Devin are retired/not mise-managed.
 
 Paseo is optional and follows the latest stable npm release. Add or migrate it
 with:

@@ -109,7 +109,7 @@ the selected manifests. Changing a selection does not uninstall packages
 already present on the machine.
 
 `tui` opens full-screen menus in terminals with `curses`. Choose one of three
-areas: **Système et base** to assign an OS/distribution profile to a machine,
+areas: **System and base** to assign an OS/distribution profile to a machine,
 **Base** to edit shared package manifests, or **Machine** to edit one host's
 packages. In the checklist, use arrows to move, Space to tick or untick, `/` to
 filter, `a` to add a package, `*` to select visible entries, `-` to clear them,
@@ -189,6 +189,19 @@ breww --promote ghostty --to usage
 `--to base` selects the common layer; `--to usage` selects the current usage layer.
 The `package-plan` commands edit files locally for review; commit them explicitly.
 Compatibility manifests cannot be promoted into: migrate the machine first.
+
+`dot_private/packages.yaml` (an older, non-authoritative YAML catalog) has been
+removed: `dot_private/package-layers.json`, the per-manager manifests in
+`dot_private/`, and `dot_private/package-machines.json` are the sole source of
+truth.
+
+During `chezmoi apply`, `.chezmoiscripts/02-install/run_onchange_03-brew-bundle.sh.tmpl`
+pipes the resolved Brewfile through `brewfile-filter-bottled` and classifies any
+`brew bundle install` errors with `dot_local/bin/brew-bundle-classify.py`: a
+formula removed upstream (`upstream-removed`) names the owning manifest for
+cleanup, prunes the removed entry from the temporary batch file to retry the
+remaining formulae, and avoids blocking `chezmoi apply` when all failures are
+`upstream-removed`; other failures exit 1 so `script-guard` schedules a retry.
 
 ## Migrate an existing machine
 

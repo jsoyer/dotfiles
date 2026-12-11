@@ -50,19 +50,20 @@ macOS, Fedora, Fedora Atomic, Toolbox, Arch, OmArchy, Ubuntu, RPi, Windows. GUI 
 
 ### Key Directories
 - `dot_config/` — XDG configs (nvim, starship, tmux, wezterm, aerospace, sketchybar)
-- `dot_claude/` — Vendored Claude Workflow System (vinicius91carvalho/.claude@e1b64fc) with commands, rules, hooks, workflows
-- `~/.aictx/` — AI resource cache (skills, agents, commands, rules, hooks, plugins) pulled opt-in (`install_aictx = true` in `chezmoi.toml`) from [`jsoyer/aictx`](https://github.com/jsoyer/aictx) via `.chezmoiexternal.toml.tmpl`, symlinked to CLI dirs by `aictx`
-- `dot_private/` — Package manifests (Brewfile, Aptfile, Dnffile, Pacfile)
-- `dot_local/bin/` — Custom scripts (breww, cm* commands, chezmoi-autoupdate)
+- `dot_claude/` — Vendored Claude Workflow System (`vinicius91carvalho/.claude@59f35666`, tracked in `docs/CLAUDE_UPSTREAM.json`) with commands, rules, hooks, workflows
+- `~/.aictx/` — AI resource cache (skills, agents, commands, rules, hooks, plugins) pulled opt-in (`install_aictx = true`, default `false`) as a pinned `v1.0.0` release archive from [`jsoyer/aictx`](https://github.com/jsoyer/aictx) via `.chezmoiexternal.toml.tmpl`, symlinked to CLI dirs by `aictx`
+- `dot_private/` — Layered package manifests (`Brewfile_*`, `Aptfile_*`, `Dnffile_*`, `Pacfile_*`, etc.) plus `package-layers.json` and `package-machines.json` (no `packages.yaml`)
+- `dot_local/bin/` — Custom scripts (`breww`, `sysup`, `cmupgrade`, `cm*` commands, `chezmoi-autoupdate`, `install-ai`, `livesync*`, `mcp-add`, `secret-read`, `dotfiles-generated-config`, `fleet`)
 - `tools/aictx/` — aictx/cctx: per-project context manager (Rust)
 - `dot_local/share/fleet/` — `fleet` tailnet updater: `lib/*.py` (orchestrator, inventory, API clients), `agent/` (`fleet-agent.sh`, `fleet-agent.ps1`, `fleet-bootstrap.ps1`), `fleet.yml` (inventory); wrapper `dot_local/bin/executable_fleet`. Guide: `docs/FLEET.md`. Tests: `uvx pytest scripts/test_fleet_*.py` (Python 3.9-compatible, stdlib only). Sudoers/ACL changes need the user's review before merge: merging to `main` rolls out via chezmoi-autoupdate.
+- `docs/` — Reference documentation indexed in `docs/README.md` (enforced along with `dot_local/bin/README.md` by `scripts/check_docs_catalog.py`)
 
 ### AI Tools (`dot_claude/`)
-`dot_claude/` now tracks the upstream [Claude Workflow System](https://github.com/vinicius91carvalho/.claude) (commit `e1b64fcb`) to take advantage of its aggressive token-saving defaults, enforcement hooks, and ready-made skills/agents. Key pieces to know:
+`dot_claude/` now tracks the upstream [Claude Workflow System](https://github.com/vinicius91carvalho/.claude) (commit `59f35666`) to take advantage of its aggressive token-saving defaults, enforcement hooks, and ready-made skills/agents. Key pieces to know:
 - `CLAUDE.md`, `workflow/`, and `docs/` document the Compound/Context engineering process this workflow enforces.
 - `settings.json` centralizes permissions and hook wiring (PostToolUse/Stop/PreToolUse/UserPromptSubmit/etc.).
 - `hooks/` implements deterministic gates (quality, invariants, cleanup) that reference scripts in `hooks/lib/` and `workflow/`.
-- Skills and agents are sourced from `~/.aictx/` (opt-in pinned archive from `jsoyer/aictx` when `install_aictx = true`). `aictx apply` and `aictx reset` manage symlinks to each CLI.
+- Skills and agents are sourced from `~/.aictx/` (opt-in pinned archive `v1.0.0` from `jsoyer/aictx` when `install_aictx = true`, default `false`). `aictx apply` and `aictx reset` manage symlinks to each CLI.
 - `aictx` keeps per-project overrides aligned by re-linking `~/.claude` agents/skills on every directory change (`aictx apply --auto`).
 
 ### Secret Management
