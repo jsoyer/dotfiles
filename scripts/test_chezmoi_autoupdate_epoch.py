@@ -144,6 +144,9 @@ class HistoryRecovery(unittest.TestCase):
         self.rewrite()
         result = self.helper()
         self.assertEqual(result.returncode, 0, result.stdout)
+        read_only = self.backup() / ".git/objects/read-only-fixture"
+        read_only.write_text("test data")
+        read_only.chmod(stat.S_IREAD)
         marker = self.backup() / ".git/chezmoi-history-backup"
         old = time.time() - 15 * 24 * 60 * 60
         os.utime(marker, (old, old))
