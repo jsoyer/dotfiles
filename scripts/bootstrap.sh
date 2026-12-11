@@ -5,7 +5,7 @@
 # Installs git and chezmoi, then lets package layers select the remaining tools.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/main/scripts/bootstrap.sh | bash
+#   bash bootstrap.sh [--non-interactive]
 #
 # Supported platforms:
 #   - macOS (Homebrew)
@@ -39,6 +39,15 @@
 
 set -euo pipefail
 
+non_interactive=false
+if [[ $# -eq 1 && $1 == --non-interactive ]]; then
+    non_interactive=true
+    export DOTFILES_PACKAGE_PROFILE="${DOTFILES_PACKAGE_PROFILE:-base}"
+elif [[ $# -gt 0 ]]; then
+    echo "Usage: bash bootstrap.sh [--non-interactive]" >&2
+    exit 2
+fi
+
 # Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -55,7 +64,6 @@ log_error() { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
 # Platform Detection
 # =============================================================================
 OS="$(uname -s)"
-ARCH="$(uname -m)"
 log_info "Detecting platform..."
 
 case "$OS" in
@@ -68,6 +76,7 @@ case "$OS" in
         # Read /etc/os-release as the primary source of truth
         _DISTRO_ID=""
         if [[ -f /etc/os-release ]]; then
+            # shellcheck source=/dev/null
             _DISTRO_ID="$(. /etc/os-release && echo "${ID:-}")"
         fi
 
@@ -305,7 +314,9 @@ check_os_updates() {
 }
 
 # Check for updates before installing
-check_os_updates
+if ! "$non_interactive"; then
+    check_os_updates
+fi
 
 # =============================================================================
 # Install git + chezmoi
@@ -543,10 +554,18 @@ if [[ -d "$HOME/.local/share/chezmoi" ]]; then
 
     # Apply dotfiles (we already have latest source)
     export PATH="$HOME/.local/bin:$PATH"
-    chezmoi apply
+    if "$non_interactive"; then
+        chezmoi apply --no-tty
+    else
+        chezmoi apply
+    fi
 else
     log_info "Initializing chezmoi from GitHub..."
-    chezmoi init https://github.com/jsoyer/dotfiles.git --apply
+    if "$non_interactive"; then
+        chezmoi init --no-tty --promptDefaults --apply https://github.com/jsoyer/dotfiles.git
+    else
+        chezmoi init https://github.com/jsoyer/dotfiles.git --apply
+    fi
 fi
 
 log_success "✨ Dotfiles applied!"
