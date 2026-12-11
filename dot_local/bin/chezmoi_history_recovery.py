@@ -39,6 +39,21 @@ def private_write(path, text):
         temp.unlink(missing_ok=True)
 
 
+def remove_owned_tree(directory):
+    def retry_readonly_file(operation, name, exc_info):
+        if os.name == "nt" and operation in (os.unlink, os.remove) and isinstance(exc_info[1], PermissionError):
+            path = Path(name)
+            mode = path.lstat().st_mode
+            # Git for Windows marks packed objects read-only.
+            if stat.S_ISREG(mode) and not mode & stat.S_IWRITE:
+                path.chmod(mode | stat.S_IWRITE)
+                operation(name)
+                return
+        raise exc_info[1]
+
+    shutil.rmtree(directory, onerror=retry_readonly_file)
+
+
 class Recovery:
     def __init__(self, source, state, timeout):
         self.source = source.absolute()
@@ -116,7 +131,7 @@ class Recovery:
         if self.stage.exists():
             if self.stage.is_symlink() or not self.stage.is_dir():
                 raise RecoveryError("history staging path is unexpected; inspect it before retrying")
-            shutil.rmtree(self.stage)
+            remove_owned_tree(self.stage)
         self.journal.unlink()
 
     def prune(self):
@@ -133,7 +148,7 @@ class Recovery:
                 continue
             if (time.time() - marker.stat().st_mtime >= BACKUP_LIFETIME
                     and marker.read_text(encoding="ascii").strip() == suffix):
-                shutil.rmtree(candidate)
+                remove_owned_tree(candidate)
 
     def head(self, ref="HEAD", cwd=None, check=True):
         result = self.git("rev-parse", "--verify", ref, cwd=cwd, check=check)
@@ -184,7 +199,7 @@ class Recovery:
             self.journal.unlink()
         finally:
             if self.source.is_dir() and self.stage.is_dir():
-                shutil.rmtree(self.stage)
+                remove_owned_tree(self.stage)
         return f"History recovered from epoch {current} to {epoch}"
 
     @staticmethod
