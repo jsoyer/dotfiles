@@ -116,13 +116,13 @@
 {{- end }}
 
 
-# `gh` non qualifié, et pas de garde `lookPath` : le helper s'exécute au moment
-# du `git push`, pas au moment du `chezmoi apply`. Figer un chemin absolu rendu
-# à l'apply liait la config au PATH de ce moment-là — sur une machine où gh
-# n'était pas encore installé (ou absent du PATH du service d'autoupdate), le
-# bloc n'était pas écrit du tout et git tombait sur « Password authentication
-# is not supported », sans indice. Le dépôt étant public, seul le push casse :
-# fetch et rebase passent en anonyme, ce qui masque la panne jusqu'au bout.
+# Unqualified `gh` with no `lookPath` guard: the helper runs at `git push`
+# time, not at `chezmoi apply` time. Hardcoding an absolute path rendered at
+# apply time tied the config to the PATH at that moment — on a machine where
+# gh was not yet installed (or missing from the autoupdate service PATH), the
+# block was omitted altogether and git failed with "Password authentication is
+# not supported" with no hint. Since the repo is public, only push breaks:
+# fetch and rebase work anonymously, masking the failure until the end.
 [credential "https://github.com"]
 	helper =
 	helper = !gh auth git-credential

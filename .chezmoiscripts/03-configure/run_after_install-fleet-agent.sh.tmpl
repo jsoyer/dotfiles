@@ -1,36 +1,36 @@
 {{- if ne (index . "package_profile" | default "legacy") "base" -}}
 {{- if and (eq .chezmoi.os "linux") (eq (includeTemplate "can-sudo" .) "true") -}}
 #!/usr/bin/env bash
-# Installe l'agent fleet (spec fleet-updates, sprint 1) sur cette machine Linux :
+# Install the fleet agent (spec fleet-updates, sprint 1) on this Linux host:
 #
-#   1. /usr/local/libexec/fleet-agent  root:root 0755 (non modifiable par
-#      l'utilisateur SSH ; seul chemin reference par command=)
-#   2. loginctl enable-linger          (systemd-run --user survit a la fin de la
-#      session SSH : la MAJ detachee ne s'arrete pas si la connexion saute)
-#   3. ~/.ssh/authorized_keys          une ligne par master :
-#        restrict,command="/usr/local/libexec/fleet-agent" <cle publique> fleet-master-<master>
-#      Les cles PUBLIQUES viennent du coffre 1Password "Infra", item "Fleet",
-#      champs public-key-<master>, lues par `secret-read` (Connect puis cloud ou
-#      service account, voir docs/FLEET.md). Sans `secret-read` (ou sans acces),
-#      cette etape est sautee avec un message : l'agent reste installe, aucune cle n'est ajoutee ni
-#      retiree pour un master dont la cle n'a pas pu etre lue.
+#   1. /usr/local/libexec/fleet-agent  root:root 0755 (not writable by the
+#      SSH user; only path referenced by command=)
+#   2. loginctl enable-linger          (systemd-run --user survives SSH session
+#      exit: detached updates do not stop if the connection drops)
+#   3. ~/.ssh/authorized_keys          one line per master:
+#        restrict,command="/usr/local/libexec/fleet-agent" <public key> fleet-master-<master>
+#      PUBLIC keys come from 1Password vault "Infra", item "Fleet",
+#      fields public-key-<master>, read by `secret-read` (Connect then cloud or
+#      service account, see docs/FLEET.md). Without `secret-read` (or without access),
+#      this step is skipped with a message: the agent stays installed, and no key is
+#      added or removed for a master whose key could not be read.
 #
-# Ne fait JAMAIS echouer `chezmoi apply`, `chezmoi update` ni chezmoi-autoupdate
-# (exit 0 partout) : un report est signale par UNE ligne sur stderr.
+# Never fails `chezmoi apply`, `chezmoi update`, or chezmoi-autoupdate
+# (exit 0 everywhere): any deferral is reported via ONE line on stderr.
 #
-# AUTO-REPARATION (run_after) : le script est rejoue a chaque apply. Chemin
-# rapide en tete, sans sudo ni lecture de secret : si l'agent installe est
-# identique a la copie integree (root:root 0755) et si authorized_keys porte deja
-# la ligne a commande imposee de chaque master, il sort en silence. Sinon il
-# reessaie ce qui manque (sudo sans mot de passe/terminal, secret-read absent ou
-# en echec : reporte, retente au prochain apply). Aucune regle sudoers ajoutee.
-# Le prefixe "run_after_" (et non "run_always_after_", que chezmoi lit comme un
-# simple run_ execute AVANT les cibles) garantit que ~/.config/secret-read/config est deja
-# ecrit par ce meme apply quand secret-read est lance.
+# SELF-HEALING (run_after): the script runs on every apply. Fast path at the
+# top, without sudo or secret lookup: if the installed agent matches the
+# embedded copy (root:root 0755) and authorized_keys already has the
+# forced-command line for each master, it exits silently. Otherwise it retries
+# what is missing (passwordless/non-TTY sudo, missing or failing secret-read:
+# deferred, retried on next apply). No sudoers rule is added.
+# The "run_after_" prefix (not "run_always_after_", which chezmoi treats as a
+# plain run_ executed BEFORE targets) ensures ~/.config/secret-read/config is
+# already written by this same apply when secret-read runs.
 #
-# Contenu de l'agent, integre ici (et non lu depuis ~/.local/share/fleet/) pour ne
-# pas dependre de l'ordre d'application des fichiers (les empreintes ci-dessous
-# sont informatives : le script est rejoue a chaque apply).
+# Agent content, embedded here (rather than read from ~/.local/share/fleet/) so
+# it does not depend on file apply order (hashes below are informational: the
+# script runs on every apply).
 #   agent sha256: {{ include "dot_local/share/fleet/agent/fleet-agent.sh" | sha256sum }}
 #   secret sha256: {{ include "dot_local/bin/executable_secret-read" | sha256sum }}
 #   secret-read configure : backend={{ includeTemplate "op-backend" . }}
@@ -46,14 +46,14 @@ SECRET_READ="{{ .chezmoi.sourceDir }}/dot_local/bin/executable_secret-read"
 
 say() { printf 'fleet-agent: %s\n' "$*"; }
 
-# Une seule ligne sur stderr pour tout ce qui est reporte (jamais d'echec).
+# Single stderr line for anything deferred (never fail).
 DEFERRED=""
 defer() { DEFERRED="${DEFERRED:+${DEFERRED}; }$*"; }
 
 TMP_DIR="$(mktemp -d)"
 cleanup() {
     [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ] && command rm -rf -- "$TMP_DIR"
-    [ -z "$DEFERRED" ] || printf 'fleet-agent: reporte (%s), nouvelle tentative au prochain apply.\n' "$DEFERRED" >&2
+    [ -z "$DEFERRED" ] || printf 'fleet-agent: deferred (%s), will retry on next apply.\n' "$DEFERRED" >&2
     return 0
 }
 trap cleanup EXIT
@@ -65,15 +65,15 @@ cat > "$TMP_DIR/fleet-agent" <<'FLEET_AGENT_EOF'
 {{ include "dot_local/share/fleet/agent/fleet-agent.sh" }}
 FLEET_AGENT_EOF
 
-# agent_ok : agent installe, root:root 0755, identique a la copie integree.
-# Lire un fichier 0755 ne demande pas sudo.
+# agent_ok: agent installed, root:root 0755, identical to embedded copy.
+# Reading a 0755 file does not require sudo.
 agent_ok() {
     [ "$(stat -c '%U:%G %a' "$AGENT_DEST" 2>/dev/null)" = "root:root 755" ] \
         && cmp -s "$TMP_DIR/fleet-agent" "$AGENT_DEST"
 }
 
-# keys_ok : chaque master de MASTERS a sa ligne a commande imposee et aucune
-# ligne fleet-master-* ne reste pour un master retire. Ni sudo ni secret.
+# keys_ok: every master in MASTERS has its forced-command line and no
+# fleet-master-* line remains for a removed master. Neither sudo nor secret needed.
 keys_ok() {
     [ -f "$AK" ] || return 1
     local m known
@@ -88,7 +88,7 @@ keys_ok() {
     return 0
 }
 
-# ---- 0. chemin rapide : rien a faire, aucun sudo, aucun secret, aucune sortie --
+# ---- 0. fast path: nothing to do, no sudo, no secret, no output -------------
 if agent_ok && keys_ok; then
     exit 0
 fi
@@ -96,23 +96,23 @@ fi
 # ---- 1. agent root:root 0755 -------------------------------------------------
 SUDO_OK=1
 if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then
-    SUDO_OK=0   # mot de passe sudo requis et pas de terminal
+    SUDO_OK=0   # sudo password required and no TTY
 fi
 
 if agent_ok; then
     :
 elif [ "$SUDO_OK" = 0 ]; then
-    defer "sudo demande un mot de passe sans terminal, agent non installe (sudo -v && chezmoi apply)"
+    defer "sudo requires a password without a TTY, agent not installed (sudo -v && chezmoi apply)"
     exit 0
 elif sudo install -d -o root -g root -m 0755 "$(dirname "$AGENT_DEST")" \
      && sudo install -o root -g root -m 0755 "$TMP_DIR/fleet-agent" "$AGENT_DEST"; then
-    say "agent installe dans ${AGENT_DEST} (root:root 0755)"
-    # SELinux (Fedora) : etiquette par defaut du chemin, non fatal.
+    say "agent installed at ${AGENT_DEST} (root:root 0755)"
+    # SELinux (Fedora): default path label, non-fatal.
     if command -v restorecon >/dev/null 2>&1; then
         sudo restorecon "$AGENT_DEST" 2>/dev/null || true
     fi
 else
-    defer "installation de l'agent impossible"
+    defer "failed to install agent"
     exit 0
 fi
 
@@ -120,18 +120,18 @@ fi
 if command -v loginctl >/dev/null 2>&1; then
     if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != "yes" ]; then
         if [ "$SUDO_OK" = 0 ]; then
-            defer "linger non active (sudo sans terminal)"
+            defer "linger not enabled (sudo without TTY)"
         elif sudo loginctl enable-linger "$(id -un)" 2>/dev/null; then
-            say "linger active pour $(id -un)"
+            say "linger enabled for $(id -un)"
         else
-            defer "loginctl enable-linger a echoue"
+            defer "loginctl enable-linger failed"
         fi
     fi
 fi
 
-# ---- 3. cles des masters -----------------------------------------------------
+# ---- 3. master keys ----------------------------------------------------------
 if [ ! -f "$SECRET_READ" ] || ! command -v python3 >/dev/null 2>&1; then
-    defer "secret-read ou python3 absent, cles des masters non installees"
+    defer "secret-read or python3 missing, master keys not installed"
     exit 0
 fi
 
@@ -140,22 +140,22 @@ mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
 chmod 600 "$AK"
 cp "$AK" "$TMP_DIR/ak.new"
 
-# drop_suffix <fichier> <suffixe> : retire les lignes se terminant par <suffixe>.
+# drop_suffix <file> <suffix>: remove lines ending with <suffix>.
 drop_suffix() {
     awk -v suffix="$2" '{ n = length($0); s = length(suffix); if (n >= s && substr($0, n - s + 1) == suffix) next; print }' "$1" > "$1.tmp" \
         && mv "$1.tmp" "$1"
 }
 
-# Revocation : un master retire de MASTERS perd sa ligne (rien d'autre n'est touche).
+# Revocation: a master removed from MASTERS loses its line (nothing else touched).
 for known in $(sed -n 's/.* fleet-master-\([A-Za-z0-9_-]*\)$/\1/p' "$TMP_DIR/ak.new" | sort -u); do
     case " $MASTERS " in
         *" $known "*) ;;
-        *) drop_suffix "$TMP_DIR/ak.new" " fleet-master-${known}"; say "cle du master retire '${known}' supprimee" ;;
+        *) drop_suffix "$TMP_DIR/ak.new" " fleet-master-${known}"; say "removed key for retired master '${known}'" ;;
     esac
 done
 
-# Lecture bornee dans le temps (coreutils `timeout`, Linux) : un coffre qui ne
-# repond pas ne doit jamais bloquer apply / update / chezmoi-autoupdate.
+# Time-bounded read (coreutils `timeout`, Linux): an unresponsive vault must
+# never block apply / update / chezmoi-autoupdate.
 read_key() {
     if command -v timeout >/dev/null 2>&1; then
         timeout 20 python3 "$SECRET_READ" "$1" 2>/dev/null </dev/null || true
@@ -167,12 +167,12 @@ read_key() {
 fetched=0
 for master in $MASTERS; do
     key="$(read_key "${OP_ITEM}/public-key-${master}")"
-    # Seule une cle publique ed25519 bien formee est acceptee : type + blob.
-    # Le commentaire eventuel est ecarte (il est remplace par fleet-master-<master>).
+    # Only a well-formed ed25519 public key is accepted: type + blob.
+    # Any trailing comment is discarded (replaced by fleet-master-<master>).
     type="$(printf '%s' "$key" | awk 'NR == 1 { print $1 }')"
     blob="$(printf '%s' "$key" | awk 'NR == 1 { print $2 }')"
     if [ "$type" != "ssh-ed25519" ] || ! printf '%s' "$blob" | grep -Eq '^[A-Za-z0-9+/]+={0,2}$'; then
-        defer "cle publique de '${master}' illisible (${OP_ITEM}/public-key-${master}), ligne existante conservee"
+        defer "unreadable public key for '${master}' (${OP_ITEM}/public-key-${master}), keeping existing line"
         continue
     fi
     drop_suffix "$TMP_DIR/ak.new" " fleet-master-${master}"
@@ -181,17 +181,16 @@ for master in $MASTERS; do
 done
 
 if ! cmp -s "$TMP_DIR/ak.new" "$AK"; then
-    # Ecriture atomique : fichier temporaire dans le MEME repertoire (meme
-    # filesystem), chmod 600, puis rename. Jamais de troncature en place : une
-    # coupure en cours d'ecriture ne peut pas laisser authorized_keys vide ou
-    # tronque (perte d'acces SSH). Si authorized_keys est un lien symbolique
-    # (dotfiles, stow), on ecrit la CIBLE et le lien est conserve.
+    # Atomic write: temp file in the SAME directory (same filesystem), chmod 600,
+    # then rename. Never truncate in place: an interrupted write cannot leave
+    # authorized_keys empty or truncated (SSH lockout). If authorized_keys is a
+    # symlink (dotfiles, stow), write to its TARGET and preserve the symlink.
     AK_REAL="$AK"
     if [ -L "$AK" ]; then
         AK_REAL="$(readlink -f "$AK" 2>/dev/null || true)"
     fi
     if [ -z "$AK_REAL" ]; then
-        defer "authorized_keys est un lien symbolique irresoluble, fichier inchange"
+        defer "authorized_keys is an unresolvable symlink, file unchanged"
         exit 0
     fi
     AK_TMP="$(mktemp "$(dirname "$AK_REAL")/.authorized_keys.XXXXXX" 2>/dev/null || true)"
@@ -199,10 +198,10 @@ if ! cmp -s "$TMP_DIR/ak.new" "$AK"; then
        && cat "$TMP_DIR/ak.new" > "$AK_TMP" \
        && chmod 600 "$AK_TMP" \
        && mv -f "$AK_TMP" "$AK_REAL"; then
-        say "authorized_keys mis a jour (${fetched} cle(s) master lue(s), commande imposee ${AGENT_DEST})"
+        say "authorized_keys updated (${fetched} master key(s) read, forced command ${AGENT_DEST})"
     else
         [ -z "$AK_TMP" ] || command rm -f -- "$AK_TMP"
-        defer "ecriture de ${AK_REAL} impossible, authorized_keys inchange"
+        defer "could not write ${AK_REAL}, authorized_keys unchanged"
     fi
 fi
 exit 0
