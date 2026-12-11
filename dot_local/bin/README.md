@@ -1386,6 +1386,12 @@ Smart Homebrew wrapper that updates the per-hostname `Brewfile_<hostname>` overl
 
 Scheduled auto-heal, `chezmoi update`, status JSON writer (`~/.cache/chezmoi-autoupdate/status.json`), and error-only desktop/`agent-alert` notifier.
 
+### chezmoi_history_recovery.py
+
+Checks the upstream history epoch, prepares a fresh clone when a verified
+rewrite requires it, and records the applied epoch after a successful update.
+Used by `chezmoi-autoupdate` on Unix and by its Windows scheduled task.
+
 ### chezmoi-state-backup
 
 Back up chezmoi state and age key into an age-encrypted archive (`--restore FILE` supported).

@@ -480,11 +480,13 @@ def summarize_agent_output(text: str) -> Dict[str, Any]:
     reason = data.get("reason")
     packages = data.get("packages")
     reboot = data.get("reboot_required")
+    epoch = data.get("history_epoch")
     return {
         "status": data["status"],
         "reason": re.sub(r"[^\x20-\x7e]", "?", str(reason))[:200] if reason else "",
         "packages": packages if isinstance(packages, int) and not isinstance(packages, bool) else None,
         "reboot_required": reboot if isinstance(reboot, bool) else None,
+        **({"history_epoch": epoch} if isinstance(epoch, str) and re.fullmatch(r"[1-9][0-9]{0,8}", epoch) else {}),
     }
 
 
@@ -533,6 +535,7 @@ def main(argv: List[str]) -> int:
             s["status"], s["reason"],
             "" if s["packages"] is None else str(s["packages"]),
             "" if s["reboot_required"] is None else ("yes" if s["reboot_required"] else "no"),
+            s.get("history_epoch", ""),
         ]))
         return 0
     try:

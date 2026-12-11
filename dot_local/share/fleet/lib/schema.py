@@ -392,7 +392,10 @@ def _build(obj: Dict[str, Any], alias: str, verb: str) -> Dict[str, Any]:
     if tail is not None and not isinstance(tail, str):
         raise _Invalid("log_tail must be a string")
     tail_lines = clean_text(tail or "", 4000, multiline=True).splitlines()[-20:]
-    return {
+    epoch = obj.get("history_epoch")
+    if epoch is not None and (not isinstance(epoch, str) or not re.fullmatch(r"[1-9][0-9]{0,8}", epoch)):
+        raise _Invalid("history_epoch must be a positive integer string")
+    result = {
         "schema": 1,
         "host": alias,
         "verb": said_verb,
@@ -414,6 +417,9 @@ def _build(obj: Dict[str, Any], alias: str, verb: str) -> Dict[str, Any]:
         "ended": _opt_str(obj, "ended", 40),
         "log_tail": "\n".join(tail_lines),
     }
+    if epoch is not None:
+        result["history_epoch"] = epoch
+    return result
 
 
 def parse_agent_output(text: str, alias: str, verb: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:

@@ -164,7 +164,7 @@ EOF
 
 cmd_check() {
   local rows alias kind site user tn state seen target rc=0 out line
-  local status reason pkgs reboot tmp src errline
+  local status reason pkgs reboot epoch tmp src errline
   rows="$(plan_rows ${1+"$@"})" || exit 2
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/fleet.XXXXXX")" || die "cannot create a temp dir"
   TMP_DIR="$tmp"
@@ -217,7 +217,8 @@ cmd_check() {
     reason="$(printf '%s' "$line" | cut -f2)"
     pkgs="$(printf '%s' "$line" | cut -f3)"
     reboot="$(printf '%s' "$line" | cut -f4)"
-    print_row "$alias" "$status" "packages=${pkgs:-?} reboot=${reboot:-?}${reason:+ ($reason)}"
+    epoch="$(printf '%s' "$line" | cut -f5)"
+    print_row "$alias" "$status" "packages=${pkgs:-?} reboot=${reboot:-?}${epoch:+ history_epoch=$epoch}${reason:+ ($reason)}"
     case "$status" in failed|degraded) rc=1 ;; esac
   done <<EOF
 $rows
