@@ -113,6 +113,7 @@ umask = 0o022
 {{- else }}
     op_service_account = false
 {{- end }}
+    fleet_controller = {{ eq (index . "fleet_controller" | default false | toString) "true" }}
 {{- if eq $pp "base" }}
     install_ocx = false
     install_mas = false

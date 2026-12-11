@@ -21,12 +21,12 @@ Paths relative to the dotfiles repo root.
 - **Fix:** fix `schema.py` and producers to match the §12 list.
 
 ## kind / site values
-- **Owner:** `dot_local/share/fleet/fleet.yml` (validated by `lib/inventory.py`)
+- **Owner:** the private Fleet inventory (validated by `lib/inventory.py`)
 - **Preconditions:** every host declares `site`, `kind`, `critical`.
 - **Postconditions:** out-of-list value ⇒ `fleet.yml` rejected, no run.
 - **Invariants:** `kind ∈ {chezmoi-linux, chezmoi-macos, omv, pikvm, homeassistant, opnsense, proxmox, windows, guardian}` ; `site ∈ {dijon, nice, garage, cloud, mobile}` ; `critical: true` ⇔ `kind ∈ {opnsense, proxmox}`.
-- **Verify:** `f=dot_local/share/fleet/fleet.yml; test ! -f $f || ! grep -E '^[[:space:]]+kind:' $f | grep -vqE 'kind:[[:space:]]*(chezmoi-linux|chezmoi-macos|omv|pikvm|homeassistant|opnsense|proxmox|windows|guardian)[[:space:]]*$'`
-- **Verify (site):** `f=dot_local/share/fleet/fleet.yml; test ! -f $f || ! grep -E '^[[:space:]]+site:' $f | grep -vqE 'site:[[:space:]]*(dijon|nice|garage|cloud|mobile)[[:space:]]*$'`
+- **Verify:** `f=dot_local/share/fleet/fleet.example.yml; test ! -f $f || ! grep -E '^[[:space:]]+kind:' $f | grep -vqE 'kind:[[:space:]]*(chezmoi-linux|chezmoi-macos|omv|pikvm|homeassistant|opnsense|proxmox|windows|guardian)[[:space:]]*$'`
+- **Verify (site):** `f=dot_local/share/fleet/fleet.example.yml; test ! -f $f || ! grep -E '^[[:space:]]+site:' $f | grep -vqE 'site:[[:space:]]*(dijon|nice|garage|cloud|mobile)[[:space:]]*$'`
 - **Verify (critical):** `f=scripts/test_fleet_inventory.py; test ! -f $f || uvx pytest -q $f`
 - **Fix:** fix the host in `fleet.yml` or add the value to §12 via a dated decision.
 

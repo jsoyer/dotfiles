@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FLEET_DIR = ROOT / "dot_local/share/fleet"
-FLEET_YML = FLEET_DIR / "fleet.yml"
+FLEET_YML = FLEET_DIR / "fleet.example.yml"
 INVENTORY_PY = FLEET_DIR / "lib/inventory.py"
 FLEET_BIN = ROOT / "dot_local/bin/executable_fleet"
 
@@ -209,40 +209,37 @@ class NoChezmoiTag(unittest.TestCase):
 
 
 class ShippedInventory(unittest.TestCase):
-    """The real fleet.yml, and the INVARIANTS.md greps on it."""
+    """The shipped example and the inventory format invariants."""
 
     def test_fleet_yml_is_valid(self):
         data = inv.load_inventory(str(FLEET_YML))
-        self.assertGreaterEqual(len(data["hosts"]), 30)
+        self.assertTrue(data["hosts"])
 
     def test_critical_iff_opnsense_or_proxmox(self):
         data = inv.load_inventory(str(FLEET_YML))
         for alias, h in data["hosts"].items():
             self.assertEqual(h["critical"], h["kind"] in ("opnsense", "proxmox"), alias)
         crit = sorted(a for a, h in data["hosts"].items() if h["critical"])
-        self.assertEqual(crit, ["multibox", "opnsense-amd64"])
+        self.assertEqual(crit, ["sample-firewall", "sample-hypervisor"])
 
     def test_hosts_without_chezmoi_are_tagged_and_keep_their_kind(self):
         hosts = inv.load_inventory(str(FLEET_YML))["hosts"]
         tagged = sorted(a for a, h in hosts.items() if inv.has_no_chezmoi(h))
-        self.assertEqual(tagged, ["bbh-dij-guardian", "bbh-nce-guardian", "gha-runner", "multibox",
-                                  "vps-noxys-ovh"])
-        self.assertEqual(hosts["multibox"]["kind"], "proxmox")
-        self.assertTrue(hosts["multibox"]["critical"])
-        self.assertEqual(hosts["bbh-dij-guardian"]["kind"], "guardian")
-        self.assertIn("infra", hosts["bbh-nce-guardian"]["tags"])
-        self.assertIn("no-connect", hosts["gha-runner"]["tags"])
+        self.assertEqual(tagged, ["sample-guard", "sample-hypervisor", "sample-worker"])
+        self.assertEqual(hosts["sample-hypervisor"]["kind"], "proxmox")
+        self.assertTrue(hosts["sample-hypervisor"]["critical"])
+        self.assertEqual(hosts["sample-guard"]["kind"], "guardian")
+        self.assertIn("infra", hosts["sample-guard"]["tags"])
+        self.assertIn("no-connect", hosts["sample-worker"]["tags"])
 
-    def test_guardians_and_bbh_network_are_not_critical(self):
+    def test_guard_and_node_are_not_critical(self):
         hosts = inv.load_inventory(str(FLEET_YML))["hosts"]
-        for alias in ("bbh-dij-guardian", "bbh-nce-guardian", "bbh-network"):
+        for alias in ("sample-guard", "sample-node"):
             self.assertFalse(hosts[alias]["critical"])
 
-    def test_bbh_network_is_a_plain_infra_host(self):
-        # It used to be the push-notification gateway (a phase of its own); now an ordinary
-        # infra host, updated in phase 2 with the others.
+    def test_node_can_have_infra_tag(self):
         data = inv.load_inventory(str(FLEET_YML))
-        self.assertIn("infra", data["hosts"]["bbh-network"]["tags"])
+        self.assertIn("infra", data["hosts"]["sample-node"]["tags"])
         self.assertNotIn(inv.REMOVED_NOTIFY_KEY, data)
         self.assertIn("telegram", data)
 
@@ -256,14 +253,10 @@ class ShippedInventory(unittest.TestCase):
             if re.match(r"^\s+site:", line):
                 self.assertRegex(line, r"site:\s*(%s)\s*$" % sites)
 
-    def test_masters_and_multibox_present(self):
-        hosts = inv.load_inventory(str(FLEET_YML))["hosts"]
-        for alias in ("diabolo", "penelope", "multibox", "omv-nice", "fedora-rawhide"):
-            self.assertIn(alias, hosts)
-        self.assertEqual(hosts["multibox"]["kind"], "proxmox")
-
-    def test_pikvm_critical_services(self):
-        self.assertEqual(inv.load_inventory(str(FLEET_YML))["hosts"]["pikvm"]["critical_services"], ["kvmd", "cloudflared"])
+    def test_example_masters_reference_hosts(self):
+        data = inv.load_inventory(str(FLEET_YML))
+        self.assertEqual(data["masters"], ["sample-controller", "sample-secondary"])
+        self.assertIn("sample-controller", data["hosts"])
 
     def test_no_ios_devices(self):
         text = FLEET_YML.read_text().lower()
@@ -691,7 +684,11 @@ class TelegramBlock(unittest.TestCase):
 
     def test_shipped_fleet_yml_has_op_references_only(self):
         data = inv.load_inventory(str(FLEET_YML))
-        self.assertEqual(data["telegram"], TG_BLOCK)
+        self.assertEqual(
+            data["telegram"],
+            {"token_ref": "op://Infra/Sample Telegram/bot-token",
+             "chat_ref": "op://Infra/Sample Telegram/chat-id"},
+        )
         self.assertNotRegex(FLEET_YML.read_text(), r"[0-9]{6,}:[A-Za-z0-9_-]{30,}")
 
 

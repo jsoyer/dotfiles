@@ -8,27 +8,20 @@ Fleet consumers: [FLEET.md](FLEET.md). Host names below are placeholders
 
 ## Fleet inventory document
 
-Create a 1Password Document named `Fleet Inventory` in the `Infra` vault using
-the current inventory file. From a checkout that still has the source inventory
-and the document support, a controller can verify the copy in a temporary
-directory before switching to it.
+The `Infra` vault holds the `Fleet Inventory` Document. Edit a private local
+copy, validate it, then replace the existing document.
 
 ```bash
-op document create dot_local/share/fleet/fleet.yml --vault Infra --title 'Fleet Inventory'
-scratch="$(mktemp -d)" || exit
-SECRET_READ_BIN="$PWD/dot_local/bin/executable_secret-read" \
-  python3 dot_local/bin/executable_dotfiles-generated-config fleet --fleet-output "$scratch/fleet.yml" && \
-  cmp -s dot_local/share/fleet/fleet.yml "$scratch/fleet.yml"
-result=$?
-rm -f -- "$scratch/fleet.yml"
-rmdir -- "$scratch"
-test "$result" -eq 0
+python3 dot_local/share/fleet/lib/inventory.py validate --file "$inventory" &&
+  op document edit 'Fleet Inventory' "$inventory" --vault Infra --file-name fleet.yml
 ```
 
 `secret-read --document 'op://Infra/Fleet Inventory'` uses the configured backend
 to return the original file bytes. `dotfiles-generated-config fleet` validates
 the inventory and writes `${XDG_DATA_HOME:-$HOME/.local/share}/fleet/fleet.yml`
-with mode `0600`. A failed read or validation preserves the last copy.
+with mode `0600`. A failed read or validation preserves the last copy. Use
+`--fleet-output` with a path in a private temporary directory to compare content
+before replacing a controller's live inventory.
 
 ## 1. Vaults
 

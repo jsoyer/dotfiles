@@ -12,8 +12,63 @@ hosts:
     site: cloud
     ssh_user: fleet
     critical: false
-masters: [sample-controller]
+    tags: [no-chezmoi, no-connect]
+  sample-node:
+    tailnet_name: sample-node
+    kind: chezmoi-linux
+    site: cloud
+    ssh_user: fleet
+    critical: false
+    tags: [infra]
+  sample-guard:
+    tailnet_name: sample-guard
+    kind: guardian
+    site: cloud
+    critical: false
+    tags: [no-chezmoi, infra]
+  sample-hypervisor:
+    tailnet_name: sample-hypervisor
+    kind: proxmox
+    site: cloud
+    ssh_user: fleet
+    critical: true
+    tags: [no-chezmoi]
+  sample-storage:
+    tailnet_name: sample-storage
+    kind: omv
+    site: garage
+    ssh_user: fleet
+    critical: false
+    tags: [site-router]
+  sample-automation:
+    tailnet_name: sample-automation
+    kind: homeassistant
+    site: garage
+    critical: false
+  sample-firewall:
+    tailnet_name: sample-firewall
+    kind: opnsense
+    site: cloud
+    critical: true
+  sample-secondary:
+    tailnet_name: sample-secondary
+    kind: chezmoi-linux
+    site: cloud
+    ssh_user: fleet
+    critical: false
+masters: [sample-controller, sample-secondary]
 master_priority:
   cloud: sample-controller
 groups:
   servers: [sample-controller, sample-worker]
+telegram:
+  token_ref: op://Infra/Sample Telegram/bot-token
+  chat_ref: op://Infra/Sample Telegram/chat-id
+api:
+  sample-automation:
+    url: 'https://sample-automation.{tailnet}'
+    token_ref: op://Infra/Sample Automation/token
+  sample-firewall:
+    url: 'https://sample-firewall.{tailnet}'
+    key_ref: op://Infra/Sample Firewall/key
+    secret_ref: op://Infra/Sample Firewall/secret

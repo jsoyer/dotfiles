@@ -10,7 +10,7 @@ they push their ``package-report/1`` (``package-plan report --json``, no secrets
            reachable master (own site's master first, like fleet) only when the report differs from
            the last SUCCESSFULLY sent one (sha256 in ~/.local/state/package-report/last-sent.sha256,
            written after the send, so a failure retries on the next run). No-op on masters, without
-           tailscale / package-plan / fleet.yml.
+           Tailscale, package-plan or a local routing configuration.
   receive  run on masters (chezmoi-autoupdate). ``tailscale file get`` into a private staging dir;
            ``*.package-report.json`` files are size-capped (64 KiB), validated with the fleet schema
            (the validator package_rollout uses), their ``hostname`` must equal the file stem, and the
@@ -55,6 +55,7 @@ PLAN_TIMEOUT = 60.0
 MAX_REPORT_BYTES = 64 * 1024
 SUFFIX = ".package-report.json"
 STEM = re.compile(r"[A-Za-z0-9-]{1,63}")
+MAGICDNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 MAC_TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 
@@ -113,15 +114,12 @@ class Ctx:
             .lower()
         )
 
+    def fleet_dir(self) -> Path:
+        data_home = Path(self.env.get("XDG_DATA_HOME") or self.home / ".local/share")
+        return Path(self.env.get("FLEET_DIR") or data_home / "fleet")
+
     def inventory(self) -> Optional[Dict[str, Any]]:
-        yml = self.env.get("FLEET_YML") or os.path.join(
-            self.env.get("FLEET_DIR")
-            or os.path.join(
-                self.env.get("XDG_DATA_HOME") or str(self.home / ".local" / "share"),
-                "fleet",
-            ),
-            "fleet.yml",
-        )
+        yml = self.env.get("FLEET_YML") or str(self.fleet_dir() / "fleet.yml")
         try:
             return inv.load_inventory(yml)
         except inv.InventoryError as exc:
@@ -169,12 +167,33 @@ def _plan_command(ctx: Ctx) -> Optional[List[str]]:
     return [found] if found else None
 
 
+def package_targets(ctx: Ctx) -> List[str]:
+    """Use a sender's private ordered route list, or the full local inventory."""
+    route_path = ctx.fleet_dir() / "package-masters"
+    try:
+        with route_path.open(encoding="utf-8") as stream:
+            contents = stream.read(4097)
+    except FileNotFoundError:
+        data = ctx.inventory()
+        if data is None or ctx.hostname() in _masters(data):
+            return []
+        return [
+            data["hosts"][master].get("tailnet_name") or master
+            for master in ordered_masters(data, ctx.hostname())
+        ]
+
+    targets = [line.strip().lower() for line in contents.splitlines() if line.strip()]
+    if len(contents) > 4096 or not targets or any(not MAGICDNS_LABEL.fullmatch(target) for target in targets):
+        ctx.log("invalid package-masters file; no report sent")
+        return []
+    if ctx.hostname() in targets:
+        return []
+    return list(dict.fromkeys(targets))
+
+
 def send(ctx: Ctx) -> None:
-    data = ctx.inventory()
-    if data is None:
-        return
-    hostname = ctx.hostname()
-    if hostname in _masters(data):
+    targets = package_targets(ctx)
+    if not targets:
         return
     tailscale = ctx.tailscale()
     plan = _plan_command(ctx)
@@ -207,8 +226,7 @@ def send(ctx: Ctx) -> None:
     try:
         path = staging / (report["hostname"] + SUFFIX)
         path.write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
-        for master in ordered_masters(data, hostname):
-            target = data["hosts"].get(master, {}).get("tailnet_name") or master
+        for target in targets:
             rc, _, err = ctx.run(
                 [tailscale, "file", "cp", str(path), "%s:" % target], CALL_TIMEOUT
             )
@@ -218,7 +236,7 @@ def send(ctx: Ctx) -> None:
                 os.replace(str(tmp), str(marker))
                 return
             ctx.log(
-                "send to master %s failed (rc %d): %s" % (master, rc, err.strip()[:120])
+                "send to master %s failed (rc %d): %s" % (target, rc, err.strip()[:120])
             )
         ctx.log("no master reachable, retried on the next run")
     finally:

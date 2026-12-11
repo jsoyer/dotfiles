@@ -824,8 +824,8 @@ class WrapperTest(unittest.TestCase):
     def run_fleet(self, *args):
         import subprocess
         env = dict(os.environ, FLEET_DIR=str(ROOT / "dot_local/share/fleet"), FLEET_SSH=self.stub,
-                   FLEET_STATE_DIR=str(self.tmp / "state"), FLEET_MASTER="diabolo", FLEET_SYNC="0")
-        env.pop("FLEET_YML", None)
+                   FLEET_STATE_DIR=str(self.tmp / "state"), FLEET_MASTER="sample-controller",
+                   FLEET_YML=str(ROOT / "dot_local/share/fleet/fleet.example.yml"), FLEET_SYNC="0")
         return subprocess.run(["bash", str(ROOT / "dot_local/bin/executable_fleet")] + list(args),
                               capture_output=True, text=True, env=env, timeout=60)
 
@@ -834,19 +834,19 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertFalse(self.tripwire.exists())
 
-    def test_dry_run_on_real_inventory_lists_phases_without_connection(self):
+    def test_dry_run_on_example_inventory_lists_phases_without_connection(self):
         proc = self.run_fleet("up", "--dry-run", "-l", "site=garage")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("omv-garage", proc.stdout)
-        self.assertIn("ha-garage", proc.stdout)
+        self.assertIn("sample-storage", proc.stdout)
+        self.assertIn("sample-automation", proc.stdout)
         self.assertFalse(self.tripwire.exists())
 
-    def test_real_inventory_phases(self):
+    def test_example_inventory_phases(self):
         proc = self.run_fleet("up", "--dry-run")
-        self.assertRegex(proc.stdout, r"phase 2 \(serial\): [^\n]*bbh-network")
+        self.assertRegex(proc.stdout, r"phase 2 \(serial\): [^\n]*sample-node")
         self.assertNotIn("phase 3", proc.stdout)
-        self.assertIn("critical (needs --critical + confirmation): opnsense-amd64, multibox", proc.stdout)
-        self.assertNotIn("penelope", proc.stdout)      # the other master is not part of an implicit run
+        self.assertIn("critical (needs --critical + confirmation): sample-firewall, sample-hypervisor", proc.stdout)
+        self.assertNotIn("sample-secondary", proc.stdout)      # the other master is not part of an implicit run
         self.assertFalse(self.tripwire.exists())
 
     def test_unknown_command_and_help(self):
@@ -1007,23 +1007,22 @@ class ReviewCliTest(Env):
                        "history-diabolo.jsonl", "last-success-diabolo.json", "holds-diabolo.json"):
             self.assertIn(needed, names)
 
-    # -- the real fleet.yml
-    def test_real_inventory_garage_plan_contains_every_garage_host(self):
-        real = ROOT / "dot_local/share/fleet/fleet.yml"
-        data = inv.load_inventory(str(real))
+    def test_example_garage_plan_contains_every_garage_host(self):
+        example = ROOT / "dot_local/share/fleet/fleet.example.yml"
+        data = inv.load_inventory(str(example))
         garage = [a for a, h in data["hosts"].items() if h["site"] == "garage"]
         self.assertGreaterEqual(len(garage), 2)
         out, err = io.StringIO(), io.StringIO()
         rc = orchestrate.main(["up", "--dry-run", "-l", "site=garage"], env={
-            "FLEET_YML": str(real), "FLEET_STATE_DIR": str(self.root), "FLEET_MASTER": "diabolo"},
+            "FLEET_YML": str(example), "FLEET_STATE_DIR": str(self.root), "FLEET_MASTER": "sample-controller"},
             transport=FakeTransport(data), notifier=None, out=out, err=err)
         self.assertEqual(rc, 0, err.getvalue())
         for alias in garage:
             self.assertIn(alias, out.getvalue())
-        # omv-garage is kind omv (phase 1 by kind) but carries the site-router tag: phase 2, serial.
-        self.assertEqual(data["hosts"]["omv-garage"]["kind"], "omv")
-        self.assertIn("site-router", data["hosts"]["omv-garage"]["tags"])
-        self.assertIn("phase 2 (serial): omv-garage, ha-garage", out.getvalue())
+        # sample-storage is kind omv (phase 1 by kind) but carries the site-router tag: phase 2, serial.
+        self.assertEqual(data["hosts"]["sample-storage"]["kind"], "omv")
+        self.assertIn("site-router", data["hosts"]["sample-storage"]["tags"])
+        self.assertIn("phase 2 (serial): sample-storage, sample-automation", out.getvalue())
         self.assertNotIn("phase 1", out.getvalue())
 
 

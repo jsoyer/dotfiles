@@ -135,6 +135,28 @@ class Base(unittest.TestCase):
 
 
 class SendTests(Base):
+    def test_sender_routes_without_private_inventory(self):
+        fleet_dir = self.home / ".local/share/fleet"
+        fleet_dir.mkdir(parents=True)
+        (fleet_dir / "package-masters").write_text("beta\nalpha\n")
+        (self.tmp / "fleet.yml").unlink()
+        (self.fake / "cp-fail-target").write_text("beta:")
+        self.assertEqual(self.run_cmd("send")[0], 0)
+        self.assertEqual(
+            [command.split()[-1] for command in self.calls() if command.startswith("file cp")],
+            ["beta:", "alpha:"],
+        )
+        self.assertEqual(self.sent(), ["laptop.package-report.json"])
+
+    def test_invalid_sender_route_never_sends(self):
+        fleet_dir = self.home / ".local/share/fleet"
+        fleet_dir.mkdir(parents=True)
+        (fleet_dir / "package-masters").write_text("beta\n-invalid\n")
+        rc, err = self.run_cmd("send")
+        self.assertEqual(rc, 0)
+        self.assertIn("invalid package-masters", err)
+        self.assertEqual(self.calls(), [])
+
     def test_sends_once_then_only_on_change(self):
         self.assertEqual(self.run_cmd("send")[0], 0)
         self.assertEqual(self.sent(), ["laptop.package-report.json"])
