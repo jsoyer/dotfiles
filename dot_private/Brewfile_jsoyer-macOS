@@ -10,5 +10,6 @@ brew "ripgrep-all"
 cask "claude", pin: true
 cask "claude-code"
 cask "fluidvoice"
-cask "microsoft-copilot", pin: true
+cask "microsoft-copilot"
+cask "paseo"
 cask "t3-code"
