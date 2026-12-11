@@ -7,6 +7,7 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 - **[ONBOARDING.md](ONBOARDING.md)** — Post-bootstrap setup, templates, profiles, AI skills (`jsoyer/aictx`), and secrets
 - **[QUICKREF.md](QUICKREF.md)** — Compact daily command cheat sheet
 - **[ALIASES.md](ALIASES.md)** — Full command aliases reference across shells
+- **[REFERENCE.md](REFERENCE.md)** — Extended reference: tool inventory, repository layout, manual install, shell parity, Catppuccin palette, and `chezmoi` commands
 
 ## Architecture & Systems
 

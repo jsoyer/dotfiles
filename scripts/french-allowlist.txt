@@ -8,7 +8,6 @@
 .chezmoiscripts/03-configure/run_onchange_after_install-mise-tools.sh.tmpl:143  English verb 'pour' (Homebrew terminology)
 .chezmoiscripts/03-configure/run_onchange_after_install-mise-tools.sh.tmpl:147  English verb 'pour' (Homebrew terminology)
 .chezmoiscripts/03-configure/run_onchange_after_livesync-cli.sh.tmpl:22  Deny marker bytes asserted by test_livesync_chezmoi.py
-README.md:402  English verb 'pour' (Homebrew terminology)
 bin/executable_anime_absolute_plan.py:134  NAS-only media automation (French release title regex / test fixture / legacy helper)
 bin/executable_anime_absolute_plan.py:186  NAS-only media automation (French release title regex / test fixture / legacy helper)
 bin/executable_anime_absolute_plan.py:193  NAS-only media automation (French release title regex / test fixture / legacy helper)
