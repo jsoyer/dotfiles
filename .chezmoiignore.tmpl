@@ -260,9 +260,9 @@ Library/
 .claude/evolution/session-postmortems/*.md
 
 # ── media_automation : NAS uniquement (omv-nice / omv-dijon) ──
-# Ces scripts et leur config chiffree n'ont de sens que sur les deux NAS.
-# bin/** couvre les futurs siblings. Les noms explicites restent pour
-# que le test de regression voie chaque fichier.
+# These scripts and their encrypted config only make sense on the two NAS hosts.
+# bin/** covers future siblings. Explicit filenames remain so the regression test
+# sees every file.
 # Ignore = do not re-apply (chezmoiremove would prompt on every `ca` until
 # any leftover is gone; cleanup migration already ran fleet-wide).
 {{ if not (or (eq .chezmoi.hostname "omv-nice") (eq .chezmoi.hostname "omv-dijon")) }}
@@ -320,10 +320,10 @@ Library/LaunchAgents/com.jsoyer.fleet-pull.plist
 .local/bin/agent-alert
 {{ end }}
 
-# ── ~/.agents / ~/.skills : plus geres par chezmoi, toujours utilises ──
-# dot_agents/ a ete supprime de la source par d9794e50 (consolidation aictx).
-# chezmoi se souvenait de l'avoir ecrit et voulait supprimer ~/.agents a
-# chaque apply. On les sort du perimetre (ignore AND not chezmoiremove).
+# ── ~/.agents / ~/.skills: no longer managed by chezmoi, still used ──
+# dot_agents/ was removed from the source tree in d9794e50 (aictx consolidation).
+# chezmoi remembered writing it and wanted to delete ~/.agents on every apply.
+# Keep them out of scope (ignore AND not chezmoiremove).
 .agents
 .skills
 

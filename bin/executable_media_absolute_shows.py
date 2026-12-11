@@ -104,15 +104,15 @@ class Mapping:
         return None
 
     def dernier_present(self, presents):
-        """Plus grand numero absolu dont l'episode figure vraiment sur place.
+        """Largest absolute number whose episode is actually present locally.
 
-        Compter les fichiers pour deviner le dernier numero suppose une serie
-        sans trou : chaque episode manquant abaisse l'estimation d'autant, et le
-        garde-fou finit par ecarter des episodes parfaitement legitimes. One
-        Piece, a qui il manquait un episode, voyait ainsi son 1174e refuse.
+        Counting files to guess the last number assumes a gapless series: each
+        missing episode lowers the estimate by one, and the safety guard ends up
+        rejecting perfectly legitimate episodes. One Piece, missing one episode,
+        thus had episode 1174 rejected.
 
-        On parcourt donc la table a l'envers et l'on retient le premier numero
-        dont la saison et le rang sont presents.
+        So we walk the table backwards and pick the first number whose season
+        and episode rank are present.
         """
         if not self.seasons:
             return 0
@@ -374,9 +374,9 @@ def refresh_mapping(show, rclone="rclone", timeout=300, api_key=None, language="
     mapping = build_mapping_from_tvdb_order(
         show.tmdb_id, api_key, language, group_name=show.order_group, offset=offset
     )
-    # Le dernier numero est celui du dernier episode reellement present, non le
-    # nombre de fichiers : un trou dans la serie fausserait le compte, et le
-    # garde-fou refuserait ensuite des episodes legitimes.
+    # The last number is that of the last episode actually present, not the
+    # file count: a gap in the series would skew the count, and the safety
+    # guard would then reject legitimate episodes.
     presents = set()
     for ligne in episodes:
         parts = Path(ligne).parts

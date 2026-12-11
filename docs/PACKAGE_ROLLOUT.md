@@ -1,196 +1,195 @@
-# Migration des machines vers les couches de paquets
+# Migrating Machines to Package Layers
 
-Runbook de la migration `legacy` vers `base` + usage + machine, hôte par hôte : un
-canari (vague 0), puis des vagues, avec vérification après chaque fusion et retour
-arrière possible. Le modèle de couches est décrit dans `docs/PACKAGE_LAYERS.md`.
+Runbook for migrating from `legacy` to `base` + usage + machine, host by host: a
+canary (wave 0), then waves, with verification after each merge and rollback
+support. The layer model is described in `docs/PACKAGE_LAYERS.md`.
 
-Règle d'or : **la migration est toujours lancée à la main, sur l'hôte lui-même**. Aucun
-script chezmoi, aucun agent fleet, aucun outil de ce dépôt ne lance `package-plan ...
-migrate`. Les blocs de commandes qui écrivent (`--write`) portent le commentaire
-`# manuel sur l'hôte` en première ligne.
+Golden rule: **migration is always run manually on the host itself**. No
+chezmoi script, no fleet agent, and no tool in this repository runs
+`package-plan ... migrate`. Command blocks that write (`--write`) start with
+the comment `# manual on host` on the first line.
 
-Conventions : `<hôte>` est le nom court de la machine, `<usage>` l'un de `base`,
-`personal`, `professional`, `server`, `<hors dépôt>` un dossier hors du dépôt (par
-exemple sous `~/.local/state/package-rollout/`). Les tables `hosts.tsv` et
-`manifests.tsv` viennent du checkout des notes privées, jamais du dépôt public : elles
-sont passées en `--table-dir <hors dépôt>/rollout`. Les commandes
-`python3 scripts/package_rollout.py ...` se lancent depuis la source chezmoi
-(`cd "$(chezmoi source-path)"`). Les captures (`avant.json`,
-`après.json`) contiennent des listes de paquets : elles ne sont jamais commitées.
+Conventions: `<host>` is the machine's short name, `<usage>` is one of `base`,
+`personal`, `professional`, `server`, `<outside-repo>` is a directory outside the
+repository (for example under `~/.local/state/package-rollout/`). The
+`hosts.tsv` and `manifests.tsv` tables come from the private notes checkout,
+never from the public repository: pass them via
+`--table-dir <outside-repo>/rollout`. Run `python3 scripts/package_rollout.py ...`
+commands from the chezmoi source (`cd "$(chezmoi source-path)"`). Captures
+(`before.json`, `after.json`) contain package lists: never commit them.
 
-## 1. Prérequis
+## 1. Prerequisites
 
-- [ ] **G3 franchie** : tables `hosts.tsv` et `manifests.tsv` du dossier `rollout/` du
-      PRD relues et validées par Jérôme, puis
-      `python3 scripts/package_rollout.py check --table-dir <hors dépôt>/rollout --require-validated`
-      (`check --require-validated`) sort en 0.
-- [ ] L'usage de l'hôte vient de `hosts.tsv` (colonne `proposed_usage`, ligne
-      `validated=yes`). Contrôle des fichiers attendus :
-      `python3 scripts/package_rollout.py expect --host <hôte> --table-dir <hors dépôt>/rollout`.
-- [ ] L'hôte est à jour sur `main` : `chezmoi git -- switch main` puis `chezmoi update`,
-      arbre propre (`chezmoi git -- status`).
-- [ ] Un hôte du parc fleet ne passe en `base` qu'avec la note `base-ok` dans
-      `hosts.tsv` : `base` désactive de nombreux scripts (agent fleet, 1Password,
-      nettoyages ; `.chezmoiignore.tmpl`, `.chezmoiexternal.toml.tmpl`).
-- [ ] Rapports du parc à jour : `fleet packages` (état de départ, voir section 5).
+- [ ] **G3 passed**: `hosts.tsv` and `manifests.tsv` in the PRD's `rollout/`
+      directory reviewed and validated by Jérôme, then
+      `python3 scripts/package_rollout.py check --table-dir <outside-repo>/rollout --require-validated`
+      (`check --require-validated`) exits 0.
+- [ ] Host usage comes from `hosts.tsv` (`proposed_usage` column, `validated=yes`
+      row). Check expected files:
+      `python3 scripts/package_rollout.py expect --host <host> --table-dir <outside-repo>/rollout`.
+- [ ] Host is up to date on `main`: `chezmoi git -- switch main` then
+      `chezmoi update`, clean tree (`chezmoi git -- status`).
+- [ ] A fleet host only moves to `base` with the `base-ok` note in `hosts.tsv`:
+      `base` disables many scripts (fleet agent, 1Password, cleanups;
+      `.chezmoiignore.tmpl`, `.chezmoiexternal.toml.tmpl`).
+- [ ] Fleet reports up to date: `fleet packages` (baseline state, see section 5).
 
-## 2. Flux git d'une vague
+## 2. Git Flow for a Wave
 
-- Une branche par vague, `pkg/rollout-wave-<N>` (le canari est la vague 0), créée dans
-  la source chezmoi de chaque hôte de la vague.
-- `chezmoi git -- pull --rebase` avant chaque commit ; jamais de force-push ; jamais de
-  déplacement d'un tag déjà poussé.
-- Une pull request par vague ; seul Jérôme fusionne sur `main` ; jamais de push direct
-  sur `main`.
-- Après la fusion, chaque hôte revient sur `main` :
+- One branch per wave, `pkg/rollout-wave-<N>` (the canary is wave 0), created in
+  each wave host's chezmoi source.
+- `chezmoi git -- pull --rebase` before every commit; never force-push; never
+  move an already-pushed tag.
+- One pull request per wave; only Jérôme merges to `main`; never push directly
+  to `main`.
+- After merge, every host switches back to `main`:
   `chezmoi git -- switch main && chezmoi update`.
-- Les messages de commit et les PR ne contiennent aucun nom de domaine tailnet.
+- Commit messages and PRs must contain no tailnet domain names.
 
-## 3. Canari (vague 0)
+## 3. Canary (Wave 0)
 
-Un seul hôte, choisi par Jérôme, de préférence un serveur Linux accessible. Zéro perte
-de paquet installé tolérée.
+A single host chosen by Jérôme, preferably an accessible Linux server. Zero
+installed-package loss tolerated.
 
-Sur l'hôte, préparation (aucune écriture dans le dépôt) :
+On the host, prepare (no writes to the repository):
 
 ```bash
 chezmoi git -- fetch origin
-# la branche existe déjà sur origin (2e hôte de la vague ou suivant) :
+# branch already exists on origin (2nd host of the wave or later):
 chezmoi git -- switch pkg/rollout-wave-0
 chezmoi git -- pull --rebase origin pkg/rollout-wave-0
-# sinon (premier hôte de la vague) :
+# otherwise (first host of the wave):
 chezmoi git -- switch -c pkg/rollout-wave-0
-package-plan report --json --installed > <hors dépôt>/avant.json
+package-plan report --json --installed > <outside-repo>/before.json
 package-plan migrate --to <usage>
 ```
 
-L'aperçu de `migrate --to <usage>` (sans `--write`) est relu en entier : manifestes
-réécrits, intention déclarée préservée, nouvelle base et nouvel usage soustraits.
+Review the full preview of `migrate --to <usage>` (without `--write`): rewritten
+manifests, preserved declared intent, subtracted new base and new usage.
 
-Migration réelle, étape manuelle sur l'hôte, après relecture de l'aperçu :
+Actual migration, manual step on the host after reviewing the preview:
 
 ```bash
-# manuel sur l'hôte
+# manual on host
 package-plan migrate --to <usage> --write --register
 ```
 
-`--write` sauvegarde dans `<config chezmoi>/package-layer-backups/<stamp>/` (avec
-`migration.json`), met à jour `package_profile` local et réécrit les manifestes hôte ;
-`--register` inscrit l'hôte dans `dot_private/package-machines.json` dans la même
-exécution. `migrate` ne commit pas.
+`--write` backs up to `<chezmoi config>/package-layer-backups/<stamp>/` (with
+`migration.json`), updates local `package_profile`, and rewrites host
+manifests; `--register` registers the host in `dot_private/package-machines.json`
+in the same run. `migrate` does not commit.
 
-Application et contrôle :
+Apply and verify:
 
 ```bash
 chezmoi apply
 exec $SHELL
 package-plan preview
-package-plan report --json --installed > <hors dépôt>/après.json
-python3 scripts/package_rollout.py diff-installed <hors dépôt>/avant.json <hors dépôt>/après.json
+package-plan report --json --installed > <outside-repo>/after.json
+python3 scripts/package_rollout.py diff-installed <outside-repo>/before.json <outside-repo>/after.json
 ```
 
-`diff-installed` sort en 0 s'il n'y a que des ajouts ; en 1 il liste chaque identité
-perdue (`gestionnaire: identité`). Sur le canari, toute perte arrête la vague : retour
-arrière (section 7), analyse, puis nouvelle tentative.
+`diff-installed` exits 0 if there are only additions; on exit 1 it lists each
+lost identity (`manager: identity`). On the canary, any loss halts the wave:
+roll back (section 7), analyze, then retry.
 
-Commit et PR (seulement les fichiers listés par `migrate`) :
+Commit and PR (only the files listed by `migrate`):
 
 ```bash
-chezmoi git -- add <fichiers listés par migrate>
+chezmoi git -- add <files listed by migrate>
 chezmoi git -- pull --rebase
-chezmoi git -- commit -m "chore(packages): migrate <hôte> to <usage>"
+chezmoi git -- commit -m "chore(packages): migrate <host> to <usage>"
 chezmoi git -- push -u origin pkg/rollout-wave-0
 ```
 
-Ouvrir la PR (une par vague) ; Jérôme la fusionne.
+Open the PR (one per wave); Jérôme merges it.
 
-### Après la fusion : G4
+### After Merge: G4
 
-- [ ] Sur l'hôte : `chezmoi git -- switch main && chezmoi update`.
-- [ ] Nouveau rapport : `fleet packages` (ou `package-plan report --json` collé et
-      ingéré par `package_rollout.py ingest`).
-- [ ] `python3 scripts/package_rollout.py verify --reports <rapports> --table-dir <hors dépôt>/rollout`
-      affiche `OK <hôte>` pour le canari.
-- [ ] **G4** : canari migré sans perte de paquet installé (sortie de `verify` et résultat
-      de `diff-installed` consignés avec leur date dans `progress.json`).
+- [ ] On the host: `chezmoi git -- switch main && chezmoi update`.
+- [ ] New report: `fleet packages` (or `package-plan report --json` pasted and
+      ingested via `package_rollout.py ingest`).
+- [ ] `python3 scripts/package_rollout.py verify --reports <reports> --table-dir <outside-repo>/rollout`
+      prints `OK <host>` for the canary.
+- [ ] **G4**: canary migrated with zero installed-package loss (`verify` output
+      and `diff-installed` result recorded with their date in `progress.json`).
 
-## 4. Vagues suivantes
+## 4. Subsequent Waves
 
-Même flux que le canari (branche `pkg/rollout-wave-<N>`, `chezmoi git -- pull --rebase`
-avant chaque commit, une PR par vague, aperçu relu, `diff-installed` par hôte).
+Same flow as the canary (branch `pkg/rollout-wave-<N>`, `chezmoi git -- pull --rebase`
+before every commit, one PR per wave, reviewed preview, `diff-installed` per host).
 
-Sur chaque hôte de la vague, la branche est d'abord récupérée, puis créée ou rejointe :
+On each host in the wave, fetch first, then create or check out the branch:
 
 ```bash
 chezmoi git -- fetch origin
-# la branche existe sur origin :
+# branch exists on origin:
 chezmoi git -- switch pkg/rollout-wave-<N>
 chezmoi git -- pull --rebase origin pkg/rollout-wave-<N>
-# sinon (premier hôte de la vague) :
+# otherwise (first host of the wave):
 chezmoi git -- switch -c pkg/rollout-wave-<N>
 ```
 
-Proposition d'ordre :
+Suggested order:
 
-1. **Vague 1** : serveurs Linux, Raspberry Pi, OMV.
-2. **Vague 2** : Macs ; M4, M6 et MacBook Pro 14 à la main, hôte par hôte.
-3. **Vague 3** : machines Windows.
-4. **Vague 4** : `jsoyer-macOS`, **à la main**, hors fleet et hors alerte : aucun
-   `fleet packages`, aucun envoi d'alerte ; rapport collé (`package-plan report --json`)
-   puis `ingest`, comme pour tout hôte sans agent.
+1. **Wave 1**: Linux servers, Raspberry Pi, OMV.
+2. **Wave 2**: Macs; M4, M6, and MacBook Pro 14 manually, host by host.
+3. **Wave 3**: Windows machines.
+4. **Wave 4**: `jsoyer-macOS`, **manually**, outside fleet and outside alerts:
+   no `fleet packages`, no alert sent; report pasted (`package-plan report --json`)
+   then `ingest`, as for any agent-less host.
 
-Un hôte sans agent (Mac, Windows) fournit son rapport par collage ou Taildrop ; le
-`verify` de fin de vague exige le rapport de chaque hôte de la vague.
+An agent-less host (Mac, Windows) provides its report via paste or Taildrop;
+end-of-wave `verify` requires the report from every host in the wave.
 
-## 5. Comparaison du parc
+## 5. Fleet Comparison
 
-- Avant la vague : `fleet packages` et conservation de l'`installed_count` par
-  gestionnaire et par hôte.
-- Après la vague (et après retour sur `main`) : même commande, comparaison.
-- Toute baisse d'`installed_count` d'un gestionnaire : `diff-installed` sur l'hôte,
-  puis chaque identité perdue est consignée dans
-  `~/.local/state/package-rollout/losses.tsv` (hors dépôt), une ligne par perte, colonnes
-  `hostname manager identity cause validated`, et validée par Jérôme avant G5.
-- Zéro perte tolérée sur le canari.
+- Before the wave: `fleet packages` and record `installed_count` per manager
+  and per host.
+- After the wave (and after switching back to `main`): same command, compare.
+- Any drop in a manager's `installed_count`: `diff-installed` on the host, then
+  record each lost identity in `~/.local/state/package-rollout/losses.tsv`
+  (outside the repo), one row per loss, columns
+  `hostname manager identity cause validated`, and validated by Jérôme before G5.
+- Zero loss tolerated on the canary.
 
-## 6. G5 : fin du déploiement
+## 6. G5: End of Rollout
 
-- [ ] Tous les hôtes à migrer de `hosts.tsv` (`source` = `fleet` ou `manual`,
-      `proposed_usage` différent de `exclude`) sont enregistrés, non `legacy`, revenus
-      sur `main`.
-- [ ] `python3 scripts/package_rollout.py verify --reports <rapports> --table-dir <hors dépôt>/rollout`
-      affiche uniquement des lignes `OK` (sortie 0). `verify` signale aussi
-      `unregistered-report` pour tout rapport d'un hôte non enregistré dont l'usage
-      n'est pas `exclude`.
-- [ ] Les pertes consignées dans `losses.tsv` sont toutes validées.
-- [ ] **G5** consignée avec preuves datées dans `progress.json`.
+- [ ] All hosts to migrate in `hosts.tsv` (`source` = `fleet` or `manual`,
+      `proposed_usage` other than `exclude`) are registered, not `legacy`, and
+      back on `main`.
+- [ ] `python3 scripts/package_rollout.py verify --reports <reports> --table-dir <outside-repo>/rollout`
+      outputs only `OK` lines (exit 0). `verify` also reports
+      `unregistered-report` for any report from an unregistered host whose usage
+      is not `exclude`.
+- [ ] All losses recorded in `losses.tsv` are validated.
+- [ ] **G5** recorded with dated evidence in `progress.json`.
 
-Codes de `verify` : `not-validated`, `missing-report`, `legacy`, `profile-mismatch`,
-`unregistered-report`, `wrong-branch`, `files-differ`, `expect-failed` (les fichiers
-attendus ne se calculent pas ; le détail est sur la sortie d'erreur).
+`verify` codes: `not-validated`, `missing-report`, `legacy`, `profile-mismatch`,
+`unregistered-report`, `wrong-branch`, `files-differ`, `expect-failed` (expected
+files cannot be computed; details are on stderr).
 
-## 7. Retour arrière d'un hôte
+## 7. Rolling Back a Host
 
-1. Dans `<config chezmoi>/package-layer-backups/<stamp>/`, lire `migration.json`.
-2. Restaurer chaque fichier sauvegardé à son emplacement d'origine ; les fichiers
-   absents avant la migration sont supprimés.
-3. Retirer l'entrée de l'hôte de `dot_private/package-machines.json` dans la PR de la
-   vague.
-4. `chezmoi apply`, puis ouvrir un nouveau shell (`exec $SHELL`).
-5. Contrôler : `package-plan preview` et un nouveau `report` (profil `legacy` rétabli).
+1. In `<chezmoi config>/package-layer-backups/<stamp>/`, read `migration.json`.
+2. Restore every backed-up file to its original location; delete files that were
+   absent before the migration.
+3. Remove the host's entry from `dot_private/package-machines.json` in the wave
+   PR.
+4. `chezmoi apply`, then open a new shell (`exec $SHELL`).
+5. Verify: `package-plan preview` and a new `report` (`legacy` profile restored).
 
-Si la PR de la vague est déjà fusionnée : ne jamais revert directement sur `main` ni
-forcer un push. Créer une nouvelle branche `pkg/rollback-<hôte>` depuis `main`
-(`chezmoi git -- switch -c pkg/rollback-<hôte>`), y restaurer les fichiers et retirer
-l'entrée de l'hôte de `dot_private/package-machines.json`, puis ouvrir une nouvelle PR
-que Jérôme fusionne.
+If the wave PR is already merged: never revert directly on `main` or force-push.
+Create a new branch `pkg/rollback-<host>` from `main`
+(`chezmoi git -- switch -c pkg/rollback-<host>`), restore the files and remove
+the host entry from `dot_private/package-machines.json`, then open a new PR for
+Jérôme to merge.
 
-## 8. Interdits
+## 8. Forbidden Actions
 
-- Lancer une migration depuis un script chezmoi ou depuis l'agent fleet.
-- Migrer un hôte du parc vers `base` sans note `base-ok` validée.
-- Pousser directement sur `main`, forcer un push, déplacer un tag déjà poussé.
-- Écrire un nom de domaine tailnet, une adresse du réseau privé, un identifiant de
-  discussion ou un nom d'utilisateur SSH dans un commit, une PR, une table ou ce
-  runbook.
-- Commiter une capture `--installed` (elles restent hors dépôt).
+- Running a migration from a chezmoi script or from the fleet agent.
+- Migrating a fleet host to `base` without a validated `base-ok` note.
+- Pushing directly to `main`, force-pushing, or moving an already-pushed tag.
+- Writing a tailnet domain name, private-network IP address, chat ID, or SSH
+  username in a commit, PR, table, or this runbook.
+- Committing an `--installed` capture (they stay outside the repository).

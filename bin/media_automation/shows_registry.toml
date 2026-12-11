@@ -1,33 +1,33 @@
-# Registre des series a numerotation absolue envoyees sur un remote distant.
+# Registry of absolute-numbered series sent to a remote destination.
 #
-# IMPORTANT : ce fichier est une liste d'EXCEPTIONS.
-# Toute serie absente d'ici garde le comportement par defaut du script :
-# routage local vers animes/ ou tvshows/ selon TMDb. Rien ne part sur Drive
-# sans etre declare explicitement ci-dessous.
+# IMPORTANT: this file is an EXCEPTIONS list.
+# Any series absent from here keeps the script's default behavior:
+# local routing to animes/ or tvshows/ per TMDb. Nothing goes to Drive
+# without being explicitly declared below.
 #
-# Apres toute modification, regenerer la table de conversion :
+# After any change, regenerate the conversion table:
 #   ~/bin/media_absolute_refresh.py
 
 [[show]]
-# Nom utilise dans les fichiers produits : "One Piece - S23E18.mkv"
+# Name used in produced files: "One Piece - S23E18.mkv"
 name = "One Piece"
-# Variantes rencontrees dans les noms de release, comparees en debut de nom.
+# Variants seen in release names, matched at the start of the name.
 aliases = ["One Piece", "One.Piece"]
 numbering = "absolute"
 destination = "gdrive:Infuse/One Piece (1999)"
 mapping = "onepiece-mapping.json"
-# Frontieres de saisons issues de l'ordre TheTVDB, publie gratuitement par TMDb
-# sous forme de groupe d'episodes. Sans lui, une table deduite de la
-# bibliotheque ne peut pas savoir qu'une saison 24 vient de s'ouvrir.
+# Season boundaries from TheTVDB order, published for free by TMDb
+# as an episode group. Without it, a table deduced from the library
+# cannot know that a season 24 just opened.
 tmdb_id = 37854
 order_group = "TVDB Order"
-# Ecart entre la numerotation de la release et celle de la reference. La release
-# compte le crossover Dream 9 (Toriko x One Piece x DBZ, avril 2013, entre les
-# episodes 589 et 590), que TheTVDB exclut de la saison 16 et qui est desormais
-# range hors de la bibliotheque. Rien ne permet donc de le deduire : on le declare.
+# Offset between release numbering and reference numbering. The release
+# counts the Dream 9 crossover (Toriko x One Piece x DBZ, April 2013, between
+# episodes 589 and 590), which TheTVDB excludes from season 16 and which is
+# now filed outside the library. Nothing allows inferring this: declare it.
 absolute_offset = 1
-# Tolerance au-dela du dernier episode connu. A 1, le script accepte l'episode
-# suivant immediatement la bibliotheque et refuse au-dela : un saut plus grand
-# signale une nouvelle saison chez TheTVDB, que la table deduite ne peut pas
-# connaitre. Le refus est volontaire, il vaut mieux qu'un mauvais classement.
+# Tolerance past the last known episode. At 1, the script accepts the episode
+# immediately following the library and rejects beyond that: a larger jump
+# signals a new season on TheTVDB that the deduced table cannot know about.
+# Rejecting is intentional and preferable to misfiling.
 lookahead = 1
