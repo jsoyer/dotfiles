@@ -90,6 +90,7 @@ jobs:
           python3 scripts/test_sysup_ssh_regen.py
           python3 scripts/test_chezmoi_autoupdate_dirs.py
           python3 scripts/test_chezmoi_autoupdate_epoch.py
+          python3 scripts/test_verify_history_purge.py
           python3 dot_local/bin/test_misew.py
 
       - name: Claude hook safety tests
