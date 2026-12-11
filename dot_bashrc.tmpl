@@ -29,9 +29,9 @@ _cache_eval() {
   local cache_file="$cache_dir/${name}.bash"
   mkdir -p "$cache_dir"
   if [[ ! -f "$cache_file" ]] || [[ -n "$(find "$cache_file" -mtime +1 2>/dev/null)" ]]; then
-    eval "$@" > "$cache_file" 2>/dev/null || { rm -f "$cache_file"; eval "$@"; return; }
+    eval "$@" > "$cache_file" 2>/dev/null || { rm -f "$cache_file"; eval "$(eval "$@")"; return; }
   fi
-  source "$cache_file" 2>/dev/null || eval "$@"
+  source "$cache_file" 2>/dev/null || eval "$(eval "$@")"
 }
 if command -v starship >/dev/null 2>&1; then
     _cache_eval starship 'starship init bash'

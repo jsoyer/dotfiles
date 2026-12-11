@@ -20,10 +20,10 @@ _cache_eval() {
   mkdir -p "$cache_dir"
   if [[ ! -f "$cache_file" ]] || [[ "$cur_path" != "$prev_path" ]] || \
      [[ -n "$(find "$cache_file" -mtime +1 2>/dev/null)" ]]; then
-    eval "$@" > "$cache_file" 2>/dev/null || { rm -f "$cache_file" "$meta_file"; eval "$@"; return; }
+    eval "$@" > "$cache_file" 2>/dev/null || { rm -f "$cache_file" "$meta_file"; eval "$(eval "$@")"; return; }
     echo "$cur_path" > "$meta_file"
   fi
-  source "$cache_file" 2>/dev/null || eval "$@"
+  source "$cache_file" 2>/dev/null || eval "$(eval "$@")"
 }
 
 # ============================================================================

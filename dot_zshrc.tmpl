@@ -51,10 +51,10 @@ _cache_eval() {
      [[ "$cur_path" != "$prev_path" ]] || \
      [[ -n "$(find "$cache" -mtime +1 2>/dev/null)" ]]; then
     mkdir -p "${cache:h}"
-    eval "$cmd" > "$cache" 2>/dev/null || { rm -f "$cache" "$meta"; eval "$cmd"; return; }
+    eval "$cmd" > "$cache" 2>/dev/null || { rm -f "$cache" "$meta"; eval "$(eval "$cmd")"; return; }
     echo "$cur_path" > "$meta"
   fi
-  source "$cache" 2>/dev/null || eval "$cmd"
+  source "$cache" 2>/dev/null || eval "$(eval "$cmd")"
 }
 
 # ============================================================================
