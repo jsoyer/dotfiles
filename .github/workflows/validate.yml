@@ -57,6 +57,9 @@ jobs:
       - name: GITHUB_TOKEN never overrides the gh keyring login
         run: python3 scripts/test_github_token_guard.py
 
+      - name: _cache_eval fallbacks evaluate init output
+        run: python3 scripts/test_cache_eval_fallback.py
+
       - name: omp and herdr use official one-liners
         run: python3 scripts/test_omp_herdr_scope.py
 
