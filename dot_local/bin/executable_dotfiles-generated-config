@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish SSH configuration, shell secrets and the alert config without losing the previous files."""
+"""Publish SSH configuration, secrets, alerts and Fleet inventory, preserving previous files on failure."""
 
 from __future__ import annotations
 
@@ -143,6 +143,7 @@ PRIVATE_SECRETS_REF = "op://Private/Shell Secrets"
 # Host blocks shared by every machine (Linux, macOS, servers via Connect).
 INFRA_SSH_HOSTS_REF = "op://Infra/SSH Hosts"
 ALERT_REF = "op://Infra/Telegram"
+FLEET_INVENTORY_REF = "op://Infra/Fleet Inventory"
 
 
 def secret_read_command() -> list[str]:
@@ -161,9 +162,9 @@ def secret_read_command() -> list[str]:
     raise ConfigError("secret-read not found; existing files were preserved")
 
 
-def read_item(ref: str) -> bytes:
-    """Read one whole item through secret-read. Output is never echoed."""
-    command = [*secret_read_command(), "--item", ref]
+def read_secret(ref: str, mode: str) -> bytes:
+    """Read through secret-read without leaking stderr or partial output."""
+    command = [*secret_read_command(), mode, ref]
     result = None
     try:
         result = subprocess.run(
@@ -186,6 +187,31 @@ def read_item(ref: str) -> bytes:
     if len(result.stdout) > MAX_ITEM_BYTES:
         raise ConfigError(f"secret-read output too large for {ref}; existing files were preserved")
     return result.stdout
+
+
+def read_item(ref: str) -> bytes:
+    return read_secret(ref, "--item")
+
+
+def generate_fleet(home: Path, target: Path | None = None) -> None:
+    library = Path(__file__).resolve().parents[1] / "share/fleet/lib"
+    sys.path.insert(0, str(library))
+    try:
+        from inventory import parse_yaml_subset, validate
+    finally:
+        sys.path.pop(0)
+    if target is None:
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+        target = data_home / "fleet/fleet.yml"
+    with locked(home):
+        content = read_secret(FLEET_INVENTORY_REF, "--document")
+        try:
+            problems = validate(parse_yaml_subset(content.decode("utf-8")))
+        except ValueError:
+            raise ConfigError("Invalid Fleet inventory; existing file was preserved") from None
+        if problems:
+            raise ConfigError("Invalid Fleet inventory; existing file was preserved")
+        publish({target: content})
 
 
 def cloud_mode(home: Path) -> str:
@@ -812,7 +838,7 @@ def generate_ssh(home: Path, platform: str, *, if_changed: bool = False) -> None
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("ssh", "secrets", "alert"))
+    parser.add_argument("kind", choices=("ssh", "secrets", "alert", "fleet"))
     parser.add_argument(
         "--if-changed",
         action="store_true",
@@ -821,8 +847,11 @@ def main() -> int:
     parser.add_argument(
         "--home", type=Path, default=Path.home(), help=argparse.SUPPRESS
     )
+    parser.add_argument("--fleet-output", type=Path, help="Fleet inventory output for a canary")
     parser.add_argument("--platform", default=sys.platform, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.fleet_output is not None and args.kind != "fleet":
+        parser.error("--fleet-output requires fleet")
 
     def interrupted(_signal, _frame):
         raise InterruptedError("Generation interrupted")
@@ -835,6 +864,8 @@ def main() -> int:
             generate_ssh(args.home, args.platform, if_changed=args.if_changed)
         elif args.kind == "alert":
             generate_alert(args.home)
+        elif args.kind == "fleet":
+            generate_fleet(args.home, args.fleet_output)
         else:
             generate_secrets(args.home)
     except (OSError, ConfigError, subprocess.SubprocessError) as error:

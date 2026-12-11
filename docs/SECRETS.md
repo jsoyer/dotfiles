@@ -6,6 +6,30 @@ files (shell secrets, agent-alert, SSH config): [GENERATED_CONFIG.md](GENERATED_
 Fleet consumers: [FLEET.md](FLEET.md). Host names below are placeholders
 (`<host>`, `<connect-host>`); the real ones live in each host's chezmoi data.
 
+## Fleet inventory document
+
+Create a 1Password Document named `Fleet Inventory` in the `Infra` vault using
+the current inventory file. From a checkout that still has the source inventory
+and the document support, a controller can verify the copy in a temporary
+directory before switching to it.
+
+```bash
+op document create dot_local/share/fleet/fleet.yml --vault Infra --title 'Fleet Inventory'
+scratch="$(mktemp -d)" || exit
+SECRET_READ_BIN="$PWD/dot_local/bin/executable_secret-read" \
+  python3 dot_local/bin/executable_dotfiles-generated-config fleet --fleet-output "$scratch/fleet.yml" && \
+  cmp -s dot_local/share/fleet/fleet.yml "$scratch/fleet.yml"
+result=$?
+rm -f -- "$scratch/fleet.yml"
+rmdir -- "$scratch"
+test "$result" -eq 0
+```
+
+`secret-read --document 'op://Infra/Fleet Inventory'` uses the configured backend
+to return the original file bytes. `dotfiles-generated-config fleet` validates
+the inventory and writes `${XDG_DATA_HOME:-$HOME/.local/share}/fleet/fleet.yml`
+with mode `0600`. A failed read or validation preserves the last copy.
+
 ## 1. Vaults
 
 | Vault | Content | Who reads it |
