@@ -96,6 +96,14 @@ if a[:1] == ["read"]:
         sys.exit(1)
     sys.stdout.write(v)
     sys.exit(0)
+if a[:2] == ["document", "get"]:
+    vault = a[a.index("--vault") + 1]
+    value = cfg.get("documents", {{}}).get(vault + "/" + a[2])
+    if value is None:
+        sys.stderr.write("[ERROR] isn't an item in vault\\n")
+        sys.exit(1)
+    sys.stdout.buffer.write(value.encode())
+    sys.exit(0)
 if a[:2] == ["item", "get"]:
     vault = a[a.index("--vault") + 1]
     it = cfg.get("items", {{}}).get(vault + "/" + a[2])
@@ -188,6 +196,7 @@ class FakeConnect:
         self.redirects = {}  # request number (1-based) -> (status, location)
         self.raw = None  # raw bytes to answer every request with (status 200)
         self.detail_404 = False
+        self.document_files = [{"id": "testdoc", "name": "fleet.yml"}]
         self.requests = []
         self.auth = []
         self.lock = threading.Lock()
@@ -278,6 +287,11 @@ class FakeConnect:
             detail = self.items[vault].get(parts[4][4:])
             if detail is not None and not self.detail_404:
                 return self._send(h, 200, json.dumps(detail).encode())
+        if parts[:5] == ["v1", "vaults", "vid-Infra", "items", "iid-Fleet"]:
+            if parts[5:] == ["files"]:
+                return self._send(h, 200, json.dumps(self.document_files).encode())
+            if parts[5:] == ["files", "testdoc", "content"]:
+                return self._send(h, 200, DOCUMENT, "application/octet-stream")
         return self._send(h, 404, json.dumps({"status": 404, "message": BODY_SENTINEL}).encode())
 
 
@@ -324,7 +338,7 @@ class Box:
     def op_cfg(self, **kw):
         Path(self.opdir, "cfg.json").write_text(json.dumps(kw))
 
-    def run(self, args, stdin="", env=None, timeout=90):
+    def run(self, args, stdin="", env=None, timeout=90, *, binary=False):
         e = {
             "PATH": self.bin + ":/usr/bin:/bin", "HOME": self.home,
             "SECRET_READ_CONFIG": self.cfg, "SECRET_READ_STATE_DIR": self.state,
@@ -335,8 +349,9 @@ class Box:
         }
         e.update(env or {})
         t0 = time.monotonic()
-        p = subprocess.run([sys.executable, str(SCRIPT)] + args, input=stdin, env=e,
-                           capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run([sys.executable, str(SCRIPT)] + args,
+                           input=stdin.encode() if binary else stdin, env=e,
+                           capture_output=True, text=not binary, timeout=timeout)
         return Result(p.returncode, p.stdout, p.stderr, time.monotonic() - t0)
 
     def _jsonl(self, path):
@@ -390,6 +405,7 @@ class BoxCase(unittest.TestCase):
 
 
 REF = "op://Infra/Telegram/bot-token"
+DOCUMENT = b"hosts:\r\n  sample-node:\r\n    # document bytes"
 
 
 class TestUnits(unittest.TestCase):
@@ -472,6 +488,21 @@ class TestFailClosed(BoxCase):
 
 
 class TestConnect(BoxCase):
+    def test_document_uses_file_endpoint_and_rejects_bad_file_metadata(self):
+        srv = self.connect({"Infra": {"Fleet": dict(connect_item("Fleet"), category="DOCUMENT")}})
+        self.box.token()
+        self.box.config("connect", srv.url)
+        command = ["--document", "op://Infra/Fleet"]
+        result = self.box.run(command, binary=True)
+        self.assertEqual((result.code, result.out), (0, DOCUMENT))
+        self.assertTrue(srv.requests[-1].endswith("/files/testdoc/content"))
+        for files in ([], [{"id": "../escape"}], [{"id": "one"}, {"id": "two"}]):
+            with self.subTest(files=files):
+                srv.document_files = files
+                result = self.box.run(command)
+                self.assertEqual((result.code, result.out), (3, ""))
+                self.assertTrue(srv.requests[-1].endswith("/files"))
+
     def test_connect_ok(self):
         srv = self.connect()
         self.box.token()
@@ -718,6 +749,14 @@ class TestTimings(BoxCase):
 
 
 class TestCloud(BoxCase):
+    def test_document_uses_cli_without_appending_newline(self):
+        self.box.config("cloud", "", mode="desktop")
+        self.box.op_cfg(documents={"Infra/Fleet Inventory": "inventory without newline"})
+        res = self.box.run(["--document", "op://Infra/Fleet Inventory"])
+        self.assertEqual((res.code, res.out), (0, "inventory without newline"))
+        self.assertEqual(self.box.op_calls()[-1]["argv"],
+                         ["document", "get", "Fleet Inventory", "--vault", "Infra"])
+
     def test_auto_fallback_and_alert_interval(self):
         dead = self.listener()
         self.box.token()

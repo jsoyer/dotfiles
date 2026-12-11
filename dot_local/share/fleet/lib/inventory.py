@@ -511,7 +511,7 @@ def plan_rows(
     return rows
 
 
-def _default_file() -> str:
+def default_file() -> str:
     base = os.environ.get("FLEET_DIR") or os.path.join(
         os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "fleet"
     )
@@ -520,7 +520,7 @@ def _default_file() -> str:
 
 def main(argv: List[str]) -> int:
     args = list(argv)
-    path = _default_file()
+    path = default_file()
     if "--file" in args:
         i = args.index("--file")
         path = args[i + 1]

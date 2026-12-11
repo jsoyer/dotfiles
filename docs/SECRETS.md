@@ -6,6 +6,23 @@ files (shell secrets, agent-alert, SSH config): [GENERATED_CONFIG.md](GENERATED_
 Fleet consumers: [FLEET.md](FLEET.md). Host names below are placeholders
 (`<host>`, `<connect-host>`); the real ones live in each host's chezmoi data.
 
+## Fleet inventory document
+
+The `Infra` vault holds the `Fleet Inventory` Document. Edit a private local
+copy, validate it, then replace the existing document.
+
+```bash
+python3 dot_local/share/fleet/lib/inventory.py validate --file "$inventory" &&
+  op document edit 'Fleet Inventory' "$inventory" --vault Infra --file-name fleet.yml
+```
+
+`secret-read --document 'op://Infra/Fleet Inventory'` uses the configured backend
+to return the original file bytes. `dotfiles-generated-config fleet` validates
+the inventory and writes `${XDG_DATA_HOME:-$HOME/.local/share}/fleet/fleet.yml`
+with mode `0600`. A failed read or validation preserves the last copy. Use
+`--fleet-output` with a path in a private temporary directory to compare content
+before replacing a controller's live inventory.
+
 ## 1. Vaults
 
 | Vault | Content | Who reads it |

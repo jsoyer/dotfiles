@@ -1,7 +1,7 @@
 {{- if and (eq .chezmoi.os "windows") (ne (index . "machine_profile" | default "") "mac-pro") -}}
 #Requires -Version 5.1
 # Sends this PC's package-report/1 to a fleet master over Taildrop when it changed
-# (lib/package_taildrop.py send; no-op without tailscale/package-plan/fleet.yml).
+# (lib/package_taildrop.py send; no-op without Tailscale, package-plan or local Fleet routing).
 # HARD RULE: never fails or blocks chezmoi apply: everything is inside try/catch, the python run
 # is killed after $limit seconds, the script always exits 0.
 . '{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.ps1'; trap { Exit-DotfilesScript 1 "$_" }; Start-DotfilesGuard 'run_after_send-package-report.ps1' $PSCommandPath

@@ -710,7 +710,7 @@ def cmd_map(args, out, err):
     source = Path(args.source)
     table_dir = Path(args.table_dir)
     refuse_inside(table_dir, source / "dot_private")
-    fleet = load_fleet(args.fleet or source / "dot_local/share/fleet/fleet.yml")
+    fleet = load_fleet(args.fleet or inventory.default_file())
     registry = read_registry(source)
     old_hosts = read_table(table_dir / "hosts.tsv", HOST_COLUMNS)
     old_manifests = read_table(table_dir / "manifests.tsv", MANIFEST_COLUMNS)
@@ -848,7 +848,7 @@ def check_tables(table_dir, source, fleet, require_validated=False):
 
 def cmd_check(args, out, err):
     source = Path(args.source)
-    fleet = load_fleet(args.fleet or source / "dot_local/share/fleet/fleet.yml")
+    fleet = load_fleet(args.fleet or inventory.default_file())
     problems = check_tables(args.table_dir, source, fleet, args.require_validated)
     for problem in problems:
         err.write("package_rollout: %s\n" % problem)
@@ -986,7 +986,7 @@ def _verify_host(row, candidate, source, registry):
 
 def cmd_verify(args, out, err):
     source = Path(args.source)
-    fleet = load_fleet(args.fleet or source / "dot_local/share/fleet/fleet.yml")
+    fleet = load_fleet(args.fleet or inventory.default_file())
     rows = _host_rows(args.table_dir)
     registry = read_registry(source)
     chosen = {

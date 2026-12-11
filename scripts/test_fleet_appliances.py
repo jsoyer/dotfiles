@@ -748,8 +748,8 @@ class UrlPolicyTest(unittest.TestCase):
         self.assertEqual(opn.check_api_url("http://127.0.0.1:9", allow_hosts=("127.0.0.1",)),
                          "http://127.0.0.1:9")
 
-    def test_real_fleet_yml_api_parameters_follow_the_policy_and_use_op_references(self):
-        data = inv.load_inventory(str(ROOT / "dot_local/share/fleet/fleet.yml"))
+    def test_example_api_parameters_follow_the_policy_and_use_op_references(self):
+        data = inv.load_inventory(str(ROOT / "dot_local/share/fleet/fleet.example.yml"))
         for alias, params in data["api"].items():
             with self.subTest(alias=alias):
                 self.assertIn(data["hosts"][alias]["kind"], ("opnsense", "homeassistant"))
@@ -759,7 +759,7 @@ class UrlPolicyTest(unittest.TestCase):
                 refs = [v for k, v in params.items() if k.endswith("_ref")]
                 self.assertTrue(refs and all(r.startswith("op://") for r in refs))
         self.assertEqual(set(data["api"]),
-                         {"opnsense-amd64", "ha-dijon", "ha-nice", "ha-garage"})
+                         {"sample-automation", "sample-firewall"})
 
 
 # ================================================================== Home Assistant
@@ -1912,7 +1912,7 @@ class BootstrapFlow(BootstrapBase):
 
 
 class TailnetSuffix(unittest.TestCase):
-    """api urls in the public fleet.yml carry {tailnet}; the suffix comes from the
+    """API URLs in the example carry {tailnet}; the suffix comes from the
     master (FLEET_TAILNET_SUFFIX, else `tailscale status --json` MagicDNSSuffix)."""
 
     URL = "https://fw.{tailnet}"
@@ -1959,10 +1959,10 @@ class TailnetSuffix(unittest.TestCase):
         self.assertIn("fw.tailabc12.ts.net", http.base)
 
     def test_shipped_fleet_yml_uses_the_placeholder_only(self):
-        text = (ROOT / "dot_local/share/fleet/fleet.yml").read_text()
+        text = (ROOT / "dot_local/share/fleet/fleet.example.yml").read_text()
         self.assertNotRegex(text, r"tail[0-9a-f]{4,}\.ts\.net")
         self.assertNotIn("example-tailnet", text)
-        data = inv.load_inventory(str(ROOT / "dot_local/share/fleet/fleet.yml"))
+        data = inv.load_inventory(str(ROOT / "dot_local/share/fleet/fleet.example.yml"))
         for alias, params in (data.get("api") or {}).items():
             with self.subTest(alias=alias):
                 self.assertTrue(params["url"].startswith("https://%s.{tailnet}" % alias.lower()), params["url"])

@@ -55,7 +55,7 @@ macOS, Fedora, Fedora Atomic, Toolbox, Arch, OmArchy, Ubuntu, RPi, Windows. GUI 
 - `dot_private/` — Layered package manifests (`Brewfile_*`, `Aptfile_*`, `Dnffile_*`, `Pacfile_*`, etc.) plus `package-layers.json` and `package-machines.json` (no `packages.yaml`)
 - `dot_local/bin/` — Custom scripts (`breww`, `sysup`, `cmupgrade`, `cm*` commands, `chezmoi-autoupdate`, `install-ai`, `livesync*`, `mcp-add`, `secret-read`, `dotfiles-generated-config`, `fleet`)
 - `tools/aictx/` — aictx/cctx: per-project context manager (Rust)
-- `dot_local/share/fleet/` — `fleet` tailnet updater: `lib/*.py` (orchestrator, inventory, API clients), `agent/` (`fleet-agent.sh`, `fleet-agent.ps1`, `fleet-bootstrap.ps1`), `fleet.yml` (inventory); wrapper `dot_local/bin/executable_fleet`. Guide: `docs/FLEET.md`. Tests: `uvx pytest scripts/test_fleet_*.py` (Python 3.9-compatible, stdlib only). Sudoers/ACL changes need the user's review before merge: merging to `main` rolls out via chezmoi-autoupdate.
+- `dot_local/share/fleet/` — `fleet` tailnet updater: `lib/*.py` (orchestrator, inventory, API clients), `agent/` (`fleet-agent.sh`, `fleet-agent.ps1`, `fleet-bootstrap.ps1`), private inventory in the Infra vault (`fleet.example.yml` shows the format); wrapper `dot_local/bin/executable_fleet`. Guide: `docs/FLEET.md`. Tests: `uvx pytest scripts/test_fleet_*.py` (Python 3.9-compatible, stdlib only). Sudoers/ACL changes need the user's review before merge: merging to `main` rolls out via chezmoi-autoupdate.
 - `docs/` — Reference documentation indexed in `docs/README.md` (enforced along with `dot_local/bin/README.md` by `scripts/check_docs_catalog.py`)
 
 ### AI Tools (`dot_claude/`)
