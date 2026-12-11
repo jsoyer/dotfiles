@@ -74,6 +74,8 @@ def _detail(e: Dict[str, Any]) -> str:
         bits.append("packages=%s" % e["packages"])
     if e.get("reboot_required"):
         bits.append("reboot required")
+    if e.get("history_epoch") is not None:
+        bits.append("history_epoch=%s" % e["history_epoch"])
     if e.get("last_seen"):
         bits.append("last seen %s" % e["last_seen"])
     if e.get("reason"):

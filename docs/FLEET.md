@@ -38,6 +38,14 @@ Fleet reads `~/.local/share/fleet/fleet.yml` by default. `XDG_DATA_HOME`,
 `FLEET_DIR` and `FLEET_YML` can override the default location. To edit the
 original document, see [the Secrets runbook](SECRETS.md#fleet-inventory-document).
 
+## History epoch
+
+`fleet check` displays the last successfully applied `history_epoch` when the
+agent has one. Run reports also include it when collected from an updated
+agent. Check the epoch on each reachable Chezmoi host before rewriting shared
+history. The automatic recovery conditions are documented in
+[Maintenance](MAINTENANCE.md#history-rewrite-recovery).
+
 ## Prerequisites
 
 Everywhere: Tailscale up, `python3` (3.9+ is enough, stdlib only), `ssh`, `bash`.

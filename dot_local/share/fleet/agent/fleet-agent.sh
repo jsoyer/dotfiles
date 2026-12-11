@@ -238,13 +238,22 @@ os_description() {
 
 kernel_release() { printf '%s' "${FLEET_AGENT_KERNEL:-$(uname -r)}"; }
 
+history_epoch_json() {
+  local epoch="" state="${XDG_STATE_HOME:-$HOME/.local/state}/chezmoi-autoupdate/history-epoch"
+  [ -f "$HOME/.local/bin/chezmoi_history_recovery.py" ] || return 0
+  if [ -r "$state" ]; then read -r epoch <"$state" || true; fi
+  if [[ "$epoch" =~ ^[1-9][0-9]{0,8}$ ]]; then json_str "$epoch"; fi
+}
+
 # emit <verb>: one JSON line from the V_* fields.
 emit() {
-  local verb="$1"
+  local verb="$1" epoch="" epoch_field=""
+  case "$verb" in check|report) epoch="$(history_epoch_json)" ;; esac
+  [ -z "$epoch" ] || epoch_field=',"history_epoch":'"$epoch"
   [ -n "$V_ended" ] || V_ended="$(now)"
   [ -n "$V_os" ] || V_os="$(os_description)"
   [ -n "$V_kernel" ] || V_kernel="$(kernel_release)"
-  printf '{"schema":1,"host":%s,"verb":%s,"status":%s,"reason":%s,"packages":%s,"changes":%s,"health_before":%s,"health_after":%s,"preflight":{"ok":%s,"blocked_by":%s},"config_conflicts":%s,"job":%s,"reboot_required":%s,"reboot_since":%s,"os":%s,"kernel":%s,"major_available":null,"started":%s,"ended":%s,"log_tail":%s}\n' \
+  printf '{"schema":1,"host":%s,"verb":%s,"status":%s,"reason":%s,"packages":%s,"changes":%s,"health_before":%s,"health_after":%s,"preflight":{"ok":%s,"blocked_by":%s},"config_conflicts":%s,"job":%s,"reboot_required":%s,"reboot_since":%s,"os":%s,"kernel":%s,"major_available":null,"started":%s,"ended":%s,"log_tail":%s%s}\n' \
     "$(json_str "$HOST")" "$(json_str "$verb")" "$(json_str "$V_status")" \
     "$(json_str_or_null "$V_reason")" "$V_packages" "$V_changes" \
     "$V_health_before" "$V_health_after" \
@@ -252,7 +261,7 @@ emit() {
     "$V_conflicts" "$(json_str_or_null "$V_job")" \
     "$V_reboot_required" "$(json_str_or_null "$V_reboot_since")" \
     "$(json_str "$V_os")" "$(json_str "$V_kernel")" \
-    "$(json_str "$V_started")" "$(json_str "$V_ended")" "$(json_str "$V_log_tail")"
+    "$(json_str "$V_started")" "$(json_str "$V_ended")" "$(json_str "$V_log_tail")" "$epoch_field"
 }
 
 exit_code_for() {
@@ -1032,6 +1041,13 @@ run_job() {
   exit $?
 }
 
+emit_stored_report() {
+  local epoch suffix=""
+  epoch="$(history_epoch_json)"
+  [ -z "$epoch" ] || suffix=',"history_epoch":'"$epoch"
+  sed -e 's/"verb":"update"/"verb":"report"/' -e "s/}$/${suffix}}/" "$1"
+}
+
 verb_report() {
   local job jobdir state status
   reset_fields
@@ -1051,11 +1067,11 @@ verb_report() {
         V_started="$(cat "$jobdir/started" 2>/dev/null || now)"
         V_log_tail="$(tail_of "$jobdir/sysup.log")"
         write_state "$jobdir"
-        sed -e 's/"verb":"update"/"verb":"report"/' "$state"
+        emit_stored_report "$state"
         exit 2
       fi ;;
   esac
-  sed -e 's/"verb":"update"/"verb":"report"/' "$state"
+  emit_stored_report "$state"
   case "$(sed -n 's/.*"status":"\([a-z-]*\)".*/\1/p' "$state" | head -n 1)" in
     failed) exit 2 ;;
   esac

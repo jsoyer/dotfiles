@@ -5,7 +5,7 @@
 # Phases:
 #   A  Auto-heal (git conflicts, stale caches, SSH perms, brew locks,
 #                 deprecated brew formulas, tmux plugins)
-#   B  chezmoi update --no-tty --keep-going
+#   B  Fast-forward the source, then apply (or use the recovered checkout)
 #   C  Write status to ~/.cache/chezmoi-autoupdate/status.json
 #   D  Notifications on error only (desktop + agent-alert, category chezmoi,
 #      at most one message per error signature per 24 h)
@@ -243,6 +243,33 @@ SKIP_UPDATE=false
 
 log "chezmoi-autoupdate started on ${HOSTNAME_SHORT}"
 
+# Check before A0 can push manifests or A1 can reset a conflicted checkout.
+CHEZMOI_PHASE_TIMEOUT="${CHEZMOI_AUTOUPDATE_TIMEOUT:-300}"
+readonly HISTORY_HELPER="${HOME}/.local/bin/chezmoi_history_recovery.py"
+readonly HISTORY_STATE="${XDG_STATE_HOME:-${HOME}/.local/state}/chezmoi-autoupdate"
+HISTORY_PYTHON=""
+HISTORY_NOTICE=""
+HISTORY_READY=false
+if [[ -f "${HISTORY_HELPER}" ]]; then
+    HISTORY_PYTHON="$(command -v python3 || command -v python || true)"
+    if [[ -z "${HISTORY_PYTHON}" ]]; then
+        SKIP_UPDATE=true
+        ERRORS+=("History check requires Python 3.9 or later")
+        log_err "History check requires Python 3.9 or later"
+    elif ! HISTORY_NOTICE="$("${HISTORY_PYTHON}" "${HISTORY_HELPER}" prepare \
+        --source "${CHEZMOI_SOURCE}" --state "${HISTORY_STATE}" --timeout "${CHEZMOI_PHASE_TIMEOUT}" \
+        2>>"${LOG_FILE}" </dev/null)"; then
+        SKIP_UPDATE=true
+        ERRORS+=("${HISTORY_NOTICE:-History check failed. Next: run chezmoi git -- status --short --branch}")
+        log_err "${ERRORS[0]}"
+    elif [[ "${HISTORY_NOTICE}" == "fast-forward" ]]; then
+        HISTORY_READY=true
+        HISTORY_NOTICE=""
+    elif [[ -n "${HISTORY_NOTICE}" ]]; then
+        log "${HISTORY_NOTICE}"
+    fi
+fi
+
 # ---------------------------------------------------------------------------
 # Phase A0 — Ensure systemd timer is active (Linux only)
 # ---------------------------------------------------------------------------
@@ -275,7 +302,7 @@ log "Phase A: auto-heal"
 # (e.g. an untracked dot_private/Aptfile_<hostname>) silently killed the
 # unattended update forever. Observed on REDACTED-HOST.
 # ---------------------------------------------------------------------------
-if [[ -d "${CHEZMOI_SOURCE}/.git" ]]; then
+if [[ "${SKIP_UPDATE}" == "false" && -z "${HISTORY_NOTICE}" && -d "${CHEZMOI_SOURCE}/.git" ]]; then
     _dirty_paths="$(git -C "${CHEZMOI_SOURCE}" status --porcelain 2>/dev/null | cut -c4-)"
     if [[ -n "${_dirty_paths}" ]] \
         && ! printf '%s\n' "${_dirty_paths}" | grep -v '^[[:space:]]*$' \
@@ -301,7 +328,7 @@ if [[ -d "${CHEZMOI_SOURCE}/.git" ]]; then
 fi
 
 ## A1. Git conflicts in chezmoi source dir
-if [[ -d "${CHEZMOI_SOURCE}/.git" ]]; then
+if [[ "${SKIP_UPDATE}" == "false" && -z "${HISTORY_NOTICE}" && -d "${CHEZMOI_SOURCE}/.git" ]]; then
     if git -C "${CHEZMOI_SOURCE}" status --porcelain 2>/dev/null | grep -q "^UU\|^AA\|^DD"; then
         if [[ "${CHEZMOI_AUTOUPDATE_DESTRUCTIVE:-0}" == "1" ]]; then
             log "A1: Resolving git merge conflicts destructively"
@@ -416,15 +443,30 @@ log "Phase B: chezmoi update"
 
 UPDATE_EXIT=0
 export CHEZMOI_AUTOUPDATE=1
-CHEZMOI_PHASE_TIMEOUT="${CHEZMOI_AUTOUPDATE_TIMEOUT:-300}"
 if [[ "${SKIP_UPDATE}" == "true" ]]; then
     UPDATE_EXIT=1
     log_err "chezmoi update skipped due to unsafe source state"
 elif command -v chezmoi >/dev/null 2>&1; then
-    log "B1: pulling chezmoi source"
-    timeout "${CHEZMOI_PHASE_TIMEOUT}s" git -C "${CHEZMOI_SOURCE}" pull --ff-only >>"${LOG_FILE}" 2>&1 </dev/null || UPDATE_EXIT=$?
+    if [[ -n "${HISTORY_NOTICE}" ]]; then
+        # Apply is the first operation that can evaluate the replacement's templates.
+        # Let chezmoi refuse local target changes and keep existing directory modes.
+        log "B2: applying recovered chezmoi source"
+        timeout "${CHEZMOI_PHASE_TIMEOUT}s" chezmoi apply --exclude dirs --no-tty --keep-going >>"${LOG_FILE}" 2>&1 </dev/null || UPDATE_EXIT=$?
+        if [[ ${UPDATE_EXIT} -eq 0 ]]; then
+            maybe_init_chezmoi_config
+            refresh_ssh_if_changed
+        fi
+    elif [[ "${HISTORY_READY}" == "true" ]]; then
+        log "B1: fast-forwarding to the checked upstream commit"
+        "${HISTORY_PYTHON}" "${HISTORY_HELPER}" advance \
+            --source "${CHEZMOI_SOURCE}" --state "${HISTORY_STATE}" --timeout "${CHEZMOI_PHASE_TIMEOUT}" \
+            >>"${LOG_FILE}" 2>&1 </dev/null || UPDATE_EXIT=$?
+    else
+        log "B1: pulling chezmoi source"
+        timeout "${CHEZMOI_PHASE_TIMEOUT}s" git -C "${CHEZMOI_SOURCE}" pull --ff-only >>"${LOG_FILE}" 2>&1 </dev/null || UPDATE_EXIT=$?
+    fi
 
-    if [[ ${UPDATE_EXIT} -eq 0 ]]; then
+    if [[ ${UPDATE_EXIT} -eq 0 && -z "${HISTORY_NOTICE}" ]]; then
         maybe_init_chezmoi_config
         log "B2-preflight: checking sensitive targets"
         if preflight_sensitive_targets; then
@@ -449,6 +491,17 @@ elif command -v chezmoi >/dev/null 2>&1; then
         log_err "chezmoi update failed (exit ${UPDATE_EXIT})"
     else
         log "Phase B: chezmoi update succeeded"
+        if [[ -n "${HISTORY_PYTHON}" ]]; then
+            if ! "${HISTORY_PYTHON}" "${HISTORY_HELPER}" record \
+                --source "${CHEZMOI_SOURCE}" --state "${HISTORY_STATE}" --timeout "${CHEZMOI_PHASE_TIMEOUT}" \
+                >>"${LOG_FILE}" 2>&1 </dev/null; then
+                ERRORS+=("Could not record the history epoch. Next: review the chezmoi-autoupdate log")
+            fi
+        fi
+        if [[ -n "${HISTORY_NOTICE}" ]] && command -v agent-alert >/dev/null 2>&1; then
+            agent-alert --category chezmoi --priority default --title "chezmoi history recovered" \
+                -- "${HOSTNAME_SHORT}: ${HISTORY_NOTICE}" >>"${LOG_FILE}" 2>&1 </dev/null || true
+        fi
     fi
 else
     ERRORS+=("B: chezmoi not found in PATH")
