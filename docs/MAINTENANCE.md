@@ -4,19 +4,28 @@ This repository is the source of truth for chezmoi-managed dotfiles. Keep it foc
 
 ## Error messages
 
-Write failures to stderr as `<tool>: <what failed>: <cause>. Next: <command>`.
+Write failures to stderr as `<tool>: <what>: <cause>. Next: <command>`.
 Name the affected item and a command the operator can run to diagnose or fix it.
 When the evidence is inconclusive, say so and give the diagnostic command.
 
-The Brew bundle installer names the selected manifest for a missing formula.
-An unrecognized failure keeps the apply pending for retry. Sysup continues independent
-updates and returns a failing status after a failed upgrade.
+The Brew bundle installer (`.chezmoiscripts/02-install/run_onchange_03-brew-bundle.sh.tmpl`)
+classifies failures through `dot_local/bin/brew-bundle-classify.py`:
+- When a `brew` formula no longer exists upstream (`upstream-removed`), it names
+  the owning manifest in `dot_private/` (`Next: ${EDITOR:-vi} <manifest>`).
+- If other entries in a failed batch remain, `--retry-file` prunes the removed
+  formula and retries the rest; if every failure in the batch is `upstream-removed`,
+  the script exits 0 so `chezmoi apply` is not blocked.
+- Any other or unrecognized failure exits 1 so `script-guard` keeps the apply
+  pending for retry. `sysup` continues independent updates and returns a
+  failing status after a failed upgrade.
 
-Capture alert diagnostics in memory. Write only
-`alert result=ok|fail backend=<name> reason=<class>` to the caller's log or journal.
-Reasons for failure are `network`, `http-<code>`, `no-backend`, `config-unreadable`
-and `unknown`. Successful delivery uses `reason=-`. Raw diagnostics can contain
-credentials. Run `agent-alert --test` to check delivery.
+Remote alerts are **Telegram-only** (`ALERT_BACKEND="telegram"` in
+`~/.config/agent-alert.conf`; `ntfy` was removed). Capture alert diagnostics in
+memory and never silently discard a failure: callers write
+`alert result=ok|fail backend=<name> reason=<class>` to their log or journal.
+Failure classes are `network`, `http-<code>`, `no-backend`, `config-unreadable`,
+and `unknown` (successful delivery uses `reason=-`). Raw diagnostics can contain
+credentials and are kept out of logs. Run `agent-alert --test` to check delivery.
 
 ## Repository Layers
 
@@ -37,7 +46,7 @@ credentials. Run `agent-alert --test` to check delivery.
 - Binary upgrades should be reproducible: pin source, release/version, asset URL, and SHA-256 before replacing tracked binaries.
 - Keep provenance in `docs/PROVENANCE.md` when adding or updating vendored resources or binary artifacts.
 - Audit tracked file size with `docs/LARGE_FILES.md` before adding new binaries or large vendored assets.
-- Use `cmupgrade` (a thin wrapper of `sysup`) for manual package upgrades; unattended autoupdate must stay lightweight.
+- Use `cmupgrade` (a thin wrapper around `sysup` accepting `--dry-run`/`-n`, `--yes`/`-y`, and `sysup` options such as `--reboot`; not called by `chezmoi-autoupdate`) for manual package upgrades; unattended autoupdate must stay lightweight.
 - Use `chezmoi-test-scripts` before changing `.chezmoiscripts/` behavior.
 - Use `ai-resource-dedup-report` before removing duplicated `dot_claude` or `~/.aictx` (`jsoyer/aictx`) resources.
 - Review `.chezmoi.toml.tmpl` auto-commit behavior with `docs/CHEZMOI_AUTOCOMMIT_PLAN.md` before changing defaults.
@@ -54,7 +63,9 @@ credentials. Run `agent-alert --test` to check delivery.
 
    Unattended autoupdate sets `CHEZMOI_AUTOUPDATE=1`. Package upgrade scripts must skip in that mode unless `CHEZMOI_AUTOUPDATE_UPGRADES=1` is explicitly set. Manual `chezmoi apply` or direct script execution can still run upgrades.
 
-   `chezmoi-autoupdate` must never wait for prompts. It runs source pull and apply as separate phases with stdin closed and `CHEZMOI_AUTOUPDATE_TIMEOUT` guarding each phase.
+   `chezmoi-autoupdate` must never wait for prompts. It runs source pull and apply as separate phases with stdin closed and `CHEZMOI_AUTOUPDATE_TIMEOUT` guarding each phase. When `.chezmoi.toml.tmpl` changed in the pulled commits (phase B1.5), it runs `chezmoi init --no-tty --promptDefaults` before `chezmoi apply` so new or updated config template defaults take effect automatically, and phase B2.5 calls `dotfiles-generated-config ssh --if-changed`.
+
+   For Self-hosted LiveSync CLI diagnostics on a host, use `livesync --instance <name> status` (prints `last_exit`, `last_alert`, `state_log` at `~/.local/state/livesync-cli/<instance>.log`, and `journal=ok|empty`) and `livesync-setup --reset-partial <name>` to recover an interrupted initial sync.
 
 3. Package automation cleanup
    Keep evolving package lists in manifests or `run_onchange` scripts. Windows consumes `dot_private/Scoopfile.json`.

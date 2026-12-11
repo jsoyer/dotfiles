@@ -41,7 +41,13 @@ Behaviour:
 
 - idempotent: an existing `proxmox` entry is left as is;
 - each modified file is backed up once as `<file>.bak-mcp-proxmox-<YYYYMMDD>` and
-  forced to `0600` (the key is stored as a static header in each agent config);
+  forced to `0600`;
+- supported clients receive env-var references (`MCP_PROXMOX_TOKEN`, exported into
+  `~/.zsh/secrets.zsh` and `~/.bash/secrets.bash` by `dotfiles-generated-config
+  secrets` from `~/.config/mcp-keys/proxmox.key`, or `{file:...}` for
+  chezmoi-managed opencode) rather than literal tokens — Cursor keeps a literal
+  key in `~/.cursor/mcp.json` (`0600`) because GUI launches may not inherit shell
+  env; see [MCP_SERVERS.md](MCP_SERVERS.md);
 - agents without a config directory are skipped (`absent`);
 - `cursor-agent` is pre-approved (`agent mcp enable proxmox`), otherwise it reports
   `not loaded (needs approval)`;

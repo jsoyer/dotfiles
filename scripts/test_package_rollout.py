@@ -1290,7 +1290,7 @@ class RunbookTests(unittest.TestCase):
         for block in blocks:
             if "--write" in block:
                 self.assertTrue(
-                    block.lstrip().startswith("# manuel sur l'hôte"), block[:80]
+                    block.lstrip().startswith("# manual on host"), block[:80]
                 )
 
     def test_runbook_lists_every_verify_reason(self):
@@ -1322,10 +1322,10 @@ class RunbookTests(unittest.TestCase):
             "check --require-validated",
             "fetch origin",
             "pull --rebase origin pkg/rollout-wave-<N>",
-            "--table-dir <hors dépôt>",
+            "--table-dir <outside-repo>",
         ):
             self.assertIn(needle, self.text)
-        for placeholder in ("<hôte>", "<usage>", "<hors dépôt>"):
+        for placeholder in ("<host>", "<usage>", "<outside-repo>"):
             self.assertIn(placeholder, self.text)
 
 

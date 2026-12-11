@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Compare les dossiers d'une bibliotheque a la convention de l'importeur.
+"""Compare library folders against the importer's naming convention.
 
-L'importeur nomme un dossier de serie `sanitize("<nom TMDb> (<annee>)")`. Un
-dossier nomme autrement fait qu'un nouvel episode cree une serie parallele au
-lieu de rejoindre l'existante -- c'est ce qui a failli arriver a Pokemon.
+The importer names a series folder `sanitize("<TMDb name> (<year>)")`. A folder
+named differently causes a new episode to create a parallel series instead of
+joining the existing one -- which almost happened to Pokemon.
 
-Ce script ne renomme rien : il produit le plan et signale ce qui demande une
-decision humaine (aucune correspondance TMDb, ou collision entre deux dossiers).
+This script renames nothing: it produces the plan and flags what needs human
+decision (no TMDb match, or collision between two folders).
 """
 
 import argparse
@@ -18,7 +18,7 @@ import media_automation as ma  # noqa: E402
 
 
 def nom_attendu(dossier, config):
-    """Retourne (nom_attendu, detail) ou (None, raison) si indecidable."""
+    """Return (expected_name, detail) or (None, reason) if undecidable."""
     titre, annee = ma.parse_filename(dossier)
     recherche = titre or dossier
     candidat = ma.search_tmdb_tv(
@@ -40,10 +40,10 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parseur.add_argument(
-        "--liste", required=True, type=Path, help="un nom de dossier par ligne"
+        "--liste", required=True, type=Path, help="one folder name per line"
     )
     parseur.add_argument(
-        "--racine", required=True, help="chemin de la bibliotheque sur l hote"
+        "--racine", required=True, help="library path on the host"
     )
     parseur.add_argument(
         "--config",
@@ -65,7 +65,7 @@ def main():
         else:
             renommages.append((dossier, attendu, detail))
 
-    # Deux dossiers qui viseraient le meme nom : fusion, donc decision humaine.
+    # Two folders targeting the same name: merge, so requires human decision.
     cibles = {}
     for source, cible, _ in renommages:
         cibles.setdefault(cible, []).append(source)

@@ -1,60 +1,60 @@
-# Inventaire des manifestes de paquets
+# Package Manifest Inventory
 
-État relevé le 21 novembre 2026 dans `dot_private/` et
+Snapshot recorded on November 21, 2026 across `dot_private/` and
 `dot_local/bin/package_layers.py`.
 
-## Comptage
+## Counts
 
-Le dépôt contient 83 fichiers dont le nom commence par un préfixe de manifeste.
-Ce total comprend le modèle généré `Brewfile.tmpl`, le contrôle
-`Brewfile_blacklist` et les deux listes de reports de mises à niveau
-`Brewfile_cu_skip_*`. Il reste 79 manifestes de paquets concrets.
+The repository contains 83 files whose name starts with a manifest prefix.
+This total includes the generated template `Brewfile.tmpl`, the control file
+`Brewfile_blacklist`, and the two upgrade-deferral lists `Brewfile_cu_skip_*`.
+That leaves 79 concrete package manifests.
 
-| Gestionnaire / famille | Fichiers concrets | Particularités |
+| Manager / family | Concrete files | Notes |
 | --- | ---: | --- |
-| Homebrew | 25 | macOS, Linuxbrew, compatibilité, outils Go/npm/Cargo |
-| APT | 12 | Debian, Ubuntu, RPi et couches base/usage |
-| DNF | 9 | Fedora, Toolbox et couches base/usage |
-| Pacman | 7 | Arch/Omarchy et couches usage |
-| AUR | 6 | Manifestes `Pacfile_aur_*` |
+| Homebrew | 25 | macOS, Linuxbrew, compatibility, Go/npm/Cargo tools |
+| APT | 12 | Debian, Ubuntu, RPi, and base/usage layers |
+| DNF | 9 | Fedora, Toolbox, and base/usage layers |
+| Pacman | 7 | Arch/Omarchy and usage layers |
+| AUR | 6 | `Pacfile_aur_*` manifests |
 | rpm-ostree | 3 | Fedora Atomic |
-| Flatpak | 8 | bases de bureau historiques, RPi vide, usages |
-| Snap | 5 | Ubuntu et usages |
-| Scoop | 4 | JSON, dont le manifeste historique `Scoopfile.json` |
-| **Total** | **79** | Hors modèle et fichiers de contrôle Homebrew |
+| Flatpak | 8 | Historical desktop bases, empty RPi, usages |
+| Snap | 5 | Ubuntu and usages |
+| Scoop | 4 | JSON, including historical manifest `Scoopfile.json` |
+| **Total** | **79** | Excluding template and Homebrew control files |
 
-Les fichiers par gestionnaire sont des formats indépendants. Une machine Linux
-peut donc sélectionner à la fois un `Aptfile_<hôte>` et un
-`Brewfile_<hôte>` ; ils ne sont jamais fusionnés dans un même fichier.
+Per-manager files have independent formats. A Linux machine can therefore select
+both an `Aptfile_<host>` and a `Brewfile_<host>`; they are never merged into a
+single file.
 
-## Couches déclarées dans le catalogue
+## Layers Declared in the Catalog
 
-`dot_private/package-layers.json` est le catalogue lu par les templates chezmoi
-et par le moteur Python. Il définit 14 profils techniques :
+`dot_private/package-layers.json` is the catalog read by chezmoi templates and
+by the Python engine. It defines 14 technical profiles:
 
 `mac-personal`, `mac-pro`, `ubuntu-desktop`, `ubuntu-server`, `debian`, `rpi`,
 `fedora-desktop`, `fedora-server`, `toolbox`, `fedora-atomic`, `arch-desktop`,
-`arch-server`, `omarchy`, `windows`.
+`arch-server`, `omarchy`, `windows` (plus `alpine`, `arch-container`, and
+`freebsd` added alongside them).
 
-Les gestionnaires configurés sont Homebrew, APT, DNF, Pacman, AUR, rpm-ostree,
-Flatpak, Snap et Scoop. Pour les profils modernes, la résolution est :
+Configured managers are Homebrew, APT, DNF, Pacman, AUR, rpm-ostree, Flatpak,
+Snap, and Scoop (plus `apk` and `pkg`). For layered profiles, resolution is:
 
 ```text
-manifestes de base du profil technique
-+ manifestes de l'usage choisi (base, personal, professional, server)
-+ manifeste(s) du hostname pour chaque gestionnaire concerné
-- exclusions propres à la machine
+base manifests for the technical profile
++ manifests for the chosen usage (base, personal, professional, server)
++ hostname manifest(s) for each relevant manager
+- machine-specific exclusions
 ```
 
-Les manifestes machine sont facultatifs. Le catalogue les cherche par
-gestionnaire et hostname court : `Brewfile_<hôte>`, `Aptfile_<hôte>`,
-`Dnffile_<hôte>`, `Pacfile_<hôte>`, `Pacfile_aur_<hôte>`,
-`Rpmfile_<hôte>`, `Flatpakfile_<hôte>`, `Snapfile_<hôte>` et
-`Scoopfile_<hôte>.json`.
+Machine manifests are optional. The catalog looks them up by manager and short
+hostname: `Brewfile_<host>`, `Aptfile_<host>`, `Dnffile_<host>`,
+`Pacfile_<host>`, `Pacfile_aur_<host>`, `Rpmfile_<host>`,
+`Flatpakfile_<host>`, `Snapfile_<host>`, and `Scoopfile_<host>.json`.
 
-Aujourd'hui, 21 manifestes correspondent à cette convention machine :
+At snapshot time, 21 manifests matched this machine convention:
 
-- Homebrew (15) : `Brewfile_Jerome-Soyers-Mac-Mini-M6`,
+- Homebrew (15): `Brewfile_Jerome-Soyers-Mac-Mini-M6`,
   `Brewfile_Jerome-Soyers-Mac-mini-M4`,
   `Brewfile_REDACTED-HOST`,
   `Brewfile_REDACTED-HOST`, `Brewfile_REDACTED-HOST`,
@@ -62,65 +62,59 @@ Aujourd'hui, 21 manifestes correspondent à cette convention machine :
   `Brewfile_MacBookPro`, `Brewfile_MacMiniIntel`, `Brewfile_REDACTED-HOST`,
   `Brewfile_REDACTED-HOST`, `Brewfile_jsoyer-macOS`, `Brewfile_REDACTED-HOST`,
   `Brewfile_synapse`.
-- APT (4) : `Aptfile_REDACTED-HOST`, `Aptfile_REDACTED-HOST`, `Aptfile_REDACTED-HOST`,
+- APT (4): `Aptfile_REDACTED-HOST`, `Aptfile_REDACTED-HOST`, `Aptfile_REDACTED-HOST`,
   `Aptfile_REDACTED-HOST`.
-- DNF (2) : `Dnffile_REDACTED-HOST`, `Dnffile_synapse`.
-- Les autres gestionnaires n'ont actuellement aucun overlay machine nommé selon
-  cette convention.
+- DNF (2): `Dnffile_REDACTED-HOST`, `Dnffile_synapse`.
+- Other managers currently had no machine overlay named with this convention.
 
-La présence d'un manifeste machine ne prouve pas qu'il est utilisé par la
-machine dont le nom semble correspondre. Les anciens alias (`Mac`, `MacBookPro`,
-`MacMiniIntel`), les changements de hostname et les hôtes réellement actifs
-doivent être rapprochés avec les données de chaque machine avant fusion,
-renommage ou suppression.
+The presence of a machine manifest does not prove it is used by the host whose
+name appears to match. Old aliases (`Mac`, `MacBookPro`, `MacMiniIntel`),
+hostname changes, and currently active hosts must be reconciled with each
+machine's data before merging, renaming, or deleting.
 
-## Compatibilité et écarts de modèle
+## Compatibility and Model Gaps
 
-- `package_profile` absent sélectionne encore `legacy`. Les listes historiques
-  (`Brewfile_personal`, `Brewfile_pro`, anciennes listes de distribution et
-  `Scoopfile.json`) restent actives pour les machines non enregistrées ou
-  explicitement conservées en `legacy`.
-- `legacy_brew_host_prefixes` donne à `omv-*` et `REDACTED-HOST*` des fichiers
-  Linuxbrew dédiés (`Brewfile_brew_only`, `Brewfile_rpi`) au lieu du simple
+- An absent `package_profile` still selects `legacy`. Historical lists
+  (`Brewfile_personal`, `Brewfile_pro`, old distro lists, and `Scoopfile.json`)
+  remain active for unregistered machines or those explicitly kept on `legacy`.
+- `legacy_brew_host_prefixes` gives `omv-*` and `REDACTED-HOST*` dedicated
+  Linuxbrew files (`Brewfile_brew_only`, `Brewfile_rpi`) instead of plain
   `Brewfile_<hostname>`.
-- Le modèle `Brewfile.tmpl` assemble une sélection Homebrew pour `brew bundle`.
-  Les installateurs et wrappers ont aussi des sources hors manifeste : scripts
-  d'installation Linux, mise, options `install_*`, outils Go/npm/Cargo et
-  applications App Store. Un éditeur de manifestes ne doit pas prétendre
-  représenter ces installations tant qu'elles ne sont pas modélisées.
-- `Brewfile_blacklist` et `Brewfile_cu_skip_*` sont des fichiers de contrôle,
-  pas des listes d'installation. L'outil doit les identifier comme tels.
-- `Flatpakfile_rpi` est vide ; les applications graphiques d'un Pi doivent être
-  déclarées dans le manifeste Flatpak de l'hôte. La classification serveur ou
-  bureau ne découle pas automatiquement de `machine_profile = rpi`.
-- Le catalogue accepte `rpi/debian` comme alias de `rpi`.
-- Aucun profil BSD n'est encore défini dans le catalogue ; l'éditeur expose
-  uniquement les profils réellement résolus et ne propose donc pas encore BSD.
+- The `Brewfile.tmpl` template assembles a Homebrew selection for `brew bundle`.
+  Installers and wrappers also have out-of-manifest sources: Linux install
+  scripts, mise, `install_*` flags, Go/npm/Cargo tools, and Mac App Store apps.
+  A manifest editor must not claim to represent those installations until they
+  are modeled.
+- `Brewfile_blacklist` and `Brewfile_cu_skip_*` are control files, not install
+  lists. The tool must identify them as such.
+- `Flatpakfile_rpi` is empty; GUI apps on a Pi must be declared in the host's
+  Flatpak manifest. Server vs. desktop classification does not follow
+  automatically from `machine_profile = rpi`.
+- The catalog accepts `rpi/debian` as an alias for `rpi`.
+- No BSD profile is defined in the catalog yet; the editor only exposes profiles
+  that actually resolve and therefore does not offer BSD yet.
 
-## Conséquences pour l'éditeur
+## Implications for the Editor
 
-1. Ne pas renommer ni déplacer massivement les manifestes pendant la première
-   version. Les profils `legacy` sont une dépendance de compatibilité réelle.
-2. L'éditeur travaille par machine et gestionnaire ; il peut présenter une vue
-   fusionnée, mais enregistre une modification dans un seul manifeste ciblé.
-3. Pour un paquet hérité, l'ajout/retrait local utilise les wrappers ou le
-   fichier d'exclusions ; ne pas copier arbitrairement les couches partagées
-   dans le fichier machine.
-4. La création d'une machine ne doit pas inventer un hostname ou déduire que
-   deux fichiers historiques désignent la même machine. Elle prévisualise les
-   nouveaux noms de fichiers et signale les collisions.
-5. La vue doit séparer les manifestes installables des listes de contrôle et
-   signaler les installations supplémentaires provenant de scripts ou de mise
-   comme hors du périmètre des manifestes.
+1. Do not mass-rename or move manifests in v1. `legacy` profiles are a real
+   compatibility dependency.
+2. The editor works per machine and manager; it can display a merged view, but
+   writes a change to a single targeted manifest.
+3. For an inherited package, local add/remove uses the wrappers or the
+   exclusions file; do not arbitrarily copy shared layers into the machine file.
+4. Machine creation must not invent a hostname or assume two historical files
+   refer to the same machine. It previews new filenames and warns on collisions.
+5. The view must separate installable manifests from control lists and mark
+   extra installations coming from scripts or mise as out of manifest scope.
 
-## Capacités de l'outil existant
+## Existing Tool Capabilities
 
-`package-plan` et `package_layers.py` résolvent déjà les sélections, affichent
-les déclarations avec leurs fichiers sources, ajoutent/suppriment via wrappers,
-gèrent les exclusions, promeuvent explicitement des paquets et migrent une
-machine en mode aperçu par défaut. `package-plan create` enregistre le profil et
-l'usage d'une machine dans `package-machines.json` ; `package-plan tui` permet
-de sélectionner une machine, éditer ses couches base/usage/machine et d'ajouter
-ou retirer des paquets après aperçu du diff et confirmation.
-L'outil reste au-dessus des manifestes existants. BSD et les sources d'installation
-hors manifestes restent à intégrer ou présenter explicitement comme hors périmètre.
+`package-plan` and `package_layers.py` already resolve selections, show
+declarations with their source files, add/remove via wrappers, manage
+exclusions, explicitly promote packages, and migrate a machine in preview mode
+by default. `package-plan create` records a machine's profile and usage in
+`package-machines.json`; `package-plan tui` lets you select a machine, edit its
+base/usage/machine layers, and add or remove packages after previewing the diff
+and confirming. The tool sits on top of the existing manifests. BSD and
+out-of-manifest installation sources remain either to be integrated or explicitly
+marked out of scope.

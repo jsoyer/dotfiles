@@ -323,7 +323,7 @@ unit_owned() {
   esac
 }
 
-# Coffre vide = absent, or no entry other than .git; base vide = absent, or no file.
+# Empty vault = absent, or no entry other than .git; empty db = absent, or no file.
 vault_is_empty() {
   [ -d "$1" ] || return 0
   [ -z "$(find "$1" -mindepth 1 -maxdepth 1 ! -name .git 2>/dev/null | head -n 1)" ]
@@ -350,7 +350,7 @@ NODE=""
 check_payload() {
   NODE="$(cat "$LIB/current/node-path" 2>/dev/null)"
   if [ ! -f "$LIB/current/dist/index.cjs" ] || [ -z "$NODE" ] || [ ! -x "$NODE" ]; then
-    warn "non installé : lancer livesync-setup"; exit 1
+    warn "not installed: run livesync-setup"; exit 1
   fi
   [ -f "$CONF/$INSTANCE/settings.json" ] || { warn "no settings: livesync-settings render --instance $INSTANCE --from-op"; exit 1; }
   mkdir -p "$DB" || { warn "cannot create the database directory"; exit 1; }
@@ -364,10 +364,10 @@ daemon_exec() {
   case "$E_VAULT" in /*) ;; *) warn "the vault must be an absolute path: refused"; exit 4 ;; esac
   case "$E_INTERVAL" in *[!0-9]*) warn "LIVESYNC_INTERVAL must be a number of seconds: refused"; exit 4 ;; esac
   if w="$(syncthing_root "$E_VAULT")"; then
-    warn "dossier Syncthing (.stfolder dans $w) : deux synchroniseurs, démon refusé"; exit 4
+    warn "Syncthing folder (.stfolder in $w): two syncers, daemon refused"; exit 4
   fi
   if vault_is_empty "$E_VAULT" && ! db_is_empty "$DB"; then
-    warn "base existante et coffre vide : le premier scan propagerait des suppressions, démon refusé"; exit 4
+    warn "existing database and empty vault: first scan would propagate deletions, daemon refused"; exit 4
   fi
   check_payload
   acquire_lock
@@ -525,7 +525,7 @@ if [ "$(uname -s 2>/dev/null)" = Linux ] && command -v systemctl >/dev/null 2>&1
     [ "$MODE" = daemon ] || { warn "--pause-daemon: instance $INSTANCE has no daemon unit (mode $MODE)"; exit 2; }
     if unit_owned "$UNIT"; then WAS_ACTIVE=1; fi
   elif [ "$MODE" = daemon ] && unit_owned "$UNIT"; then
-    warn "démon actif : utiliser les fichiers de ${E_VAULT:-the vault} ou --pause-daemon"; exit 3
+    warn "daemon active: use files in ${E_VAULT:-the vault} or --pause-daemon"; exit 3
   fi
 fi
 
