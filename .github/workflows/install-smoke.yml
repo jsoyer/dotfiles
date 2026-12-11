@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           # Bootstrap clones its usual URL. Resolve it to the checked-out revision.
-          git config --system safe.directory "$GITHUB_WORKSPACE"
+          git config --system safe.directory "$GITHUB_WORKSPACE/.git"
           git config --system url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/jsoyer/dotfiles.git
           cd scripts
           sudo -Hu smoke bash -eo pipefail <<'SMOKE'
@@ -62,4 +62,4 @@ jobs:
           chezmoi managed | sed -n '1,10p'
           test -f "$HOME/.bashrc"
           SMOKE
-          test "$(git -C /home/smoke/.local/share/chezmoi -c safe.directory='*' rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(sudo -Hu smoke git -C /home/smoke/.local/share/chezmoi rev-parse HEAD)" = "$GITHUB_SHA"
