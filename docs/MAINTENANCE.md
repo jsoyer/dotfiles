@@ -79,6 +79,29 @@ credentials and are kept out of logs. Run `agent-alert --test` to check delivery
 6. Zellij plugin updates
    Use the pinned Zellij plugin manifest and `update-zellij-plugins` command so WASM upgrades download to a temporary file, verify SHA-256, then replace tracked binaries only on checksum match.
 
+
+## History rewrite recovery
+
+`chezmoi-autoupdate` probes the upstream of the current branch before committing
+manifests or repairing conflicts. The Windows scheduled task uses the same
+entry point through Git Bash. An upstream rewrite requires a higher
+`.history-epoch`, a clean source tree and a local HEAD that matches the
+pre-fetch tracking ref. Recovery creates a fresh checkout beside the existing
+one and checks the fetched commit before swapping it in. Normal updates fast-forward only
+to the commit checked by the probe.
+
+The first apply after the swap lets Chezmoi refuse changes to locally modified
+targets. The previous checkout is kept as `<source>.pre-epoch-<n>`, with mode
+`0700` on Unix and the user directory's inherited ACL on Windows. The updater
+removes its own backups after 14 days. The applied epoch is recorded in
+`${XDG_STATE_HOME:-$HOME/.local/state}/chezmoi-autoupdate/history-epoch`.
+
+When recovery stops, start with `chezmoi git -- status --short --branch`. Preserve
+local edits and commits before clearing the checkout for another attempt. Review
+the log in `~/.cache/chezmoi-autoupdate/last-run.log` for the failed operation.
+Before rewriting shared history, use `fleet check` to confirm that every
+reachable Chezmoi host reports the current `history_epoch`.
+
 ## Follow-up Work Items
 
 - Add tests around `aictx apply` symlink behavior and cleanup ownership.

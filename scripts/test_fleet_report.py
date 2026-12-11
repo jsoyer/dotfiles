@@ -86,6 +86,17 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual(ent["host"], "alpha")
         self.assertEqual(ent["packages"], 3)
 
+    def test_history_epoch_is_optional_and_validated(self):
+        entry, reason = schema.parse_agent_output(line(agent(verb="report", history_epoch="2")), "alpha", "report")
+        self.assertIsNone(reason)
+        self.assertEqual(entry["history_epoch"], "2")
+        self.assertIn("history_epoch=2", report.render_terminal({"hosts": [entry]}))
+        self.assertIn(r"history\_epoch=2", report.render_markdown({"hosts": [entry]}))
+        for bad in (2, "0002", "2\n", "token-looking-value"):
+            entry, reason = schema.parse_agent_output(line(agent(verb="report", history_epoch=bad)), "alpha", "report")
+            self.assertIsNone(entry)
+            self.assertIn("history_epoch", reason)
+
     def test_invalid_fixtures_are_rejected(self):
         bad = [
             "", "not json", "[]", "{}", line(agent(schema=2)), line(agent(status="exploded")),

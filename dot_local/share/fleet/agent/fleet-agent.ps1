@@ -216,11 +216,31 @@ function Initialize-AgentResult {
     }
 }
 
+function Get-HistoryEpoch {
+    $helper = Join-Path $env:USERPROFILE '.local/bin/chezmoi_history_recovery.py'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { return $null }
+    $stateHome = $env:XDG_STATE_HOME
+    if ([string]::IsNullOrEmpty($stateHome)) {
+        $stateHome = Join-Path $env:USERPROFILE '.local/state'
+    }
+    $epochFile = Join-Path $stateHome 'chezmoi-autoupdate/history-epoch'
+    try {
+        $epoch = Get-Content -LiteralPath $epochFile -TotalCount 1 -ErrorAction Stop
+        if ($epoch -cmatch '^[1-9][0-9]{0,8}$') { return [string]$epoch }
+    }
+    catch { }
+    return $null
+}
+
 # `ended` is stamped only when the result is final (-Final); the in-progress state.json of a
 # running job keeps it null.
 function Get-ResultJson {
     param([string]$Verb, [switch]$Final)
     $script:R['verb'] = $Verb
+    if ($Verb -eq 'check' -or $Verb -eq 'report') {
+        $epoch = Get-HistoryEpoch
+        if ($null -ne $epoch) { $script:R['history_epoch'] = $epoch }
+    }
     if ($Final -and $null -eq $script:R['ended']) { $script:R['ended'] = Get-NowIso }
     foreach ($arrayKey in @('changes', 'config_conflicts')) { $script:R[$arrayKey] = @($script:R[$arrayKey]) }
     if ($null -eq $script:R['os']) {
@@ -636,8 +656,11 @@ function Invoke-VerbReport {
         $script:R['reason'] = 'job_died'
         Complete-AgentVerb -Verb 'report'
     }
-    # Re-emit the stored state with the verb "report" (it was already masked when written).
-    [Console]::Out.WriteLine($raw.Replace('"verb":"update"', '"verb":"report"'))
+    # Stored state was masked when written. The epoch comes from the current updater state.
+    $state.verb = 'report'
+    $epoch = Get-HistoryEpoch
+    if ($null -ne $epoch) { $state | Add-Member -NotePropertyName history_epoch -NotePropertyValue $epoch -Force }
+    [Console]::Out.WriteLine((ConvertTo-Json -InputObject $state -Depth 8 -Compress))
     exit (Get-ExitCodeFor -Status ([string]$state.status))
 }
 

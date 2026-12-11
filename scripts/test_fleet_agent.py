@@ -525,6 +525,35 @@ class SchemaV1(AgentCase):
         self.assertEqual(data["kernel"], "6.1.0-1")
         self.assertEqual(data["health_before"]["disk_free_pct"]["/"], 60)
 
+    def test_check_and_report_use_current_history_epoch(self):
+        state_home = self.sb.root / "xdg-state"
+        epoch = state_home / "chezmoi-autoupdate/history-epoch"
+        epoch.parent.mkdir(parents=True)
+        epoch.write_text("1\n")
+        env = {"XDG_STATE_HOME": str(state_home)}
+        self.assertNotIn("history_epoch", self.sb.json_of(self.sb.run("report", env)))
+        helper = self.sb.home / ".local/bin/chezmoi_history_recovery.py"
+        helper.parent.mkdir(parents=True)
+        helper.touch()
+        for verb in ("check", "report"):
+            data = self.sb.json_of(self.sb.run(verb, env))
+            self.assertEqual(data.pop("history_epoch"), "1")
+            self.assert_v1(data, verb)
+        job = "20261211T100000Z-1"
+        job_dir = self.sb.state / "jobs" / job
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (self.sb.state / "last-job").write_text(job + "\n")
+        stored = self.sb.json_of(self.sb.run("check", env))
+        stored.pop("history_epoch", None)
+        stored["verb"] = "update"
+        (job_dir / "state.json").write_text(json.dumps(stored, separators=(",", ":")) + "\n")
+        epoch.write_text("2\n")
+        data = self.sb.json_of(self.sb.run("report", env))
+        self.assertEqual(data.pop("history_epoch"), "2")
+        self.assert_v1(data, "report")
+        epoch.write_text("unexpected\n")
+        self.assertNotIn("history_epoch", self.sb.json_of(self.sb.run("report", env)))
+
     def test_check_reports_pending_without_updating(self):
         data = self.sb.json_of(self.sb.run("check", {"STUB_DNF_PENDING": "3"}))
         self.assert_v1(data, "check")

@@ -86,6 +86,7 @@ jobs:
           python3 scripts/test_sysup_os_check.py
           python3 scripts/test_sysup_ssh_regen.py
           python3 scripts/test_chezmoi_autoupdate_dirs.py
+          python3 scripts/test_chezmoi_autoupdate_epoch.py
           python3 dot_local/bin/test_misew.py
 
       - name: Claude hook safety tests
@@ -378,6 +379,13 @@ jobs:
             choco install chezmoi --no-progress -y
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Test history recovery
+        if: runner.os != 'Linux'
+        run: python scripts/test_chezmoi_autoupdate_epoch.py
+      - name: Parse Fleet agent with Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: '[void][ScriptBlock]::Create((Get-Content -Raw dot_local/share/fleet/agent/fleet-agent.ps1))'
       - name: Test package layers and native Scoop wrapper
         run: python scripts/test_package_layers.py
       # Stock /bin/bash 3.2 and /bin/sh, no setsid (the runner's job-control
