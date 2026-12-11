@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import shutil
 import stat
 import subprocess
@@ -158,6 +159,40 @@ class AutoupdateInitTest(unittest.TestCase):
 
     def _sha_file(self):
         return self.state / "chezmoi-autoupdate/config-template.sha256"
+
+    @unittest.skipUnless(shutil.which("flock"), "needs util-linux flock")
+    def test_apply_descendants_do_not_keep_the_update_locked(self):
+        pidfile = self.tmp / "worker.pid"
+        self._install_stub(
+            "chezmoi",
+            'if [ "$1" = "apply" ]; then sleep 30 & echo "$!" > "$WORKER_PID"; fi\n',
+        )
+        result, _, _ = self.run_autoupdate(WORKER_PID=str(pidfile))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pid = int(pidfile.read_text())
+        try:
+            os.kill(pid, 0)
+            lock = self.home / ".cache/chezmoi-autoupdate/autoupdate.lock"
+            probe = subprocess.run(["flock", "-n", str(lock), "true"], timeout=5)
+            self.assertEqual(probe.returncode, 0, "the running descendant inherited the lock")
+        finally:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    @unittest.skipUnless(shutil.which("flock"), "needs util-linux flock")
+    def test_an_existing_update_still_excludes_a_second_run(self):
+        import fcntl
+
+        lock = self.home / ".cache/chezmoi-autoupdate/autoupdate.lock"
+        lock.parent.mkdir(parents=True)
+        with lock.open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result, calls, log = self.run_autoupdate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertIn("Skipped: another instance is running", log)
 
     def test_unchanged_template_skips_init(self):
         digest = hashlib.sha256((self.src / ".chezmoi.toml.tmpl").read_bytes()).hexdigest()
