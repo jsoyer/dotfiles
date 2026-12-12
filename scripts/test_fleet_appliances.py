@@ -1034,7 +1034,7 @@ class Routing(RoutingBase):
         tr.data_hosts, tr.api_data = self.data["hosts"], self.data
         return tr
 
-    def test_fleet_up_without_critical_touches_neither_opnsense_nor_REDACTED-HOST(self):
+    def test_fleet_up_without_critical_touches_neither_opnsense_nor_redacted_host(self):
         self.build()
         tr = self.transport()
         rep, rc = self.orch(tr).run_up(list(self.data["hosts"]), "all")
@@ -1048,7 +1048,7 @@ class Routing(RoutingBase):
         self.assertEqual(self.opn_srv.requests, [])
         self.assertEqual(tr.api_calls, [("ha1", "update")])               # HA is not critical: it runs
 
-    def test_critical_run_does_opnsense_then_REDACTED-HOST_with_vm_warning_and_confirmation(self):
+    def test_critical_run_does_opnsense_then_redacted_host_with_vm_warning_and_confirmation(self):
         self.build()
         tr = self.transport()
         said, asked = [], []
@@ -1272,10 +1272,10 @@ class BootstrapBase(unittest.TestCase):
         (self.tmp / "fleet-apt-upgrade.sh").write_text("#!/bin/sh\necho helper\n")   # sibling of the agent
         yml = self.tmp / "fleet.yml"
         yml.write_text(
-            "masters: [REDACTED-HOST, REDACTED-HOST]\nhosts:\n"
+            "masters: [REDACTED-HOST, other-master]\nhosts:\n"
             + "".join("  %s:\n    tailnet_name: %s\n    site: dijon\n    kind: %s\n    critical: %s\n"
                       "    ssh_user: j\n" % (a, a, k, c) for a, k, c in (
-                          ("REDACTED-HOST", "chezmoi-linux", "false"), ("REDACTED-HOST", "chezmoi-linux", "false")))
+                          ("REDACTED-HOST", "chezmoi-linux", "false"), ("other-master", "chezmoi-linux", "false")))
             + "  omv1:\n    tailnet_name: omv1\n    site: dijon\n    kind: omv\n    critical: false\n"
             + "  pk:\n    tailnet_name: pk\n    site: dijon\n    kind: pikvm\n    critical: false\n"
             + "  fw:\n    tailnet_name: fw\n    site: dijon\n    kind: opnsense\n    critical: true\n"
@@ -1497,7 +1497,7 @@ class BootstrapFlow(BootstrapBase):
         rc, _, err = self.boot(["pk", "--user", "root", "--apply"], confirm=lambda a: True)
         self.assertEqual(rc, 0, err)
         self.assertEqual(sum(1 for c in self.calls() if "apply.sh" in c and c.startswith("ssh")), 1)
-        script = bootstrap.apply_script("pikvm", ["REDACTED-HOST", "REDACTED-HOST"], {
+        script = bootstrap.apply_script("pikvm", ["REDACTED-HOST", "other-master"], {
             "rw": "/usr/local/bin/rw", "ro": "/usr/local/bin/ro", "visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
         lines = script.splitlines()
         trap = next(i for i, ln in enumerate(lines) if ln.startswith("trap "))
@@ -1527,7 +1527,7 @@ class BootstrapFlow(BootstrapBase):
     # ---- review fixes B1..B10
 
     def _script(self, kind="omv"):
-        return bootstrap.apply_script(kind, ["REDACTED-HOST", "REDACTED-HOST"], {
+        return bootstrap.apply_script(kind, ["REDACTED-HOST", "other-master"], {
             "rw": "/usr/local/bin/rw", "ro": "/usr/local/bin/ro", "visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
 
     def test_b1_remote_lookup_uses_the_fixed_path_only(self):

@@ -503,7 +503,7 @@ class MapTests(ReportsFixture):
             ({"names": ["ha-x"]}, "server"),
             ({"names": ["pikvm"]}, "server"),
             ({"names": ["bbh-x"]}, "server"),
-            ({"names": ["REDACTED-HOST"]}, "server"),
+            ({"names": ["opnsense-test"]}, "server"),
             ({"names": ["x"], "kind": "guardian"}, "server"),
             ({"names": ["x"], "kind": "proxmox"}, "server"),
             ({"names": ["x"], "machine_profile": "ubuntu-server"}, "server"),
@@ -625,7 +625,7 @@ class MapTests(ReportsFixture):
         code, _, err = self.map()
         self.assertEqual(code, 0, err)
         self.assertIn("dropped", err)
-        self.assertIn("REDACTED-HOST", err)
+        self.assertIn("redacted-host", err)
         self.assertIn("validated=yes", err)
 
     def test_unmatched_report_is_manual_without_alias(self):

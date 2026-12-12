@@ -298,7 +298,7 @@ class TailscaleMerge(unittest.TestCase):
         self.peers = inv.parse_tailscale(TS_STATUS)
 
     def test_parse_uses_dns_label(self):
-        self.assertEqual(set(self.peers), {"REDACTED-HOST", "alpha", "opn", "never"})
+        self.assertEqual(set(self.peers), {"redacted-host", "alpha", "opn", "never"})
         self.assertEqual(self.peers["opn"]["tags"], ["tag:infra"])
 
     def test_zero_last_seen_is_none(self):
