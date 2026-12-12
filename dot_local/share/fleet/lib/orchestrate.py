@@ -352,7 +352,7 @@ class Orchestrator:
                 p1.append(alias)
             else:
                 p2.append(alias)
-        # critical order: OPNsense first, then the hypervisor (REDACTED-HOST)
+        # critical order: OPNsense first, then the hypervisor
         # (a critical current master goes last of all and is updated locally)
         crit.sort(key=lambda a: (1 if a == self.master else 0, 0 if self.hosts[a]["kind"] == "opnsense" else 1))
         return Plan([p1, p2], crit, last)

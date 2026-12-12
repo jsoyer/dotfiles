@@ -225,7 +225,7 @@ class PullBehaviour(PullCase):
     def test_denied_hosts(self):
         self.enable()
         cases = [
-            ("guardian name", {"FLEET_AGENT_HOST": "REDACTED-HOST"}, "pull_guardian"),
+            ("guardian name", {"FLEET_AGENT_HOST": "site-guardian"}, "pull_guardian"),
             ("proxmox", {"FLEET_AGENT_KIND": "proxmox"}, "pull_kind_proxmox"),
             ("omv", {"FLEET_AGENT_KIND": "omv"}, "pull_kind_omv"),
             ("pikvm", {"FLEET_AGENT_KIND": "pikvm"}, "pull_kind_pikvm"),

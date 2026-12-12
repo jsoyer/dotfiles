@@ -2,7 +2,7 @@
 #
 # t3-health — Watch the T3 Code service (user scope) and push an alert on failure.
 #
-# Checks the REAL symptoms, not just what systemd displays: a crash-REDACTED-HOST unit
+# Checks the REAL symptoms, not just what systemd displays: a crash-looping unit
 # is intermittently "active" and never reaches StartLimitBurst when the loop is
 # slow (the orca-serve incident of 2026-09-14, 826 restarts over 16 h).
 #

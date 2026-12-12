@@ -1316,7 +1316,7 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(len(proc.stderr.strip().splitlines()), 1, proc.stderr)
 
     def test_masters_empty_or_invalid_only_is_treated_as_unreadable(self):
-        for value in ("", "   \n", "bad;name $(x) 'q'", "REDACTED-HOST"):
+        for value in ("", "   \n", "bad;name $(x) 'q'", "master-a"):
             with self.subTest(value=value):
                 (self.root / "op-masters").write_text(value)
                 seeded = self._seed(("alpha", "AAAAOLDA"))

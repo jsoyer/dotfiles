@@ -58,7 +58,7 @@ def host(alias, site="dijon", kind="chezmoi-linux", extra=""):
 
 def fleet_text(extra_hosts=""):
     hosts = [
-        host("REDACTED-HOST"), host("other-master", "nice"),
+        host("master-a"), host("other-master", "nice"),
         host("l1", extra="    canary: true\n"), host("l2"), host("l3", "nice"),
         host("m1", kind="chezmoi-macos"),
         host("omvn", "nice", "omv", "    tags: [site-router]\n"),
@@ -69,7 +69,7 @@ def fleet_text(extra_hosts=""):
         host("fw", kind="opnsense"), host("px", kind="proxmox"),
     ]
     return (
-        "masters: [REDACTED-HOST, other-master]\n"
+        "masters: [master-a, other-master]\n"
         + TG_LINE +
         "parallel: {total: 10, per_site: 4}\n"
         "master_priority: {nice: other-master}\n"
@@ -209,7 +209,7 @@ class Env(unittest.TestCase):
         self.data = inv.load_inventory(str(self.yml))
         self.root = self.tmp / "state"
         self.clock = FakeClock()
-        self.st = fstate.State(self.root, "REDACTED-HOST", now=self.clock.now)
+        self.st = fstate.State(self.root, "master-a", now=self.clock.now)
         self.sent = []
         self.channel_up = True
 
@@ -230,7 +230,7 @@ class Env(unittest.TestCase):
         opts.setdefault("sleep", self.clock.advance)
         opts.setdefault("poll_interval", 1.0)
         return orchestrate.Orchestrator(
-            self.data, self.st, "REDACTED-HOST", tr or self.tr, self.notifier,
+            self.data, self.st, "master-a", tr or self.tr, self.notifier,
             orchestrate.Options(**opts), now=self.clock.now)
 
     def run_up(self, aliases, **opts):
@@ -248,8 +248,8 @@ class PlanTest(Env):
         self.assertEqual(plan.phases[1], ["omvn", "ha1", "g1", "g2", "gw"])
         self.assertEqual(len(plan.phases), 2)                  # no gateway phase any more
         self.assertEqual(plan.critical, ["fw", "px"])
-        self.assertEqual(plan.last, "REDACTED-HOST")
-        self.assertNotIn("REDACTED-HOST", sum(plan.phases, []))
+        self.assertEqual(plan.last, "master-a")
+        self.assertNotIn("master-a", sum(plan.phases, []))
 
     def test_phase_follows_edited_inventory_not_hardcoded(self):
         self.data["hosts"]["l2"]["tags"] = ["infra"]
@@ -266,21 +266,21 @@ class PlanTest(Env):
         self.assertLess(max(idx[a] for a in p1), min(idx[a] for a in p2))
         self.assertLess(max(idx[a] for a in p2), idx["gw"])
         self.assertLess(idx["gw"], idx["fw"])
-        self.assertLess(idx["fw"], idx["px"])          # OPNsense then REDACTED-HOST
-        self.assertEqual(order[-1], "REDACTED-HOST")         # current master last
+        self.assertLess(idx["fw"], idx["px"])          # OPNsense then master-a
+        self.assertEqual(order[-1], "master-a")         # current master last
         self.assertEqual([a for a in order if a in p2], p2)  # phase 2 is serial, in order
 
     def test_current_master_local_last_and_never_rebooted(self):
-        self.run_up(["REDACTED-HOST", "l2"])
-        self.assertEqual(self.tr.calls[-1][0], "REDACTED-HOST")
-        self.assertTrue(all(local for a, v, local in self.tr.calls if a == "REDACTED-HOST"))
-        self.assertFalse(any(local for a, v, local in self.tr.calls if a != "REDACTED-HOST"))
+        self.run_up(["master-a", "l2"])
+        self.assertEqual(self.tr.calls[-1][0], "master-a")
+        self.assertTrue(all(local for a, v, local in self.tr.calls if a == "master-a"))
+        self.assertFalse(any(local for a, v, local in self.tr.calls if a != "master-a"))
         self.assertNotIn("reboot", [v for a, v, _ in self.tr.calls])
 
     def test_other_master_excluded_from_implicit_whole_fleet(self):
-        names = orchestrate.implicit_targets(self.data, "REDACTED-HOST")
+        names = orchestrate.implicit_targets(self.data, "master-a")
         self.assertNotIn("other-master", names)
-        self.assertIn("REDACTED-HOST", names)
+        self.assertIn("master-a", names)
 
 
 class CanaryTest(Env):
@@ -314,7 +314,7 @@ class CanaryTest(Env):
 
 class GuardianTest(Env):
     def test_guardian_skipped_when_no_other_host_of_site_online(self):
-        for a in ("REDACTED-HOST", "l1", "l2", "m1", "ha1", "fw", "px"):  # all other dijon hosts down
+        for a in ("master-a", "l1", "l2", "m1", "ha1", "fw", "px"):  # all other dijon hosts down
             self.tr.online[a] = False
         by, _, _ = self.run_up(["g1"])
         self.assertEqual(by["g1"]["status"], "skipped")
@@ -528,7 +528,7 @@ class OutcomeTest(Env):
 
     def test_stale_alert_survives_the_real_31_day_purge(self):
         old = START - timedelta(days=40)
-        old_id = old.strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST"
+        old_id = old.strftime("%Y%m%dT%H%MZ") + "-master-a"
         self.st.append_history(old_id, {"host": "l3", "status": "updated", "started": fstate.iso(old),
                                         "ended": fstate.iso(old)})
         self.st.set_last_success("l3", fstate.iso(old))
@@ -560,7 +560,7 @@ class OutcomeTest(Env):
 
     def test_state_synced_to_peer_master_at_end(self):
         self.run_up(["l2"])
-        self.assertEqual(self.tr.synced, [("REDACTED-HOST", ["other-master"])])
+        self.assertEqual(self.tr.synced, [("master-a", ["other-master"])])
 
 
 class RebootTest(Env):
@@ -609,7 +609,7 @@ class RebootTest(Env):
         self.assertIn((5, "reboot"), [(p, t) for _, p, t, _ in self.sent])
 
     def test_current_master_is_never_rebooted(self):
-        rep, _ = self.orch(confirm=lambda p: True).run_reboot(["REDACTED-HOST"], "t")
+        rep, _ = self.orch(confirm=lambda p: True).run_reboot(["master-a"], "t")
         self.assertEqual(rep["hosts"][0]["status"], "skipped")
         self.assertEqual(self.tr.calls, [])
 
@@ -621,7 +621,7 @@ class RebootTest(Env):
 
 class CliTest(Env):
     def env(self, **extra):
-        e = {"FLEET_YML": str(self.yml), "FLEET_STATE_DIR": str(self.root), "FLEET_MASTER": "REDACTED-HOST"}
+        e = {"FLEET_YML": str(self.yml), "FLEET_STATE_DIR": str(self.root), "FLEET_MASTER": "master-a"}
         e.update(extra)
         return e
 
@@ -697,21 +697,21 @@ class CliTest(Env):
         env = self.env(FLEET_HOSTNAME="laptop")
         env.pop("FLEET_MASTER")
         self.tr.master_up = {"other-master": False}
-        rc, _, _ = self.main(["up", "-l", "l3"], env=env)       # l3 is in nice -> REDACTED-HOST first
-        self.assertEqual([m for m, _ in self.tr.on_master], ["other-master", "REDACTED-HOST"])
+        rc, _, _ = self.main(["up", "-l", "l3"], env=env)       # l3 is in nice -> master-a first
+        self.assertEqual([m for m, _ in self.tr.on_master], ["other-master", "master-a"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.tr.on_master[0][1][:2], ["up", "-l"])
         self.assertEqual(self.tr.calls, [])                    # the console itself never contacts a host
 
-    def test_console_dijon_and_off_site_prefer_redacted_host(self):
-        self.assertEqual(orchestrate.choose_masters(self.data, ["l2"]), ["REDACTED-HOST", "other-master"])
-        self.assertEqual(orchestrate.choose_masters(self.data, ["l3"]), ["other-master", "REDACTED-HOST"])
-        self.assertEqual(orchestrate.choose_masters(self.data, ["m1", "l3"]), ["REDACTED-HOST", "other-master"])
+    def test_console_dijon_and_off_site_prefer_master_a(self):
+        self.assertEqual(orchestrate.choose_masters(self.data, ["l2"]), ["master-a", "other-master"])
+        self.assertEqual(orchestrate.choose_masters(self.data, ["l3"]), ["other-master", "master-a"])
+        self.assertEqual(orchestrate.choose_masters(self.data, ["m1", "l3"]), ["master-a", "other-master"])
 
     def test_console_all_masters_down(self):
         env = self.env(FLEET_HOSTNAME="laptop")
         env.pop("FLEET_MASTER")
-        self.tr.master_up = {"REDACTED-HOST": False, "other-master": False}
+        self.tr.master_up = {"master-a": False, "other-master": False}
         rc, _, err = self.main(["up", "-l", "l2"], env=env)
         self.assertEqual(rc, 1)
         self.assertIn("master", err)
@@ -872,7 +872,7 @@ class SshTransportTest(unittest.TestCase):
         agent.write_text('#!/usr/bin/env bash\necho "{\\"v\\":\\"$SSH_ORIGINAL_COMMAND\\"}"\n')
         agent.chmod(0o700)
         t = self.transport("unused")
-        rc, out, _ = t.local_call("REDACTED-HOST", "check")
+        rc, out, _ = t.local_call("master-a", "check")
         self.assertEqual(json.loads(out), {"v": "check"})
 
     def test_probe_accepts_permission_denied_only(self):
@@ -938,9 +938,9 @@ class SyncTest(unittest.TestCase):
             rs.chmod(0o700)
             data = inv.parse_yaml_subset(fleet_text())
             t = orchestrate.SshTransport(data, {"FLEET_RSYNC": str(rs), "FLEET_STATE_DIR": str(tmp / "s")})
-            self.assertTrue(t.sync("REDACTED-HOST", ["other-master"]))
+            self.assertTrue(t.sync("master-a", ["other-master"]))
             argv = log.read_text().split("\n")
-            self.assertIn("--include=history-REDACTED-HOST.jsonl", argv)
+            self.assertIn("--include=history-master-a.jsonl", argv)
             self.assertIn("--exclude=*", argv)
             self.assertNotIn("--include=history-other-master.jsonl", argv)
             self.assertIn("j@other-master:.local/state/fleet/", argv)
@@ -948,7 +948,7 @@ class SyncTest(unittest.TestCase):
 
 class ReviewCliTest(Env):
     def env(self, **extra):
-        e = {"FLEET_YML": str(self.yml), "FLEET_STATE_DIR": str(self.root), "FLEET_MASTER": "REDACTED-HOST"}
+        e = {"FLEET_YML": str(self.yml), "FLEET_STATE_DIR": str(self.root), "FLEET_MASTER": "master-a"}
         e.update(extra)
         return e
 
@@ -1048,13 +1048,13 @@ class ReviewCliTest(Env):
 
     # -- reboot dry-run
     def test_reboot_dry_run_prints_reboot_targets_not_the_update_plan(self):
-        rc, out, _ = self.main(["reboot", "--pending", "--dry-run", "-l", "l2,l3,fw,REDACTED-HOST"], notifier=None)
+        rc, out, _ = self.main(["reboot", "--pending", "--dry-run", "-l", "l2,l3,fw,master-a"], notifier=None)
         self.assertEqual(rc, 0)
         self.assertEqual(self.tr.connects, 0)
         self.assertNotIn("phase", out)
         self.assertRegex(out, r"reboot[^\n]*: l2, l3")
         self.assertRegex(out, r"fw[^\n]*--critical")
-        self.assertRegex(out, r"REDACTED-HOST[^\n]*master")
+        self.assertRegex(out, r"master-a[^\n]*master")
         rc, out, _ = self.main(["reboot", "--pending", "--dry-run", "--critical", "-l", "fw"], notifier=None)
         self.assertRegex(out, r"reboot[^\n]*: fw")
 
@@ -1078,7 +1078,7 @@ class ReviewCliTest(Env):
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o700 if p.is_dir() else 0o600, str(p))
             names.add(p.name)
         for needed in ("runs", "raw", "report.md", "report.json", "run.log", "run.lock", "telegram-queue",
-                       "history-REDACTED-HOST.jsonl", "last-success-REDACTED-HOST.json", "holds-REDACTED-HOST.json"):
+                       "history-master-a.jsonl", "last-success-master-a.json", "holds-master-a.json"):
             self.assertIn(needed, names)
 
     def test_example_garage_plan_contains_every_garage_host(self):
@@ -1107,13 +1107,13 @@ class ReviewOrchestrateTest(Env):
                 raise RuntimeError("channel exploded")
 
         self.tr.script["l2"] = lambda v, n: (1, "", "fleet-agent: refused (verb)")
-        orch = orchestrate.Orchestrator(self.data, self.st, "REDACTED-HOST", self.tr, Broken(),
+        orch = orchestrate.Orchestrator(self.data, self.st, "master-a", self.tr, Broken(),
                                         orchestrate.Options(sleep=self.clock.advance), now=self.clock.now)
         self.st.set_last_success("l3", fstate.iso(START - timedelta(days=40)))
         rep, rc = orch.run_up(["l2", "l3"], "t")
         self.assertEqual(rc, 1)
         self.assertTrue((self.st.run_dir(rep["run_id"]) / "report.json").is_file())
-        self.assertEqual(self.tr.synced, [("REDACTED-HOST", ["other-master"])])       # sync + purge still ran
+        self.assertEqual(self.tr.synced, [("master-a", ["other-master"])])       # sync + purge still ran
         self.assertTrue(any("notification" in line for line in orch.log_lines))
 
     def test_a_valid_failed_reply_to_reboot_is_returned_at_once(self):
@@ -1131,14 +1131,14 @@ class ReviewOrchestrateTest(Env):
         self.assertEqual(self.sent, [])                                   # not a "did not come back"
 
     def test_a_critical_master_still_needs_the_critical_flag(self):
-        self.data["hosts"]["REDACTED-HOST"]["critical"] = True
-        by, _, _ = self.run_up(["REDACTED-HOST"])
-        self.assertEqual(by["REDACTED-HOST"]["status"], "skipped")
-        self.assertIn("--critical", by["REDACTED-HOST"]["reason"])
+        self.data["hosts"]["master-a"]["critical"] = True
+        by, _, _ = self.run_up(["master-a"])
+        self.assertEqual(by["master-a"]["status"], "skipped")
+        self.assertIn("--critical", by["master-a"]["reason"])
         self.assertEqual(self.tr.calls, [])
         asked = []
-        by, _, _ = self.run_up(["REDACTED-HOST"], critical=True, confirm=lambda p: asked.append(p) or True)
-        self.assertEqual(by["REDACTED-HOST"]["status"], "updated")
+        by, _, _ = self.run_up(["master-a"], critical=True, confirm=lambda p: asked.append(p) or True)
+        self.assertEqual(by["master-a"]["status"], "updated")
         self.assertEqual(len(asked), 1)
         self.assertTrue(all(local for a, v, local in self.tr.calls))      # the master is still updated locally
 
@@ -1166,7 +1166,7 @@ class ReviewOrchestrateTest(Env):
 
     def test_phase_1_negative_control_runs_in_parallel(self):
         self.tr = FakeTransport(self.data, delay=0.03)
-        self.run_up(["REDACTED-HOST", "l2", "l3", "m1"])
+        self.run_up(["master-a", "l2", "l3", "m1"])
         self.assertGreater(self.tr.max_total, 1)
 
     def test_no_secret_anywhere_in_the_state_dir_even_with_telegram_down(self):
@@ -1247,7 +1247,7 @@ class TelegramWiringTest(CliTest):
         n, _ = self.build()
         n.channels[0].sender = self.fake_tg
         self.tg_up = False
-        self.assertFalse(n.send(notify.reminder_message("REDACTED-HOST", 20)))
+        self.assertFalse(n.send(notify.reminder_message("master-a", 20)))
         self.assertEqual(len(n.channels[0].pending()), 1)        # queued, not lost
         self.tg_up = True
         self.assertEqual(n.flush(), 1)
@@ -1284,14 +1284,14 @@ class TelegramWiringTest(CliTest):
         rc, out, _, titles = self.run_test_event(["notify-test", "--event", "refused"])
         self.assertEqual(rc, 0)
         self.assertEqual(out.splitlines(), ["channel=telegram result=sent"])
-        self.assertTrue(titles[0].startswith("[TEST] fleet REDACTED-HOST : command refused by"))
+        self.assertTrue(titles[0].startswith("[TEST] fleet master-a : command refused by"))
         self.assertTrue(self.tg_calls[0]["text"].startswith("[URGENT] "))   # priority 5
         self.assertIn("[TEST]", self.tg_calls[0]["text"])
 
     def test_notify_test_default_summary_and_every_event(self):
         rc, _, _, titles = self.run_test_event(["notify-test"])
         self.assertEqual(rc, 0)
-        self.assertTrue(titles[0].startswith("[TEST] fleet REDACTED-HOST :"))
+        self.assertTrue(titles[0].startswith("[TEST] fleet master-a :"))
         for event in ("stale", "not-back", "pull", "reminder"):
             self.tg_calls = []
             rc, _, _, titles = self.run_test_event(["notify-test", "--event", event])
@@ -1482,14 +1482,14 @@ class PackagesCliTest(Env):
         self.assertFalse(str(self.root).startswith(str(ROOT)))
 
     def test_master_is_called_locally(self):
-        rc, _, _ = self.main(["packages", "REDACTED-HOST"])
+        rc, _, _ = self.main(["packages", "master-a"])
         self.assertEqual(rc, 0)
-        self.assertEqual(self.tr.calls, [("REDACTED-HOST", "packages", True)])
+        self.assertEqual(self.tr.calls, [("master-a", "packages", True)])
 
     def test_no_selector_targets_every_eligible_host(self):
         rc, out, _ = self.main(["packages"])
         called = sorted(a for a, v, _ in self.tr.calls)
-        self.assertEqual(called, sorted(["REDACTED-HOST", "other-master", "l1", "l2", "l3", "m1", "g1", "g2", "gw", "px"]))
+        self.assertEqual(called, sorted(["master-a", "other-master", "l1", "l2", "l3", "m1", "g1", "g2", "gw", "px"]))
         st = dict((ln.split()[0], ln.split()[1]) for ln in out.splitlines())
         for alias in ("omvn", "ha1", "fw", "w1", "nok"):
             self.assertEqual(st[alias], "unsupported", alias)
@@ -1571,13 +1571,13 @@ class PackagesCliTest(Env):
         data["hosts"]["ncpx"] = dict(data["hosts"]["px"], tailnet_name="ncpx", tags=["no-chezmoi"])
         tr = FakeTransport(data)
         out, err = io.StringIO(), io.StringIO()
-        rc = orchestrate.run_packages(data, self.st, "REDACTED-HOST", ["l2", "nc", "ncpx"], tr, out, err,
+        rc = orchestrate.run_packages(data, self.st, "master-a", ["l2", "nc", "ncpx"], tr, out, err,
                                       now=self.clock.now)
         self.assertEqual(rc, 0, err.getvalue())
         self.assertEqual([c[0] for c in tr.calls], ["l2"])
         self.assertIn("nc unsupported\n", out.getvalue())
         self.assertIn("ncpx unsupported\n", out.getvalue())
-        rc = orchestrate.run_packages(data, self.st, "REDACTED-HOST", ["nc"], tr, io.StringIO(), io.StringIO(),
+        rc = orchestrate.run_packages(data, self.st, "master-a", ["nc"], tr, io.StringIO(), io.StringIO(),
                                       now=self.clock.now)
         self.assertEqual(rc, 2)                       # nothing in the selection can receive the verb
 
@@ -1587,7 +1587,7 @@ class PackagesCliTest(Env):
         data["hosts"]["other"] = dict(data["hosts"]["m1"], tailnet_name="Jsoyer-MacOS")
         tr = FakeTransport(data)
         out, err = io.StringIO(), io.StringIO()
-        orchestrate.run_packages(data, self.st, "REDACTED-HOST", list(data["hosts"]), tr, out, err,
+        orchestrate.run_packages(data, self.st, "master-a", list(data["hosts"]), tr, out, err,
                                  now=self.clock.now)
         self.assertEqual([c for c in tr.calls if c[0] in ("JSOYER-MACOS", "other")], [])
 
@@ -1597,7 +1597,7 @@ class PackagesCliTest(Env):
             data["hosts"][bad] = dict(data["hosts"]["l2"])
         tr = FakeTransport(data)
         out, err = io.StringIO(), io.StringIO()
-        orchestrate.run_packages(data, self.st, "REDACTED-HOST", list(data["hosts"]), tr, out, err,
+        orchestrate.run_packages(data, self.st, "master-a", list(data["hosts"]), tr, out, err,
                                  now=self.clock.now)
         called = [c[0] for c in tr.calls]
         for bad in ("../evil", "a/b", "..", "x" * 64, "a b"):

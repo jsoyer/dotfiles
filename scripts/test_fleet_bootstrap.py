@@ -323,18 +323,18 @@ class BootstrapCauses(appliances.BootstrapBase):
 
     def test_missing_and_malformed_are_listed_per_master_without_the_value(self):
         def op(args):
-            if args[2].endswith("-REDACTED-HOST"):
+            if args[2].endswith("-master-a"):
                 raise OSError("secret read failed")
             return GARBAGE
 
         rc, out, err = self.boot(["omv1", "--user", "fleetsvc"], op=op, preflight=lambda: None)
         self.assertEqual(rc, 0)
-        self.assertRegex(err, r"master REDACTED-HOST: no public key readable .*\(missing\)")
+        self.assertRegex(err, r"master master-a: no public key readable .*\(missing\)")
         self.assertRegex(
             err,
             r"master other-master: the stored value is not an ssh-ed25519 public key \(malformed\)",
         )
-        self.assertIn("public-key-REDACTED-HOST", err)
+        self.assertIn("public-key-master-a", err)
         self.assertIn("public-key-other-master", err)
         self.assertNotIn("TOPSECRETMATERIAL", out + err)
         self.assertNotIn("op signin", err)
@@ -343,7 +343,7 @@ class BootstrapCauses(appliances.BootstrapBase):
         asked = []
 
         def op(args):
-            if args[2].endswith("-REDACTED-HOST"):
+            if args[2].endswith("-master-a"):
                 return GOOD
             return GARBAGE
 
@@ -380,16 +380,16 @@ class BootstrapCauses(appliances.BootstrapBase):
         rc, out, err = self.real_main(["omv1", "--user", "fleetsvc"],
                                       "OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n", "gui", "exit 1")
         self.assertEqual(rc, 0)
-        self.assertIn("public key of master REDACTED-HOST: could not tell a missing key from a locked 1Password app (missing). "
+        self.assertIn("public key of master master-a: could not tell a missing key from a locked 1Password app (missing). "
                       "Next: unlock the 1Password app and rerun; if it is unlocked, check the item "
-                      "op://Infra/Fleet/public-key-REDACTED-HOST", err)
+                      "op://Infra/Fleet/public-key-master-a", err)
 
     def test_plain_missing_when_the_probe_ran_and_said_signed_in(self):
         rc, out, err = self.real_main(["omv1", "--user", "fleetsvc"],
                                       "OP_BACKEND=cloud\nOP_CLOUD_MODE=desktop\n", "terminal",
                                       '[ "$1" = whoami ] && exit 0; exit 1')
         self.assertEqual(rc, 0)
-        self.assertRegex(err, r"master REDACTED-HOST: no public key readable .*\(missing\)")
+        self.assertRegex(err, r"master master-a: no public key readable .*\(missing\)")
         self.assertNotIn("locked", err)
 
     def test_secret_read_missing_from_path(self):
@@ -429,7 +429,7 @@ class BootstrapCauses(appliances.BootstrapBase):
         self.assertEqual(err, "")
         logged = self.log.read_text()
         self.assertIn("--status", logged)
-        self.assertIn("op://Infra/Fleet/public-key-REDACTED-HOST", logged)
+        self.assertIn("op://Infra/Fleet/public-key-master-a", logged)
         self.assertNotIn("WARNING", out)
 
     def test_dry_run_warning_has_the_tool_prefix(self):
@@ -465,22 +465,22 @@ class SshCauses(appliances.BootstrapBase):
     def resolve(self, rc, out="", err=""):
         def run(cmd, timeout):
             return rc, out, err
-        return bootstrap.resolve_remote_paths(run, {}, self.KH, "pi@REDACTED-HOST", ["omv-upgrade"], {})
+        return bootstrap.resolve_remote_paths(run, {}, self.KH, "pi@node-a", ["omv-upgrade"], {})
 
     def test_rc255_is_an_ssh_failure_with_cause_and_next(self):
         with self.assertRaises(bootstrap.BootstrapError) as cm:
             self.resolve(255, "", "Host key verification failed.\n")
         msg = str(cm.exception)
-        self.assertIn("ssh to pi@REDACTED-HOST failed (rc 255): Host key verification failed.", msg)
+        self.assertIn("ssh to pi@node-a failed (rc 255): Host key verification failed.", msg)
         self.assertIn("Next: reproduce with `ssh -o BatchMode=yes", msg)
-        self.assertIn("pi@REDACTED-HOST true", msg)
+        self.assertIn("pi@node-a true", msg)
         self.assertNotIn("not found", msg)
         self.assertNotIn("fleet bootstrap:", msg)
         self.assertNotIn("\n", msg)
 
     def test_cause_ending_with_a_period_gives_one_period_before_next(self):
         with self.assertRaises(bootstrap.BootstrapError) as cm:
-            self.resolve(255, "", "pi@REDACTED-HOST: Permission denied (publickey,password).\n")
+            self.resolve(255, "", "pi@node-a: Permission denied (publickey,password).\n")
         msg = str(cm.exception)
         self.assertIn("Permission denied (publickey,password). Next:", msg)
         self.assertNotIn("..", msg)
@@ -492,7 +492,7 @@ class SshCauses(appliances.BootstrapBase):
         msg = str(cm.exception)
         self.assertNotIn(str(self.KH), msg)
         self.assertNotIn("UserKnownHostsFile", msg)
-        self.assertIn("`ssh -o BatchMode=yes pi@REDACTED-HOST true`", msg)
+        self.assertIn("`ssh -o BatchMode=yes pi@node-a true`", msg)
 
     def test_stderr_cause_is_one_sanitized_capped_line(self):
         evil = "\x1b[31mdenied\x07 " + "x" * 300 + "\nsecond line SECRET"
@@ -508,7 +508,7 @@ class SshCauses(appliances.BootstrapBase):
     def test_rc255_without_stderr_still_says_ssh_failed(self):
         with self.assertRaises(bootstrap.BootstrapError) as cm:
             self.resolve(255)
-        self.assertIn("ssh to pi@REDACTED-HOST failed (rc 255): no ssh output", str(cm.exception))
+        self.assertIn("ssh to pi@node-a failed (rc 255): no ssh output", str(cm.exception))
 
     def test_missing_program_keeps_not_found_and_gets_next(self):
         for rc, out in ((1, ""), (0, ""), (0, "relative/omv-upgrade\n")):

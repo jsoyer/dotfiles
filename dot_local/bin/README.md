@@ -1186,7 +1186,7 @@ agent-host-setup --check
 | rtk hooks | one `rtk init -g` per installed agent; grok and devin have none |
 | two alert configs | `/etc/agent-alert.conf` is root-only (0600); `agents-update` and the T3 units run as the user and read `~/.config/agent-alert.conf` |
 
-Current layout (Proxmox `REDACTED-HOST`, 2026-11): only the primary runs all the time.
+Current layout (the Proxmox host, 2026-11): only the primary runs all the time.
 
 | CT | Server | Role | Boot |
 |----|--------|------|------|
@@ -1299,7 +1299,7 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
 
 ## Proxmox host helpers
 
-Run as root on the Proxmox VE host (`REDACTED-HOST`). Both refuse to run where `pct`
+Run as root on the Proxmox VE host. Both refuse to run where `pct`
 is missing, and are only deployed on Linux.
 
 ### pct-bootstrap

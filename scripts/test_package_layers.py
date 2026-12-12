@@ -97,8 +97,8 @@ class Selection(Fixture):
     def test_saved_rpi_debian_profile_keeps_omv_package_selection(self):
         for pp in layers.PROFILES:
             with self.subTest(package_profile=pp):
-                saved = layers.Context(self.source, "rpi/debian", pp, "REDACTED-HOST")
-                canonical = layers.Context(self.source, "rpi", pp, "REDACTED-HOST")
+                saved = layers.Context(self.source, "rpi/debian", pp, "omv-test")
+                canonical = layers.Context(self.source, "rpi", pp, "omv-test")
                 self.assertEqual(saved.machine_profile, "rpi")
                 for manager in canonical.managers:
                     self.assertEqual(
@@ -346,7 +346,7 @@ class Templates(Fixture):
         self.config = self.root / "empty.toml"
         self.config.write_text("", encoding="utf-8")
 
-    def render(self, text, mp="mac-personal", pp="base", arch="arm64", host="Neo"):
+    def render(self, text, mp="mac-personal", pp="base", arch="arm64", host="Neo", flags=None):
         canonical = CATALOG["profile_aliases"].get(mp, mp)
         os_name = CATALOG["profiles"][canonical]["os"]
         data = {
@@ -355,6 +355,7 @@ class Templates(Fixture):
             "install_mas": False,
             "install_ocx": False,
             "install_docker": False,
+            **(flags or {}),
         }
         preamble = "".join(
             "{{- $_ := set . %s %s -}}"
@@ -421,6 +422,35 @@ class Templates(Fixture):
                 self.assertEqual(layers.parse_entries(path, "brew"), expected)
                 self.assertEqual(rendered, self.render(text, pp=pp))
 
+    def test_pi_minimal_flag_selects_the_legacy_brew_only_files_without_a_host_prefix(self):
+        wanted = ["Brewfile_brew_only", "Brewfile_rpi"]
+        plain = layers.Context(self.source, "rpi", "legacy", "plain-pi")
+        flagged = layers.Context(
+            self.source, "rpi", "legacy", "plain-pi", pi_minimal=True
+        )
+        prefixed = layers.Context(self.source, "rpi", "legacy", "omv-test")
+        self.assertNotEqual(plain.selection("brew")["base"], wanted)
+        self.assertEqual(flagged.selection("brew")["base"], wanted)
+        self.assertEqual(prefixed.selection("brew")["base"], wanted)
+        template = '{{ includeTemplate "package-files" (dict "data" . "manager" "brew") }}'
+        for context, flags in ((plain, {}), (flagged, {"pi_minimal": True})):
+            with self.subTest(flags=flags):
+                actual = json.loads(
+                    self.render(template, "rpi", "legacy", host="plain-pi", flags=flags)
+                )
+                self.assertEqual(actual, context.selection("brew"))
+
+    def test_pi_minimal_flag_skips_linuxbrew_only_when_set(self):
+        text = (ROOT / ".chezmoiscripts/02-install/run_once_02-install-linuxbrew.sh.tmpl").read_text(
+            encoding="utf-8"
+        )
+        unflagged = self.render(text, "rpi", "legacy", host="plain-pi")
+        flagged = self.render(
+            text, "rpi", "legacy", host="plain-pi", flags={"pi_minimal": True}
+        )
+        self.assertIn("Linuxbrew", unflagged)
+        self.assertFalse(flagged.strip())
+
     def test_saved_rpi_alias_renders_the_same_installers_as_rpi(self):
         paths = [
             ".chezmoiscripts/01-setup/run_once_setup-linux.sh.tmpl",
@@ -437,8 +467,8 @@ class Templates(Fixture):
             for name in paths:
                 with self.subTest(profile=pp, template=name):
                     text = (ROOT / name).read_text(encoding="utf-8")
-                    actual = self.render(text, "rpi/debian", pp, host="REDACTED-HOST")
-                    expected = self.render(text, "rpi", pp, host="REDACTED-HOST")
+                    actual = self.render(text, "rpi/debian", pp, host="omv-test")
+                    expected = self.render(text, "rpi", pp, host="omv-test")
                     self.assertEqual(actual, expected)
                     if name.endswith("run_once_02-install-linuxbrew.sh.tmpl"):
                         self.assertFalse(actual.strip())

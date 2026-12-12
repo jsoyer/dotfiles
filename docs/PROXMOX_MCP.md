@@ -1,7 +1,7 @@
 # Proxmox MCP server (tailnet)
 
-One MCP server lets every AI agent of the tailnet administer the Proxmox host
-`REDACTED-HOST`. This page explains how to **add it to an agent host** (`proxmox-mcp-add`)
+One MCP server lets every AI agent of the tailnet administer the Proxmox host.
+This page explains how to **add it to an agent host** (`proxmox-mcp-add`)
 and how the server side is built.
 
 ## Endpoint
@@ -25,7 +25,7 @@ read from stdin, so run it **from the Proxmox host**, piping the key straight fr
 CT 213 into the target container:
 
 ```bash
-# on REDACTED-HOST, as root — <CTID> = target container, <user> = the agents' user
+# on the Proxmox host, as root — <CTID> = target container, <user> = the agents' user
 pct exec 213 -- grep -oP '(?<=MCP_API_KEY=).*' /home/mcp/.config/proxmox-mcp/env \
   | pct exec <CTID> -- su - <user> -c 'proxmox-mcp-add'
 
@@ -33,8 +33,8 @@ pct exec 213 -- grep -oP '(?<=MCP_API_KEY=).*' /home/mcp/.config/proxmox-mcp/env
 pct exec <CTID> -- su - <user> -c 'proxmox-mcp-add --check'
 ```
 
-For a host that is not a container of `REDACTED-HOST`, fetch the key over SSH instead
-(`ssh root@REDACTED-HOST pct exec 213 -- grep ...`) and pipe it the same way, or set
+For a host that is not a container of the Proxmox host, fetch the key over SSH instead
+(`ssh root@<proxmox-host> pct exec 213 -- grep ...`) and pipe it the same way, or set
 `PROXMOX_MCP_KEY` for the duration of one command.
 
 Behaviour:
@@ -75,7 +75,7 @@ reach the tailnet; it would need an `npx mcp-remote` bridge).
 Pitfall — **Gemini** only loads MCP servers in trusted folders: outside a folder
 listed in `~/.gemini/trustedFolders.json`, `gemini mcp list` shows `Disabled`.
 
-Deployed on 2026-12-01: Claude Code on `REDACTED-HOST` (root), CT 207 `openbot` (user
+Deployed on 2026-12-01: Claude Code on the Proxmox host (root), CT 207 `openbot` (user
 `openbot`), CT 210 `t3code` and CT 211 `paseo` (user `jeromesoyer`). CT 205
 `orcadev` no longer runs Orca (retired 2026-12-02).
 

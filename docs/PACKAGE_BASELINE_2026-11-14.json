@@ -2,7 +2,7 @@
   "reference": "da8ee005",
   "date": "2026-11-14",
   "files": {
-    "Aptfile_REDACTED-HOST": {
+    "Aptfile_host-1": {
       "sha256": "fa6f7426a913d8188acbeb01d4454700763fcb5dea708332722668f1e23dafb8",
       "lines": 1,
       "scope": "machine-or-policy"
@@ -12,17 +12,17 @@
       "lines": 20,
       "scope": "compatibility-shared"
     },
-    "Aptfile_REDACTED-HOST": {
+    "Aptfile_host-2": {
       "sha256": "fa6f7426a913d8188acbeb01d4454700763fcb5dea708332722668f1e23dafb8",
       "lines": 1,
       "scope": "machine-or-policy"
     },
-    "Aptfile_REDACTED-HOST": {
+    "Aptfile_host-3": {
       "sha256": "451a2f40c9097b072ad80b3367d106738a9378ea85c80adef045fafc04ce4a3b",
       "lines": 3,
       "scope": "machine-or-policy"
     },
-    "Aptfile_REDACTED-HOST": {
+    "Aptfile_host-4": {
       "sha256": "ddba1bc01a3d21f408aa0b4d8105d17e9bac60b6e7612d42afb22407b255ff25",
       "lines": 2,
       "scope": "machine-or-policy"
@@ -52,17 +52,17 @@
       "lines": 69,
       "scope": "machine-or-policy"
     },
-    "Brewfile_REDACTED-HOST": {
+    "Brewfile_host-1": {
       "sha256": "4e666cc79ba08baafe8167704a08d62d590cd07a8fce8ab07b824f6130d1c7e1",
       "lines": 71,
       "scope": "machine-or-policy"
     },
-    "Brewfile_REDACTED-HOST": {
+    "Brewfile_host-2": {
       "sha256": "7f307be59ae832f1f3481eb62cfb97bbcb9b7b7bb9638c0b763fb7a7e0d3bd47",
       "lines": 12,
       "scope": "machine-or-policy"
     },
-    "Brewfile_REDACTED-HOST": {
+    "Brewfile_host-3": {
       "sha256": "437a0b6796264923581d2de8c7596263330df75395d8297ef1396a42a675df8c",
       "lines": 67,
       "scope": "machine-or-policy"
@@ -112,12 +112,12 @@
       "lines": 14,
       "scope": "machine-or-policy"
     },
-    "Brewfile_REDACTED-HOST": {
+    "Brewfile_host-4": {
       "sha256": "ec4d48a64afc8f36932f0ec65247a5ce5cc62d37b78c96f9e81d6eb777ae3a03",
       "lines": 32,
       "scope": "machine-or-policy"
     },
-    "Brewfile_REDACTED-HOST": {
+    "Brewfile_host-5": {
       "sha256": "e539559110ca2a10a4e1ce5125971f9ab0aeec999bdb44d6ff0e30c9bff81399",
       "lines": 8,
       "scope": "machine-or-policy"
@@ -132,7 +132,7 @@
       "lines": 15,
       "scope": "machine-or-policy"
     },
-    "Brewfile_REDACTED-HOST": {
+    "Brewfile_host-6": {
       "sha256": "e83d6d2d7c58fae4ee8243cf9f1f53a5a0a7ee74b8e3e1f5162d2fab3903c21d",
       "lines": 32,
       "scope": "machine-or-policy"
@@ -167,7 +167,7 @@
       "lines": 2,
       "scope": "machine-or-policy"
     },
-    "Dnffile_REDACTED-HOST": {
+    "Dnffile_host-1": {
       "sha256": "eced0eb633d491d5a445cc1940e4c17cd22ed8637ff80cdfc32723858a204601",
       "lines": 5,
       "scope": "machine-or-policy"

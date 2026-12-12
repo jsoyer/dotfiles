@@ -17,7 +17,7 @@ Everything is tested in simulation; first real runs are still pending (see
 
 ## Architecture in one minute
 
-- Two **masters** (`REDACTED-HOST`, `REDACTED-HOST`) run the orchestrator. Any other machine is a
+- Two **masters** (see `masters:` in `fleet.yml`) run the orchestrator. Any other machine is a
   **console**: it hands the command over to a master by SSH (the master of the
   targets' site first, then the other one).
 - Each target runs a **forced-command agent** (`/usr/local/libexec/fleet-agent`,
@@ -57,7 +57,7 @@ The expected items and fields are described in [SECRETS.md](SECRETS.md).
 | Kind | Agent install | Prerequisites on the host |
 |------|---------------|---------------------------|
 | `chezmoi-linux` | chezmoi (`run_after_install-fleet-agent`) | passwordless sudo for the `sysup` commands (`/etc/sudoers.d/sysup`, `run_always_install-sudoers-sysup`), `~/.local/bin/sysup`, `op` signed in at apply time so the master keys are written |
-| `proxmox` (`REDACTED-HOST`) | chezmoi, same as above | same; agent detects `pveversion`; `critical: true` |
+| `proxmox` | chezmoi, same as above | same; agent detects `pveversion`; `critical: true` |
 | `guardian` | chezmoi, same as above | same; updated only if the rest of its site is healthy |
 | `chezmoi-linux` / `proxmox` / `guardian` with `tags: [no-chezmoi]` | `fleet bootstrap HOST --user U --apply` (apt profile, see [Hosts without chezmoi](#hosts-without-chezmoi-tag-no-chezmoi)) | Debian family (Debian, DietPi, Proxmox VE: `apt-get` present); root or NOPASSWD sudo for the first bootstrap; the kind's behaviour (critical, site health, phase 2) is unchanged |
 | `omv` | `fleet bootstrap HOST --user U --apply` | first bootstrap needs root or NOPASSWD sudo; `omv-upgrade` present |
@@ -82,11 +82,11 @@ and only if the kind is `opnsense` or `proxmox` (the validator enforces it).
 3. For OMV and PiKVM, bootstrap by hand (dry run first):
 
    ```bash
-   fleet bootstrap REDACTED-HOST --user admin            # dry run: renders and validates only
-   fleet bootstrap REDACTED-HOST --user admin --apply    # shows everything, asks to type the host alias
+   fleet bootstrap <host> --user admin            # dry run: renders and validates only
+   fleet bootstrap <host> --user admin --apply    # shows everything, asks to type the host alias
    ```
 
-   Then set `ssh_user:` for that host in `fleet.yml` and run `fleet check REDACTED-HOST`.
+   Then set `ssh_user:` for that host in `fleet.yml` and run `fleet check <host>`.
    Linux hosts without chezmoi (tag `no-chezmoi`) are bootstrapped the same way, see
    [Hosts without chezmoi](#hosts-without-chezmoi-tag-no-chezmoi).
 4. Generate a dedicated ed25519 key per master, store the **public** halves in
@@ -155,7 +155,7 @@ unset the temporary `FLEET_SSH_IDENTITY` override to use the default Fleet key.
   `--no-canary` (do not run canaries first and do not block on a failed canary).
 - Phases: **1** `chezmoi-linux chezmoi-macos omv pikvm windows` in parallel (global
   cap `parallel.total` = 10, per site `parallel.per_site` = 4); **2** Home Assistant,
-  guardians and hosts tagged `infra`/`site-router` (`REDACTED-HOST` included), serially.
+  guardians and hosts tagged `infra`/`site-router` (the hypervisor included), serially.
   Then **critical** hosts (OPNsense first, then
   the hypervisor) only with `--critical` and a typed `y`; the **current master** is
   always last, updated locally.
@@ -176,14 +176,14 @@ unset the temporary `FLEET_SSH_IDENTITY` override to use the default Fleet key.
 
 On a machine that is not a master, `up`, `reboot`, `report`, `logs`, `changes`, holds
 and `reminder` are re-run on a master with `ssh -t` (the master of the first target's
-site per `master_priority`, e.g. `nice` -> `REDACTED-HOST`; otherwise `REDACTED-HOST`, failing
+site per `master_priority`, e.g. site `nice` -> its own master; otherwise the first master in `master_priority`, failing
 over to the other). `--dry-run` on a console prints the plan locally. If no master
 answers: `fleet: no master reachable`, exit 1. `ping` and `check` run from wherever
 you are.
 
 ### Console keys
 
-A workstation (for example `REDACTED-HOST`) can open a shell on a master with its own key,
+A workstation (for example a laptop) can open a shell on a master with its own key,
 without the 1Password SSH agent, to run `fleet` there unattended. Add one line per console to
 `dot_local/share/fleet/console-keys`: `<alias> ssh-ed25519 <public-key-blob>` (public keys only).
 `.chezmoiscripts/03-configure/run_onchange_after_install-fleet-console-keys.sh.tmpl` then adds, on the
@@ -309,11 +309,11 @@ Tagged hosts and their bootstrap (dry run first, then `--apply`; run from a mast
 1Password usable):
 
 ```bash
-fleet bootstrap REDACTED-HOST --user jeromesoyer            # proxmox, critical: true kept
-fleet bootstrap REDACTED-HOST --user jeromesoyer       # chezmoi-linux
-fleet bootstrap REDACTED-HOST --user runner               # chezmoi-linux, also no-connect
-fleet bootstrap REDACTED-HOST --user dietpi         # guardian (canary), site health kept
-fleet bootstrap REDACTED-HOST --user dietpi         # guardian, site health kept
+fleet bootstrap proxmox-host --user jeromesoyer            # proxmox, critical: true kept
+fleet bootstrap linux-host --user jeromesoyer       # chezmoi-linux
+fleet bootstrap runner-host --user runner               # chezmoi-linux, also no-connect
+fleet bootstrap guardian-a --user dietpi         # guardian (canary), site health kept
+fleet bootstrap guardian-b --user dietpi         # guardian, site health kept
 # review the output, then the same command with --apply, and `fleet check HOST`
 ```
 
@@ -339,7 +339,7 @@ Used by `-l` and by positional hosts of `up`, `reboot`, `logs`, `hold`, `unhold`
 
 An unknown term is an error even inside a union; a selector matching nothing is an
 error (exit 2) and never falls back to the whole fleet. `!x` alone is also an error:
-write `site=dijon,!x`. Example: `fleet up -l 'kind=omv,!REDACTED-HOST' --dry-run`.
+write `site=dijon,!x`. Example: `fleet up -l 'kind=omv,!omv-example' --dry-run`.
 
 ## Statuses
 
@@ -392,7 +392,7 @@ statuses and exit codes (0/1/2/3) as the Unix agent. `ping` is not an agent verb
 
 - **Bootstrap** (once, elevated PowerShell on the PC; public keys come from
   `op://Infra/Fleet/public-key-<master>`, the script reads no secret):
-  `.\fleet-bootstrap.ps1 -MasterKey @{ REDACTED-HOST = 'ssh-ed25519 AAAA...'; REDACTED-HOST = '...' } [-EnablePull]`.
+  `.\fleet-bootstrap.ps1 -MasterKey @{ master-a = 'ssh-ed25519 AAAA...'; master-b = '...' } [-EnablePull]`.
   It installs OpenSSH Server (service automatic), limits port 22 to `100.64.0.0/10`
   (the stock OpenSSH rule is disabled), installs the agent in `C:\ProgramData\fleet-agent`
   (ACL Administrators + SYSTEM only; staged, hash-verified, then moved), writes
@@ -713,8 +713,8 @@ Nothing below has been done by the code.
 
 - [x] 1Password: create the item **`Fleet` in the vault `Infra`** (the code reads
       `op://Infra/Fleet/...`; not a vault named Fleet). Fields:
-      `public-key-REDACTED-HOST`, `public-key-REDACTED-HOST` (ssh-ed25519 public keys),
-      `REDACTED-HOST-token`, `REDACTED-HOST-token`, `REDACTED-HOST-token`. (2026-12-05)
+      `public-key-<master>` for each master (ssh-ed25519 public keys),
+      and one `<host>-token` per appliance host. (2026-12-05)
 - [x] `Infra/Fleet`: add `opnsense-api-key`, `opnsense-api-secret` (dedicated minimal
       OPNsense API user). (2026-12-05)
 - [ ] `secret-read` configured on both masters (Connect, or cloud service account for `Infra`),

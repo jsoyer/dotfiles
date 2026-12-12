@@ -283,10 +283,10 @@ class ShippedInventory(unittest.TestCase):
 
 
 TS_STATUS = {
-    "Self": {"HostName": "REDACTED-HOST", "DNSName": "REDACTED-HOST.tail1.ts.net.", "Online": True, "OS": "linux"},
+    "Self": {"HostName": "master-a", "DNSName": "master-a.tail1.ts.net.", "Online": True, "OS": "linux"},
     "Peer": {
         "k1": {"HostName": "alpha", "DNSName": "alpha.tail1.ts.net.", "Online": True, "LastSeen": "2026-10-30T10:00:00Z"},
-        "k2": {"HostName": "REDACTED-HOST", "DNSName": "opn.tail1.ts.net.", "Online": False,
+        "k2": {"HostName": "fw-peer", "DNSName": "opn.tail1.ts.net.", "Online": False,
                "LastSeen": "2026-10-29T08:00:00Z", "Tags": ["tag:infra"]},
         "k3": {"HostName": "never", "DNSName": "never.tail1.ts.net.", "Online": False, "LastSeen": "0001-01-01T00:00:00Z"},
     },
@@ -298,7 +298,7 @@ class TailscaleMerge(unittest.TestCase):
         self.peers = inv.parse_tailscale(TS_STATUS)
 
     def test_parse_uses_dns_label(self):
-        self.assertEqual(set(self.peers), {"redacted-host", "alpha", "opn", "never"})
+        self.assertEqual(set(self.peers), {"master-a", "alpha", "opn", "never"})
         self.assertEqual(self.peers["opn"]["tags"], ["tag:infra"])
 
     def test_zero_last_seen_is_none(self):

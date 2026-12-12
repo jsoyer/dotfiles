@@ -21,8 +21,8 @@ import package_rollout as rollout  # noqa: E402
 
 FLEET = """version: 1
 hosts:
-  REDACTED-HOST:
-    tailnet_name: REDACTED-HOST
+  omv-test:
+    tailnet_name: omv-test
     site: nice
     kind: omv
     critical: false
@@ -453,9 +453,9 @@ class ReportsFixture(Fixture):
         stamp = self.reports / "20260101T000000Z"
         write_report(
             stamp,
-            "REDACTED-HOST",
+            "omv-test",
             make_report(
-                "REDACTED-HOST", ["Brewfile_brew_only"], profile="rpi", current="legacy"
+                "omv-test", ["Brewfile_brew_only"], profile="rpi", current="legacy"
             ),
         )
         write_report(
@@ -482,10 +482,10 @@ class MapTests(ReportsFixture):
         code, _, err = self.map()
         self.assertEqual(code, 0, err)
         hosts = self.hosts()
-        self.assertEqual(hosts["REDACTED-HOST"]["source"], "fleet")
-        self.assertEqual(hosts["REDACTED-HOST"]["proposed_usage"], "server")
-        self.assertEqual(hosts["REDACTED-HOST"]["validated"], "no")
-        self.assertEqual(hosts["REDACTED-HOST"]["current_profile"], "legacy")
+        self.assertEqual(hosts["omv-test"]["source"], "fleet")
+        self.assertEqual(hosts["omv-test"]["proposed_usage"], "server")
+        self.assertEqual(hosts["omv-test"]["validated"], "no")
+        self.assertEqual(hosts["omv-test"]["current_profile"], "legacy")
         self.assertEqual(hosts["laptop-a"]["proposed_usage"], "")
         self.assertIn("à décider", hosts["laptop-a"]["note"])
         self.assertEqual(hosts["gone-host"]["source"], "missing-report")
@@ -614,18 +614,18 @@ class MapTests(ReportsFixture):
         out = []
         for line in lines:
             cells = line.split("\t")
-            if cells[1] == "REDACTED-HOST":
+            if cells[1] == "omv-test":
                 cells[6] = "yes"
             out.append("\t".join(cells))
         path.write_text("\n".join(out) + "\n", encoding="utf-8")
         self.fleet.write_text(
-            FLEET.replace("  REDACTED-HOST:", "  omv-gone:"), encoding="utf-8"
+            FLEET.replace("  omv-test:", "  omv-gone:"), encoding="utf-8"
         )
         shutil.rmtree(str(self.reports / "20260101T000000Z"))
         code, _, err = self.map()
         self.assertEqual(code, 0, err)
         self.assertIn("dropped", err)
-        self.assertIn("redacted-host", err)
+        self.assertIn("omv-test", err)
         self.assertIn("validated=yes", err)
 
     def test_unmatched_report_is_manual_without_alias(self):
@@ -661,7 +661,7 @@ class MapTests(ReportsFixture):
         edited = []
         for line in text.splitlines():
             cols = line.split("\t")
-            if cols[1] == "REDACTED-HOST":
+            if cols[1] == "omv-test":
                 cols[6] = "yes"
                 cols[7] = "ok à moi"
             edited.append("\t".join(cols))
@@ -675,7 +675,7 @@ class MapTests(ReportsFixture):
         self.assertEqual(
             mtext, (self.tables / "manifests.tsv").read_text(encoding="utf-8")
         )
-        row = self.hosts()["REDACTED-HOST"]
+        row = self.hosts()["omv-test"]
         self.assertEqual((row["validated"], row["note"]), ("yes", "ok à moi"))
 
     def test_untouched_rerun_changes_no_byte(self):
@@ -788,11 +788,11 @@ class CheckTests(ReportsFixture):
 
     def test_bad_vocabularies_fail(self):
         self.map()
-        self.rewrite("hosts.tsv", "source", "REDACTED-HOST", "bogus", key=1)
+        self.rewrite("hosts.tsv", "source", "omv-test", "bogus", key=1)
         self.assertEqual(self.check()[0], 1)
         self.map()
-        self.rewrite("hosts.tsv", "source", "REDACTED-HOST", "fleet", key=1)
-        self.rewrite("hosts.tsv", "proposed_usage", "REDACTED-HOST", "kernel", key=1)
+        self.rewrite("hosts.tsv", "source", "omv-test", "fleet", key=1)
+        self.rewrite("hosts.tsv", "proposed_usage", "omv-test", "kernel", key=1)
         self.assertEqual(self.check()[0], 1)
 
     def test_bad_header_fails(self):
@@ -806,12 +806,12 @@ class CheckTests(ReportsFixture):
 
     def test_base_for_fleet_host_with_ssh_user_needs_base_ok(self):
         self.map()
-        self.rewrite("hosts.tsv", "proposed_usage", "REDACTED-HOST", "base", key=1)
+        self.rewrite("hosts.tsv", "proposed_usage", "omv-test", "base", key=1)
         code, _, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("base-ok", err)
         self.rewrite(
-            "hosts.tsv", "note", "REDACTED-HOST", "base-ok: minimal by choice", key=1
+            "hosts.tsv", "note", "omv-test", "base-ok: minimal by choice", key=1
         )
         self.assertEqual(self.check()[0], 0)
 
@@ -830,12 +830,12 @@ class CheckTests(ReportsFixture):
             "-1001234567890",
         ):
             self.map()
-            self.rewrite("hosts.tsv", "note", "REDACTED-HOST", "leak " + secret, key=1)
+            self.rewrite("hosts.tsv", "note", "omv-test", "leak " + secret, key=1)
             code, _, err = self.check()
             self.assertEqual(code, 1, secret)
             self.assertNotIn(secret, err)
             self.map()
-            self.rewrite("hosts.tsv", "note", "REDACTED-HOST", "", key=1)
+            self.rewrite("hosts.tsv", "note", "omv-test", "", key=1)
 
     def test_trailing_blank_lines_are_tolerated(self):
         self.map()
@@ -848,7 +848,7 @@ class CheckTests(ReportsFixture):
     def test_ordinary_numbers_are_not_flagged(self):
         self.map()
         self.rewrite(
-            "hosts.tsv", "note", "REDACTED-HOST", "version 100.2 et 1000 lignes", key=1
+            "hosts.tsv", "note", "omv-test", "version 100.2 et 1000 lignes", key=1
         )
         self.assertEqual(self.check()[0], 0)
 

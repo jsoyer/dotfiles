@@ -306,7 +306,7 @@ log "Phase A: auto-heal"
 # commit their own manifest. aptw, dnfw, pacmanw, yayw, snapw, flatpakw,
 # ostreew and masw do not, so on those machines a single generated file
 # (e.g. an untracked dot_private/Aptfile_<hostname>) silently killed the
-# unattended update forever. Observed on REDACTED-HOST.
+# unattended update forever. Observed on a Pi host.
 # ---------------------------------------------------------------------------
 if [[ "${SKIP_UPDATE}" == "false" && -z "${HISTORY_NOTICE}" && -d "${CHEZMOI_SOURCE}/.git" ]]; then
     _dirty_paths="$(git -C "${CHEZMOI_SOURCE}" status --porcelain 2>/dev/null | cut -c4-)"

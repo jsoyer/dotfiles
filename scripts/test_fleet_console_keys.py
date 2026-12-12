@@ -63,12 +63,19 @@ class ConsoleKeys(unittest.TestCase):
         self.go()
         self.assertEqual(self.ak.read_text(), before)
 
+    def test_renamed_alias_with_same_key_adds_no_duplicate_line(self):
+        self.ak.parent.mkdir(parents=True)
+        old = ck.entry("old-alias", BLOB) + "\n"
+        self.ak.write_text(old)
+        self.go()
+        self.assertEqual(self.ak.read_text(), old)
+
     def test_creates_missing_file(self):
         self.go()
         self.assertEqual(self.ak.read_text(), ck.entry("ws", BLOB) + "\n")
 
     def test_not_a_master_is_noop(self):
-        self.assertEqual(self.go(FLEET_HOSTNAME="REDACTED-HOST")[0], 0)
+        self.assertEqual(self.go(FLEET_HOSTNAME="not-a-master")[0], 0)
         self.assertFalse(self.ak.exists())
 
     def test_existing_same_key_untouched(self):
@@ -111,7 +118,7 @@ class ConsoleKeys(unittest.TestCase):
     def test_shipped_keys_file_parses(self):
         keys, warns = ck.parse_keys((ROOT / "dot_local/share/fleet/console-keys").read_text())
         self.assertEqual(warns, [])
-        self.assertIn("REDACTED-HOST", [a for a, _ in keys])
+        self.assertIn("pve-console", [a for a, _ in keys])
 
 
 if __name__ == "__main__":

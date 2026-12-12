@@ -92,6 +92,7 @@ class Context:
     hostname: str
     install_mas: bool = False
     target_kind: str | None = None
+    pi_minimal: bool = False
 
     def __post_init__(self):
         self.source = Path(self.source)
@@ -153,6 +154,11 @@ class Context:
             for files in self.catalog["legacy_brew_host_prefixes"].values()
             for name in files
         )
+        reserved.update(
+            name
+            for files in self.catalog.get("legacy_brew_flags", {}).values()
+            for name in files
+        )
         reserved.update(self.catalog.get("reserved_files", []))
         if host in reserved:
             raise LayerError(
@@ -168,6 +174,11 @@ class Context:
                         "legacy_brew_host_prefixes"
                     ].items():
                         if self.hostname.startswith(prefix):
+                            base = files
+                    for flag, files in self.catalog.get(
+                        "legacy_brew_flags", {}
+                    ).items():
+                        if getattr(self, flag, False):
                             base = files
             else:
                 base = config["base"]
@@ -300,6 +311,7 @@ def context_from_environment(args=None) -> Context:
         hostname,
         bool(data.get("install_mas", False)),
         registered.get("target_kind"),
+        bool(data.get("pi_minimal", False)),
     )
 
 
@@ -857,6 +869,11 @@ def discover_machine_manifests(source: Path) -> dict[str, list[str]]:
     shared.update(
         filename
         for files in catalog["legacy_brew_host_prefixes"].values()
+        for filename in files
+    )
+    shared.update(
+        filename
+        for files in catalog.get("legacy_brew_flags", {}).values()
         for filename in files
     )
     shared.update(catalog.get("reserved_files", []))
@@ -1909,6 +1926,7 @@ def migrate(
         context.hostname,
         context.install_mas,
         context.target_kind,
+        context.pi_minimal,
     )
     report = {
         "hostname": context.hostname,

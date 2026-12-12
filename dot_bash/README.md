@@ -122,7 +122,6 @@ MACHINE_PROFILE=mac-personal/mac-pro/ubuntu-desktop/ubuntu-server/rpi/arch-deskt
 #### 🏠 Hostname Icons (Starship)
 ```bash
 macOS:       ⌘
-REDACTED-HOST: 🌐
 omv-*:       🐟
 Other Linux: 🍓
 ```

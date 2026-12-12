@@ -347,13 +347,13 @@ class AgentAppliance(unittest.TestCase):
         data = self.sb.json_of(proc)
         self.assertEqual(data["status"], "skipped")
         self.assertEqual(data["log_tail"].splitlines(), ["vm: 100 web running", "vm: 101 db stopped"])
-        entry, why = schema.parse_agent_output(proc.stdout, "REDACTED-HOST", "check")
+        entry, why = schema.parse_agent_output(proc.stdout, "master-a", "check")
         self.assertIsNone(why)
         self.assertEqual(orchestrate.vm_lines(entry), ["100 web running", "101 db stopped"])
 
     def test_proxmox_check_without_qm_has_no_vm_lines(self):
         self._proxmox(vms=False)
-        entry, _ = schema.parse_agent_output(self.sb.run("check").stdout, "REDACTED-HOST", "check")
+        entry, _ = schema.parse_agent_output(self.sb.run("check").stdout, "master-a", "check")
         self.assertIsNone(orchestrate.vm_lines(entry))
 
     def test_proxmox_update_goes_through_sysup_and_never_reboots(self):
@@ -491,7 +491,7 @@ class ApiCase(unittest.TestCase):
         return srv
 
     def ctx(self, **kw):
-        kw.setdefault("master", "REDACTED-HOST")
+        kw.setdefault("master", "master-a")
         kw.setdefault("op", fake_op)
         kw.setdefault("allow_hosts", ("127.0.0.1",))
         kw.setdefault("sleep", self.clock.advance)
@@ -1038,7 +1038,7 @@ class HomeAssistantTest(ApiCase):
 # ================================================================== orchestrator routing / secrecy
 
 
-API_YML = """masters: [REDACTED-HOST]
+API_YML = """masters: [master-a]
 """ + to.TG_LINE + """\
 parallel: {total: 10, per_site: 4}
 %s
@@ -1051,7 +1051,7 @@ def api_hosts():
         crit = "true" if kind in ("opnsense", "proxmox") else "false"
         return ("  %s:\n    tailnet_name: %s\n    site: dijon\n    kind: %s\n    critical: %s\n%s%s"
                 % (alias, alias, kind, crit, "    ssh_user: j\n" if ssh else "", extra))
-    return (h("REDACTED-HOST", "chezmoi-linux") + h("l1", "chezmoi-linux")
+    return (h("master-a", "chezmoi-linux") + h("l1", "chezmoi-linux")
             + h("fw", "opnsense", ssh=False) + h("ha1", "homeassistant", ssh=False, extra="    tags: [infra]\n")
             + h("px", "proxmox"))
 
@@ -1078,7 +1078,7 @@ class RoutingBase(unittest.TestCase):
         yml = self.tmp / "fleet.yml"
         yml.write_text(API_YML % (api, api_hosts()))
         self.data = inv.load_inventory(str(yml))
-        self.st = fstate.State(self.root, "REDACTED-HOST", now=self.clock.now)
+        self.st = fstate.State(self.root, "master-a", now=self.clock.now)
 
         self.channel = to.SpyTelegram(to.TG_TOKEN, to.TG_CHAT, None, self.root / "telegram-queue",
                                       sender=self.record, clock=self.clock.now)
@@ -1092,7 +1092,7 @@ class RoutingBase(unittest.TestCase):
     def orch(self, tr, **opts):
         opts.setdefault("sleep", self.clock.advance)
         opts.setdefault("poll_interval", 1.0)
-        return orchestrate.Orchestrator(self.data, self.st, "REDACTED-HOST", tr, self.notifier,
+        return orchestrate.Orchestrator(self.data, self.st, "master-a", tr, self.notifier,
                                         orchestrate.Options(**opts), now=self.clock.now)
 
 
@@ -1116,7 +1116,7 @@ class Routing(RoutingBase):
         tr.data_hosts, tr.api_data = self.data["hosts"], self.data
         return tr
 
-    def test_fleet_up_without_critical_touches_neither_opnsense_nor_redacted_host(self):
+    def test_fleet_up_without_critical_touches_neither_opnsense_nor_the_hypervisor(self):
         self.build()
         tr = self.transport()
         rep, rc = self.orch(tr).run_up(list(self.data["hosts"]), "all")
@@ -1130,7 +1130,7 @@ class Routing(RoutingBase):
         self.assertEqual(self.opn_srv.requests, [])
         self.assertEqual(tr.api_calls, [("ha1", "update")])               # HA is not critical: it runs
 
-    def test_critical_run_does_opnsense_then_redacted_host_with_vm_warning_and_confirmation(self):
+    def test_critical_run_does_opnsense_then_the_hypervisor_with_vm_warning_and_confirmation(self):
         self.build()
         tr = self.transport()
         said, asked = [], []
@@ -1145,8 +1145,8 @@ class Routing(RoutingBase):
         self.assertTrue(warning and "100 web running" in warning[0] and "101 db stopped" in warning[0], said)
         self.assertEqual(tr.api_calls, [("fw", "update")])
         self.assertTrue(self.opn_dev.updated)
-        # OPNsense BEFORE REDACTED-HOST
-        self.assertEqual([("fw" in p, "px" in p) for p in asked], [(True, False), (False, True)])  # OPNsense THEN REDACTED-HOST
+        # OPNsense BEFORE master-a
+        self.assertEqual([("fw" in p, "px" in p) for p in asked], [(True, False), (False, True)])  # OPNsense THEN master-a
 
     def test_declined_confirmation_leaves_opnsense_untouched(self):
         self.build()
@@ -1243,7 +1243,7 @@ class Routing(RoutingBase):
                 return True
 
         tr = Tr(self.data, {})
-        ctx = opn.ApiContext(master="REDACTED-HOST", op=fake_op, allow_hosts=("127.0.0.1",), sleep=self.clock.advance,
+        ctx = opn.ApiContext(master="master-a", op=fake_op, allow_hosts=("127.0.0.1",), sleep=self.clock.advance,
                              now=self.clock.now, ping=lambda h: True, node_online=lambda h: True)
         entry = tr.api("fw", "check", ctx)
         self.assertEqual((entry["status"], entry["packages"]), ("skipped", 2))
@@ -1354,10 +1354,10 @@ class BootstrapBase(unittest.TestCase):
         (self.tmp / "fleet-apt-upgrade.sh").write_text("#!/bin/sh\necho helper\n")   # sibling of the agent
         yml = self.tmp / "fleet.yml"
         yml.write_text(
-            "masters: [REDACTED-HOST, other-master]\nhosts:\n"
+            "masters: [master-a, other-master]\nhosts:\n"
             + "".join("  %s:\n    tailnet_name: %s\n    site: dijon\n    kind: %s\n    critical: %s\n"
                       "    ssh_user: j\n" % (a, a, k, c) for a, k, c in (
-                          ("REDACTED-HOST", "chezmoi-linux", "false"), ("other-master", "chezmoi-linux", "false")))
+                          ("master-a", "chezmoi-linux", "false"), ("other-master", "chezmoi-linux", "false")))
             + "  omv1:\n    tailnet_name: omv1\n    site: dijon\n    kind: omv\n    critical: false\n"
             + "  pk:\n    tailnet_name: pk\n    site: dijon\n    kind: pikvm\n    critical: false\n"
             + "  fw:\n    tailnet_name: fw\n    site: dijon\n    kind: opnsense\n    critical: true\n"
@@ -1562,7 +1562,7 @@ class BootstrapFlow(BootstrapBase):
         self.assertIn("WARNING: no usable public key", out)
 
     def test_unsupported_kinds_and_unknown_hosts(self):
-        for host in ("fw", "REDACTED-HOST", "nope"):
+        for host in ("fw", "master-a", "nope"):
             rc, _, err = self.boot([host, "--user", "u"])
             self.assertEqual(rc, 2, host)
         rc, _, _ = self.boot(["omv1", "--user", "bad user"])
@@ -1579,7 +1579,7 @@ class BootstrapFlow(BootstrapBase):
         rc, _, err = self.boot(["pk", "--user", "root", "--apply"], confirm=lambda a: True)
         self.assertEqual(rc, 0, err)
         self.assertEqual(sum(1 for c in self.calls() if "apply.sh" in c and c.startswith("ssh")), 1)
-        script = bootstrap.apply_script("pikvm", ["REDACTED-HOST", "other-master"], {
+        script = bootstrap.apply_script("pikvm", ["master-a", "other-master"], {
             "rw": "/usr/local/bin/rw", "ro": "/usr/local/bin/ro", "visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
         lines = script.splitlines()
         trap = next(i for i, ln in enumerate(lines) if ln.startswith("trap "))
@@ -1592,7 +1592,7 @@ class BootstrapFlow(BootstrapBase):
             p = Path(d) / "apply.sh"
             p.write_text(script)
             self.assertEqual(subprocess.run(["sh", "-n", str(p)]).returncode, 0)
-        omv = bootstrap.apply_script("omv", ["REDACTED-HOST"], {"visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
+        omv = bootstrap.apply_script("omv", ["master-a"], {"visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
         self.assertNotIn("RW", omv)
         self.assertNotIn("\ntrap ", omv)
 
@@ -1601,15 +1601,15 @@ class BootstrapFlow(BootstrapBase):
             bootstrap.apply_script("omv", ["x; evil"], {"visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
 
     def test_authorized_lines_use_the_forced_command(self):
-        lines, missing = bootstrap.authorized_lines(["REDACTED-HOST"], {}, self.op)
+        lines, missing = bootstrap.authorized_lines(["master-a"], {}, self.op)
         self.assertEqual(missing, [])
         self.assertTrue(lines[0].startswith('restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 '))
-        self.assertTrue(lines[0].endswith(" fleet-master-REDACTED-HOST"))
+        self.assertTrue(lines[0].endswith(" fleet-master-master-a"))
 
     # ---- review fixes B1..B10
 
     def _script(self, kind="omv"):
-        return bootstrap.apply_script(kind, ["REDACTED-HOST", "other-master"], {
+        return bootstrap.apply_script(kind, ["master-a", "other-master"], {
             "rw": "/usr/local/bin/rw", "ro": "/usr/local/bin/ro", "visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
 
     def test_b1_remote_lookup_uses_the_fixed_path_only(self):
@@ -1794,12 +1794,12 @@ class BootstrapFlow(BootstrapBase):
         self.assertIn('[ "$rc" -le 1 ]', script)
         with tempfile.TemporaryDirectory() as d:
             dd = Path(d)
-            (dd / "ak.new").write_text("ssh-ed25519 K x fleet-master-REDACTED-HOST\n")
-            line = next(ln for ln in script.splitlines() if "fleet-master-REDACTED-HOST" in ln)
+            (dd / "ak.new").write_text("ssh-ed25519 K x fleet-master-master-a\n")
+            line = next(ln for ln in script.splitlines() if "fleet-master-master-a" in ln)
             body = 'D=%s\nset -eu\n%s\necho survived\n' % (shlex_q(str(dd)), line)
             ok = subprocess.run(["sh", "-c", body], capture_output=True, text=True)
             self.assertEqual(ok.returncode, 0, ok.stderr)          # grep exit 1 (nothing left) is fine
-            (dd / "ak.new").write_text("ssh-ed25519 K x fleet-master-REDACTED-HOST\n")
+            (dd / "ak.new").write_text("ssh-ed25519 K x fleet-master-master-a\n")
             fake = dd / "bin"
             fake.mkdir()
             (fake / "grep").write_text("#!/bin/sh\nexit 2\n")
@@ -1919,7 +1919,7 @@ class BootstrapFlow(BootstrapBase):
         self.assertNotIn("scp ", "\n".join(self.calls()))
 
     def test_unmarked_chezmoi_kinds_are_refused_with_the_tag_hint(self):
-        for host in ("REDACTED-HOST", "pve2"):
+        for host in ("master-a", "pve2"):
             rc, _, err = self.boot([host, "--user", "u"])
             self.assertEqual(rc, 2, host)
             self.assertIn("no-chezmoi", err)
@@ -1948,7 +1948,7 @@ class BootstrapFlow(BootstrapBase):
 
     def test_apt_apply_script_stages_the_helper_and_renames_it_before_the_sudoers_rule(self):
         sha = "a" * 64
-        script = bootstrap.apply_script("apt", ["REDACTED-HOST"], {"visudo": "/usr/sbin/visudo"}, sha, "b" * 64, "c" * 64)
+        script = bootstrap.apply_script("apt", ["master-a"], {"visudo": "/usr/sbin/visudo"}, sha, "b" * 64, "c" * 64)
         lines = script.splitlines()
         stage = next(i for i, ln in enumerate(lines) if ".fleet-apt-upgrade.new" in ln and "install -o root" in ln)
         check = next(i for i, ln in enumerate(lines) if "helper sha256 mismatch" in ln)
