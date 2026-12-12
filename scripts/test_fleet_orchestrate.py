@@ -58,7 +58,7 @@ def host(alias, site="dijon", kind="chezmoi-linux", extra=""):
 
 def fleet_text(extra_hosts=""):
     hosts = [
-        host("REDACTED-HOST"), host("REDACTED-HOST", "nice"),
+        host("REDACTED-HOST"), host("other-master", "nice"),
         host("l1", extra="    canary: true\n"), host("l2"), host("l3", "nice"),
         host("m1", kind="chezmoi-macos"),
         host("omvn", "nice", "omv", "    tags: [site-router]\n"),
@@ -69,10 +69,10 @@ def fleet_text(extra_hosts=""):
         host("fw", kind="opnsense"), host("px", kind="proxmox"),
     ]
     return (
-        "masters: [REDACTED-HOST, REDACTED-HOST]\n"
+        "masters: [REDACTED-HOST, other-master]\n"
         + TG_LINE +
         "parallel: {total: 10, per_site: 4}\n"
-        "master_priority: {nice: REDACTED-HOST}\n"
+        "master_priority: {nice: other-master}\n"
         "hosts:\n" + "".join(hosts) + extra_hosts +
         "groups:\n  guardians: [g1, g2]\n"
     )
@@ -244,7 +244,7 @@ class Env(unittest.TestCase):
 class PlanTest(Env):
     def test_phases_derived_from_fleet_yml(self):
         plan = self.orch().plan(list(self.data["hosts"]))
-        self.assertEqual(plan.phases[0], ["REDACTED-HOST", "l1", "l2", "l3", "m1"])
+        self.assertEqual(plan.phases[0], ["other-master", "l1", "l2", "l3", "m1"])
         self.assertEqual(plan.phases[1], ["omvn", "ha1", "g1", "g2", "gw"])
         self.assertEqual(len(plan.phases), 2)                  # no gateway phase any more
         self.assertEqual(plan.critical, ["fw", "px"])
@@ -261,7 +261,7 @@ class PlanTest(Env):
         by, rc, _ = self.run_up(list(self.data["hosts"]), critical=True, confirm=lambda p: True)
         order = self.order()
         idx = dict((a, order.index(a)) for a in order)
-        p1 = ["REDACTED-HOST", "l1", "l2", "l3", "m1"]
+        p1 = ["other-master", "l1", "l2", "l3", "m1"]
         p2 = ["omvn", "ha1", "g1", "g2"]
         self.assertLess(max(idx[a] for a in p1), min(idx[a] for a in p2))
         self.assertLess(max(idx[a] for a in p2), idx["gw"])
@@ -279,7 +279,7 @@ class PlanTest(Env):
 
     def test_other_master_excluded_from_implicit_whole_fleet(self):
         names = orchestrate.implicit_targets(self.data, "REDACTED-HOST")
-        self.assertNotIn("REDACTED-HOST", names)
+        self.assertNotIn("other-master", names)
         self.assertIn("REDACTED-HOST", names)
 
 
@@ -560,7 +560,7 @@ class OutcomeTest(Env):
 
     def test_state_synced_to_peer_master_at_end(self):
         self.run_up(["l2"])
-        self.assertEqual(self.tr.synced, [("REDACTED-HOST", ["REDACTED-HOST"])])
+        self.assertEqual(self.tr.synced, [("REDACTED-HOST", ["other-master"])])
 
 
 class RebootTest(Env):
@@ -645,7 +645,7 @@ class CliTest(Env):
         rc, out, _ = self.main(["up", "--dry-run", "-l", "site=nice"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.tr.connects, 0)
-        for a in ("REDACTED-HOST", "l3", "omvn", "g2", "gw"):
+        for a in ("other-master", "l3", "omvn", "g2", "gw"):
             self.assertIn(a, out)
         self.assertNotIn("l2", out)
 
@@ -696,22 +696,22 @@ class CliTest(Env):
     def test_console_delegates_to_site_master_with_failover(self):
         env = self.env(FLEET_HOSTNAME="laptop")
         env.pop("FLEET_MASTER")
-        self.tr.master_up = {"REDACTED-HOST": False}
+        self.tr.master_up = {"other-master": False}
         rc, _, _ = self.main(["up", "-l", "l3"], env=env)       # l3 is in nice -> REDACTED-HOST first
-        self.assertEqual([m for m, _ in self.tr.on_master], ["REDACTED-HOST", "REDACTED-HOST"])
+        self.assertEqual([m for m, _ in self.tr.on_master], ["other-master", "REDACTED-HOST"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.tr.on_master[0][1][:2], ["up", "-l"])
         self.assertEqual(self.tr.calls, [])                    # the console itself never contacts a host
 
-    def test_console_dijon_and_off_site_prefer_REDACTED-HOST(self):
-        self.assertEqual(orchestrate.choose_masters(self.data, ["l2"]), ["REDACTED-HOST", "REDACTED-HOST"])
-        self.assertEqual(orchestrate.choose_masters(self.data, ["l3"]), ["REDACTED-HOST", "REDACTED-HOST"])
-        self.assertEqual(orchestrate.choose_masters(self.data, ["m1", "l3"]), ["REDACTED-HOST", "REDACTED-HOST"])
+    def test_console_dijon_and_off_site_prefer_redacted_host(self):
+        self.assertEqual(orchestrate.choose_masters(self.data, ["l2"]), ["REDACTED-HOST", "other-master"])
+        self.assertEqual(orchestrate.choose_masters(self.data, ["l3"]), ["other-master", "REDACTED-HOST"])
+        self.assertEqual(orchestrate.choose_masters(self.data, ["m1", "l3"]), ["REDACTED-HOST", "other-master"])
 
     def test_console_all_masters_down(self):
         env = self.env(FLEET_HOSTNAME="laptop")
         env.pop("FLEET_MASTER")
-        self.tr.master_up = {"REDACTED-HOST": False, "REDACTED-HOST": False}
+        self.tr.master_up = {"REDACTED-HOST": False, "other-master": False}
         rc, _, err = self.main(["up", "-l", "l2"], env=env)
         self.assertEqual(rc, 1)
         self.assertIn("master", err)
@@ -864,12 +864,12 @@ class SyncTest(unittest.TestCase):
             rs.chmod(0o700)
             data = inv.parse_yaml_subset(fleet_text())
             t = orchestrate.SshTransport(data, {"FLEET_RSYNC": str(rs), "FLEET_STATE_DIR": str(tmp / "s")})
-            self.assertTrue(t.sync("REDACTED-HOST", ["REDACTED-HOST"]))
+            self.assertTrue(t.sync("REDACTED-HOST", ["other-master"]))
             argv = log.read_text().split("\n")
             self.assertIn("--include=history-REDACTED-HOST.jsonl", argv)
             self.assertIn("--exclude=*", argv)
-            self.assertNotIn("--include=history-REDACTED-HOST.jsonl", argv)
-            self.assertIn("j@REDACTED-HOST:.local/state/fleet/", argv)
+            self.assertNotIn("--include=history-other-master.jsonl", argv)
+            self.assertIn("j@other-master:.local/state/fleet/", argv)
 
 
 class ReviewCliTest(Env):
@@ -1039,7 +1039,7 @@ class ReviewOrchestrateTest(Env):
         rep, rc = orch.run_up(["l2", "l3"], "t")
         self.assertEqual(rc, 1)
         self.assertTrue((self.st.run_dir(rep["run_id"]) / "report.json").is_file())
-        self.assertEqual(self.tr.synced, [("REDACTED-HOST", ["REDACTED-HOST"])])       # sync + purge still ran
+        self.assertEqual(self.tr.synced, [("REDACTED-HOST", ["other-master"])])       # sync + purge still ran
         self.assertTrue(any("notification" in line for line in orch.log_lines))
 
     def test_a_valid_failed_reply_to_reboot_is_returned_at_once(self):
@@ -1415,7 +1415,7 @@ class PackagesCliTest(Env):
     def test_no_selector_targets_every_eligible_host(self):
         rc, out, _ = self.main(["packages"])
         called = sorted(a for a, v, _ in self.tr.calls)
-        self.assertEqual(called, sorted(["REDACTED-HOST", "REDACTED-HOST", "l1", "l2", "l3", "m1", "g1", "g2", "gw", "px"]))
+        self.assertEqual(called, sorted(["REDACTED-HOST", "other-master", "l1", "l2", "l3", "m1", "g1", "g2", "gw", "px"]))
         st = dict((ln.split()[0], ln.split()[1]) for ln in out.splitlines())
         for alias in ("omvn", "ha1", "fw", "w1", "nok"):
             self.assertEqual(st[alias], "unsupported", alias)

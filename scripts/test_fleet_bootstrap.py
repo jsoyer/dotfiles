@@ -332,9 +332,10 @@ class BootstrapCauses(appliances.BootstrapBase):
         self.assertRegex(err, r"master REDACTED-HOST: no public key readable .*\(missing\)")
         self.assertRegex(
             err,
-            r"master REDACTED-HOST: the stored value is not an ssh-ed25519 public key \(malformed\)",
+            r"master other-master: the stored value is not an ssh-ed25519 public key \(malformed\)",
         )
         self.assertIn("public-key-REDACTED-HOST", err)
+        self.assertIn("public-key-other-master", err)
         self.assertNotIn("TOPSECRETMATERIAL", out + err)
         self.assertNotIn("op signin", err)
 
@@ -353,7 +354,7 @@ class BootstrapCauses(appliances.BootstrapBase):
             confirm=lambda alias: asked.append(alias) or True,
         )
         self.assertEqual(rc, 2)
-        self.assertIn("REDACTED-HOST: malformed", err)
+        self.assertIn("other-master: malformed", err)
         self.assertNotIn("TOPSECRETMATERIAL", out + err)
         self.assertEqual(asked, [])
         self.assertFalse([c for c in self.calls() if c.startswith("scp")])

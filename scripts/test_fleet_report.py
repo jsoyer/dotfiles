@@ -174,94 +174,94 @@ class StateTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "fleet"
-        self.REDACTED-HOST = fstate.State(self.root, "REDACTED-HOST")
-        self.REDACTED-HOST = fstate.State(self.root, "REDACTED-HOST")
+        self.master_a = fstate.State(self.root, "REDACTED-HOST")
+        self.master_b = fstate.State(self.root, "other-master")
 
     def _entry(self, host, status="updated", started="2026-10-30T20:00:00Z"):
         return {"host": host, "status": status, "reason": None, "packages": 1,
                 "reboot_required": False, "last_seen": None, "started": started, "ended": started}
 
     def test_files_are_private(self):
-        self.REDACTED-HOST.append_history("20261030T2000Z-REDACTED-HOST", self._entry("a"))
-        self.REDACTED-HOST.set_last_success("a", "2026-10-30T20:00:00Z")
-        self.REDACTED-HOST.add_hold("a", "why", "2026-12-01")
+        self.master_a.append_history("20261030T2000Z-REDACTED-HOST", self._entry("a"))
+        self.master_a.set_last_success("a", "2026-10-30T20:00:00Z")
+        self.master_a.add_hold("a", "why", "2026-12-01")
         for p in list(self.root.glob("*.json*")):
             self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p.name)
         self.assertEqual(stat.S_IMODE(self.root.stat().st_mode), 0o700)
 
     def test_history_merge_dedups_run_id_host(self):
         rid = "20261030T2000Z-REDACTED-HOST"
-        self.REDACTED-HOST.append_history(rid, self._entry("a"))
-        self.REDACTED-HOST.append_history(rid, self._entry("a"))  # duplicate
-        self.REDACTED-HOST.append_history("20261030T2100Z-REDACTED-HOST", self._entry("a"))
-        merged = self.REDACTED-HOST.history()
+        self.master_a.append_history(rid, self._entry("a"))
+        self.master_b.append_history(rid, self._entry("a"))  # duplicate
+        self.master_b.append_history("20261030T2100Z-other-master", self._entry("a"))
+        merged = self.master_a.history()
         self.assertEqual(len(merged), 2)
-        self.assertEqual({r["master"] for r in merged}, {"REDACTED-HOST", "REDACTED-HOST"})
+        self.assertEqual({r["master"] for r in merged}, {"REDACTED-HOST", "other-master"})
 
     def test_each_master_writes_only_its_own_files(self):
-        self.REDACTED-HOST.append_history("20261030T2000Z-REDACTED-HOST", self._entry("a"))
+        self.master_a.append_history("20261030T2000Z-REDACTED-HOST", self._entry("a"))
         self.assertTrue((self.root / "history-REDACTED-HOST.jsonl").exists())
-        self.assertFalse((self.root / "history-REDACTED-HOST.jsonl").exists())
+        self.assertFalse((self.root / "history-other-master.jsonl").exists())
 
     def test_retention_purges_history_and_runs_but_never_last_success(self):
         old = NOW - timedelta(days=40)
         old_id = old.strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST"
         new_id = (NOW - timedelta(days=2)).strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST"
-        self.REDACTED-HOST.append_history(old_id, self._entry("a", started=fstate.iso(old)))
-        self.REDACTED-HOST.append_history(new_id, self._entry("a", started=fstate.iso(NOW - timedelta(days=2))))
-        self.REDACTED-HOST.set_last_success("a", fstate.iso(old))
+        self.master_a.append_history(old_id, self._entry("a", started=fstate.iso(old)))
+        self.master_a.append_history(new_id, self._entry("a", started=fstate.iso(NOW - timedelta(days=2))))
+        self.master_a.set_last_success("a", fstate.iso(old))
         for rid in (old_id, new_id):
-            d = self.REDACTED-HOST.run_dir(rid)
+            d = self.master_a.run_dir(rid)
             (d / "raw").mkdir(parents=True, exist_ok=True)
             (d / "report.json").write_text("{}")
-        self.REDACTED-HOST.purge(NOW, days=31)
-        ids = {r["run_id"] for r in self.REDACTED-HOST.history()}
+        self.master_a.purge(NOW, days=31)
+        ids = {r["run_id"] for r in self.master_a.history()}
         self.assertEqual(ids, {new_id})
-        self.assertFalse(self.REDACTED-HOST.run_dir(old_id).exists())
-        self.assertTrue(self.REDACTED-HOST.run_dir(new_id).exists())
-        self.assertEqual(self.REDACTED-HOST.last_success()["a"], fstate.iso(old))
+        self.assertFalse(self.master_a.run_dir(old_id).exists())
+        self.assertTrue(self.master_a.run_dir(new_id).exists())
+        self.assertEqual(self.master_a.last_success()["a"], fstate.iso(old))
 
     def test_stale_alert_survives_history_purge_40_days(self):
         old = NOW - timedelta(days=40)
-        self.REDACTED-HOST.append_history(old.strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST",
+        self.master_a.append_history(old.strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST",
                                     self._entry("a", started=fstate.iso(old)))
-        self.REDACTED-HOST.set_last_success("a", fstate.iso(old))
-        self.REDACTED-HOST.purge(NOW, days=31)
-        self.assertEqual(self.REDACTED-HOST.history(), [])
-        stale = report.stale_hosts(self.REDACTED-HOST.last_success(), NOW, days=30)
+        self.master_a.set_last_success("a", fstate.iso(old))
+        self.master_a.purge(NOW, days=31)
+        self.assertEqual(self.master_a.history(), [])
+        stale = report.stale_hosts(self.master_a.last_success(), NOW, days=30)
         self.assertEqual([s[0] for s in stale], ["a"])
         self.assertGreaterEqual(stale[0][2], 40)
         fresh = report.stale_hosts({"a": fstate.iso(NOW - timedelta(days=3))}, NOW, days=30)
         self.assertEqual(fresh, [])
 
     def test_last_success_merge_keeps_latest(self):
-        self.REDACTED-HOST.set_last_success("a", "2026-10-01T00:00:00Z")
-        self.REDACTED-HOST.set_last_success("a", "2026-10-20T00:00:00Z")
-        self.assertEqual(self.REDACTED-HOST.last_success()["a"], "2026-10-20T00:00:00Z")
+        self.master_a.set_last_success("a", "2026-10-01T00:00:00Z")
+        self.master_a.set_last_success("a", "2026-10-20T00:00:00Z")
+        self.assertEqual(self.master_a.last_success()["a"], "2026-10-20T00:00:00Z")
 
     def test_hold_expiry_and_unhold_wins_across_masters(self):
-        self.REDACTED-HOST.add_hold("a", "maintenance", "2026-11-30")
-        self.assertIn("a", self.REDACTED-HOST.active_holds(NOW))
-        self.REDACTED-HOST.lift_hold("a")  # lift written by the OTHER master
-        self.assertNotIn("a", self.REDACTED-HOST.active_holds(NOW + timedelta(seconds=5)))
-        self.REDACTED-HOST.add_hold("b", "short", "2026-10-29")
-        self.assertNotIn("b", self.REDACTED-HOST.active_holds(NOW))  # expired
+        self.master_a.add_hold("a", "maintenance", "2026-11-30")
+        self.assertIn("a", self.master_a.active_holds(NOW))
+        self.master_b.lift_hold("a")  # lift written by the OTHER master
+        self.assertNotIn("a", self.master_a.active_holds(NOW + timedelta(seconds=5)))
+        self.master_a.add_hold("b", "short", "2026-10-29")
+        self.assertNotIn("b", self.master_a.active_holds(NOW))  # expired
 
     def test_new_hold_after_unhold_applies_again(self):
         t0 = datetime(2026, 10, 30, 10, 0, 0, tzinfo=timezone.utc)
         s = fstate.State(self.root, "REDACTED-HOST", now=lambda: t0)
         s.add_hold("a", "one", "2026-12-01")
-        s2 = fstate.State(self.root, "REDACTED-HOST", now=lambda: t0 + timedelta(minutes=1))
+        s2 = fstate.State(self.root, "other-master", now=lambda: t0 + timedelta(minutes=1))
         s2.lift_hold("a")
         s3 = fstate.State(self.root, "REDACTED-HOST", now=lambda: t0 + timedelta(minutes=2))
         s3.add_hold("a", "two", "2026-12-01")
         self.assertEqual(s3.active_holds(t0 + timedelta(minutes=3))["a"]["reason"], "two")
 
     def test_last_run_started(self):
-        self.assertIsNone(self.REDACTED-HOST.last_run_started())
-        self.REDACTED-HOST.append_history("20261001T0000Z-REDACTED-HOST", self._entry("a", started="2026-10-01T00:00:00Z"))
-        self.REDACTED-HOST.append_history("20261015T0000Z-REDACTED-HOST", self._entry("a", started="2026-10-15T00:00:00Z"))
-        self.assertEqual(self.REDACTED-HOST.last_run_started(), datetime(2026, 10, 15, tzinfo=timezone.utc))
+        self.assertIsNone(self.master_a.last_run_started())
+        self.master_a.append_history("20261001T0000Z-REDACTED-HOST", self._entry("a", started="2026-10-01T00:00:00Z"))
+        self.master_a.append_history("20261015T0000Z-REDACTED-HOST", self._entry("a", started="2026-10-15T00:00:00Z"))
+        self.assertEqual(self.master_a.last_run_started(), datetime(2026, 10, 15, tzinfo=timezone.utc))
 
 
 FLEET = """\
@@ -350,11 +350,11 @@ class ReportTest(unittest.TestCase):
 
     def test_latest_run_spans_masters(self):
         self._write()
-        other = fstate.State(self.root, "REDACTED-HOST")
-        rep = report.build_report("20261031T0100Z-REDACTED-HOST", "REDACTED-HOST", "", "2026-10-31T01:00:00Z",
+        other = fstate.State(self.root, "other-master")
+        rep = report.build_report("20261031T0100Z-other-master", "other-master", "", "2026-10-31T01:00:00Z",
                                   "2026-10-31T01:01:00Z", [])
         report.write_run(other, rep, {}, [])
-        self.assertEqual(report.latest_run(self.st)[0], "20261031T0100Z-REDACTED-HOST")
+        self.assertEqual(report.latest_run(self.st)[0], "20261031T0100Z-other-master")
 
     def test_host_logs_rejects_path_tricks(self):
         self._write()
