@@ -423,6 +423,38 @@ def scan_host_key(run: Runner, env: Dict[str, str], name: str, label: Optional[s
     raise BootstrapError("cannot read the ed25519 host key of %s (rc %d)" % (name, rc))
 
 
+def ssh_target(name: str, user: Optional[str], env: Dict[str, str]) -> List[str]:
+    """`ssh -G` argv for the target fleet connects to (same -F / identity as the real ssh calls)."""
+    argv = [env.get("FLEET_SSH", "ssh"), "-G"]
+    if env.get("FLEET_SSH_IDENTITY"):
+        argv += ["-i", env["FLEET_SSH_IDENTITY"], "-o", "IdentitiesOnly=yes"]
+    return argv + ["--", "%s@%s" % (user, name) if user else name]
+
+
+def resolve_ssh(name: str, user: Optional[str], run: Runner,
+                env: Dict[str, str]) -> Tuple[int, str]:
+    """(port, known_hosts name) ssh will use for ``user@name``; (22, name) when ``ssh -G`` fails."""
+    try:
+        rc, out, _ = run(ssh_target(name, user, env), 15)
+    except OSError:
+        return 22, name
+    if rc != 0:
+        return 22, name
+    port, alias = 22, None
+    for raw in out.splitlines():
+        key, _, value = raw.partition(" ")
+        value = value.strip()
+        if key == "port" and value.isdigit() and 0 < int(value) < 65536:
+            port = int(value)
+        elif key == "hostkeyalias" and value and value.lower() != "none":
+            alias = value.lower()
+    # OpenSSH: an alias is looked up as-is (any port); otherwise [name]:port for a non-22 port
+    label = alias or (name if port == 22 else "[%s]:%d" % (name, port))
+    if not HOSTKEY_LINE.fullmatch("%s ssh-ed25519 AAAA" % label):
+        return 22, name
+    return port, label
+
+
 def fingerprint(run: Runner, env: Dict[str, str], line: str, workdir: Path) -> str:
     path = workdir / "hostkey.pub"
     path.write_text(line.split(" ", 1)[1] + "\n", encoding="utf-8")
@@ -734,7 +766,8 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
             raise BootstrapError(msg)
         err.write("fleet bootstrap: %s\n" % msg)
 
-    host_key = scan_host_key(run, env, name)
+    port, label = resolve_ssh(name, args.user, run, env)   # ssh config's port + the known_hosts name ssh will look up
+    host_key = scan_host_key(run, env, name, label=label, port=port)
     known = workdir / "known_hosts"       # scratch: only the key shown below is trusted for this run
     known.write_text(host_key + "\n", encoding="utf-8")
     kh = Path(env.get("FLEET_KNOWN_HOSTS") or os.path.expanduser("~/.ssh/known_hosts"))
@@ -764,7 +797,8 @@ def _bootstrap(args: argparse.Namespace, env: Dict[str, str], run: Runner,
 
     _show(out, "host", "%s (%s, %s%s) -> %s" % (args.host, host["kind"], host["site"],
                                                 ", no-chezmoi: apt profile" if kind == "apt" else "", target))
-    _show(out, "host key to pin (check the fingerprint)", "%s\n%s" % (host_key, fp))
+    _show(out, "host key to pin (check the fingerprint)%s" % (" (port %d)" % port if port != 22 else ""),
+          "%s\n%s" % (host_key, fp))
     _show(out, "sudoers fragment -> %s" % SUDOERS_DEST, fragment)
     _show(out, "visudo -cf", ("OK: " if valid else "INVALID: ") + vmsg)
     _show(out, "authorized_keys lines (forced command)", "\n".join(keys) or "(none)")

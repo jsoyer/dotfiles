@@ -547,5 +547,44 @@ class SshCauses(appliances.BootstrapBase):
         self.assertNotIn("not found on the target", err)
 
 
+class NonStandardPort(appliances.BootstrapBase):
+    """A host whose sshd listens off 22 (ssh -G says so): scan, scratch known_hosts and pin follow it."""
+
+    def use_port(self, port):
+        wrapper = self.tmp / "ssh-g"
+        wrapper.write_text('#!/usr/bin/env bash\nif [ "$1" = -G ]; then echo "port %d"; exit 0; fi\n'
+                           'exec %s "$@"\n' % (port, self.fakes["ssh"]))
+        wrapper.chmod(0o755)
+        scan = self.tmp / "keyscan-port"
+        scan.write_text('#!/usr/bin/env bash\necho "keyscan $*" >> "$FAKE_LOG"\n'
+                        'case " $* " in *" -p %d "*) ;; *) exit 1 ;; esac\n'
+                        'echo "${@: -1} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyForTests"\n' % port)
+        scan.chmod(0o755)
+        return {"FLEET_SSH": str(wrapper), "FLEET_SSH_KEYSCAN": str(scan)}
+
+    def test_scan_and_pin_use_the_ssh_config_port(self):
+        env = self.use_port(42719)
+        rc, out, err = self.boot(["omv1", "--user", "fleetsvc", "--apply"], confirm=lambda a: True, env=env)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(any(c.startswith("keyscan") and "-p 42719" in c for c in self.calls()))
+        self.assertIn("[omv1]:42719 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyForTests",
+                      self.known_hosts.read_text())
+
+    def test_dry_run_shows_the_port(self):
+        rc, out, err = self.boot(["omv1", "--user", "fleetsvc"], env=self.use_port(42719))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("port 42719", out)
+        self.assertIn("[omv1]:42719 ssh-ed25519", out)
+
+    def test_port_22_is_unchanged(self):
+        rc, out, err = self.boot(["omv1", "--user", "fleetsvc", "--apply"], confirm=lambda a: True)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(any(c.startswith("keyscan") and " -p " in c for c in self.calls()))
+        self.assertNotIn("port ", out.split("host key to pin")[0])
+        self.assertIn("omv1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKeyForTests",
+                      self.known_hosts.read_text())
+        self.assertNotIn("[omv1]", self.known_hosts.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
