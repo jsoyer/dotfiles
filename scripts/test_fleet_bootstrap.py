@@ -586,5 +586,115 @@ class NonStandardPort(appliances.BootstrapBase):
         self.assertNotIn("[omv1]", self.known_hosts.read_text())
 
 
+class SudoRsTarget(appliances.BootstrapBase):
+    """sudo-rs has no `requiretty`: its visudo rejects `Defaults:u !requiretty`."""
+
+    @staticmethod
+    def fragment(out):
+        return out.split("--- sudoers fragment", 1)[1].split("--- visudo", 1)[0].split("\n", 1)[1]
+
+    def sha_in_script(self, out):
+        import re
+        import hashlib
+        frag = self.fragment(out).strip("\n") + "\n"
+        frag = frag[frag.index("#"):]
+        self.assertIn(hashlib.sha256(frag.encode()).hexdigest(), out)
+
+    def test_cargo_visudo_path_means_sudo_rs_no_requiretty(self):
+        rc, out, err = self.boot(["omv1", "--user", "ubuntu"], env={
+            "FAKE_CANON": "/usr/sbin/visudo=/usr/lib/cargo/bin/visudo"})
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("requiretty", self.fragment(out))
+        self.assertIn("sudoers variant: sudo-rs", out)
+        self.assertIn("NOPASSWD:", self.fragment(out))
+        self.sha_in_script(out)
+
+    def test_version_banner_naming_sudo_rs_is_detected(self):
+        rc, out, err = self.boot(["omv1", "--user", "ubuntu"], env={"FAKE_VISUDO_VERSION": "visudo-rs 0.2.3 (sudo-rs)"})
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("requiretty", out.split("--- visudo", 1)[0].split("--- sudoers fragment", 1)[1])
+        self.sha_in_script(out)
+
+    def test_classic_sudo_keeps_the_line(self):
+        rc, out, err = self.boot(["omv1", "--user", "ubuntu"], env={"FAKE_VISUDO_VERSION": "Sudo version 1.9.15"})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Defaults:ubuntu !requiretty", self.fragment(out))
+        self.assertIn("sudoers variant: classic sudo", out)
+        self.sha_in_script(out)
+
+    def test_other_lines_identical_between_variants(self):
+        paths = {"omv-upgrade": "/usr/sbin/omv-upgrade", "systemctl": "/usr/bin/systemctl"}
+        classic = bootstrap.render_sudoers("omv", "u", paths).splitlines()
+        rs = bootstrap.render_sudoers("omv", "u", paths, sudo_rs=True).splitlines()
+        self.assertEqual([ln for ln in classic if "requiretty" not in ln], rs)
+
+    def test_probe_is_read_only(self):
+        self.boot(["omv1", "--user", "ubuntu"])
+        probes = [c for c in self.calls() if c.startswith("ssh ") and c.endswith("--version")]
+        self.assertEqual(len(probes), 1)
+        self.assertNotIn(" sudo ", probes[0])
+
+
+class ApplyScriptCleanup(unittest.TestCase):
+    STAGES = ("/usr/local/libexec/.fleet-agent.new", "/usr/local/libexec/.fleet-apt-upgrade.new",
+              "/etc/sudoers.d/.fleet-agent.new")
+
+    def script(self, kind="omv"):
+        paths = {"visudo": "/usr/sbin/visudo", "rw": "/usr/local/bin/rw", "ro": "/usr/local/bin/ro"}
+        return bootstrap.apply_script(kind, ["m1"], paths, "a" * 64, "b" * 64, "c" * 64 if kind == "apt" else None)
+
+    def test_cleanup_runs_at_start_and_on_exit_for_every_kind(self):
+        for kind in ("omv", "pikvm", "apt"):
+            script = self.script(kind)
+            self.assertIn("set -eu", script)
+            self.assertIn("cleanup() { $SUDO rm -f -- %s" % " ".join(self.STAGES), script, kind)
+            lines = script.splitlines()
+            self.assertEqual(lines.count("cleanup"), 1, kind)                       # at start
+            self.assertLess(lines.index("cleanup"), next(i for i, ln in enumerate(lines) if "install -o root" in ln))
+            self.assertTrue(any(ln.startswith("trap ") and "EXIT" in ln for ln in lines), kind)
+
+    def test_cleanup_precedes_ro_restore_on_pikvm(self):
+        script = self.script("pikvm")
+        self.assertLess(script.index("trap - EXIT; cleanup;"), script.index('$SUDO "$RO"'))
+
+    def test_failed_visudo_removes_staged_files_and_keeps_live_ones(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fake = root / "bin"
+            fake.mkdir()
+            log = root / "log"
+            for name, body in (("sudo", 'shift; exec "$@"\n'),
+                               ("visudo", "exit 1\n"),
+                               ("install", 'for a; do :; done; echo staged > "$a"\n'),
+                               ("sha256sum", 'echo "$SHA  $1"\n'),
+                               ("rm", 'echo "rm $*" >> "%s"\n/bin/rm "$@"\n' % log)):
+                (fake / name).write_text("#!/bin/sh\n" + body)
+                (fake / name).chmod(0o755)
+            script = root / "apply.sh"
+            text = self.script("omv")
+            text = text.replace(self.STAGES[0], str(root / ".fleet-agent.new"))
+            text = text.replace(self.STAGES[2], str(root / ".sudoers.new"))
+            text = text.replace("/usr/local/libexec/.fleet-apt-upgrade.new", str(root / ".apt.new"))
+            text = text.replace("/usr/sbin/visudo", str(fake / "visudo"))
+            text = text.replace("install -d -o root -g root -m 0755 /usr/local/libexec", "true")
+            (root / "fleet-agent").write_text("x")
+            (root / "fleet-sudoers").write_text("x")
+            script.write_text(text)
+            env = {"PATH": "%s:%s" % (fake, os.environ["PATH"]), "SHA": "a" * 64, "HOME": str(root)}
+            # sha256sum fake answers the agent sha first, sudoers sha second: make it per-file
+            (fake / "sha256sum").write_text('#!/bin/sh\ncase "$1" in *fleet-agent*) echo "%s  $1";; *) echo "%s  $1";; esac\n'
+                                           % ("a" * 64, "b" * 64))
+            (root / "live").write_text("live")
+            proc = subprocess.run(["sh", str(script)], env=env, cwd=str(root), capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((root / ".fleet-agent.new").exists(), proc.stderr)
+            self.assertFalse((root / ".sudoers.new").exists(), proc.stderr)
+            self.assertIn("rm -f --", log.read_text())
+            self.assertEqual((root / "live").read_text(), "live")
+            self.assertFalse((root / ".ssh" / "authorized_keys").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

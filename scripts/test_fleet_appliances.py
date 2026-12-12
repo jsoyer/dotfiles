@@ -1296,6 +1296,8 @@ case "$last" in
       echo "OK $p $canon"
     done
     [ -n "${FAKE_VERIFY_GARBAGE:-}" ] && echo "$FAKE_VERIFY_GARBAGE" ;;
+  *" --version")
+    echo "${FAKE_VISUDO_VERSION:-}" ;;
   *"command -v "*)
     name="${last##* command -v }"
     case "$name" in
@@ -1594,7 +1596,7 @@ class BootstrapFlow(BootstrapBase):
             self.assertEqual(subprocess.run(["sh", "-n", str(p)]).returncode, 0)
         omv = bootstrap.apply_script("omv", ["REDACTED-HOST"], {"visudo": "/usr/sbin/visudo"}, SHA_A, SHA_S)
         self.assertNotIn("RW", omv)
-        self.assertNotIn("\ntrap ", omv)
+        self.assertNotIn("restore_ro", omv)     # the only trap on omv is the staged-file cleanup
 
     def test_apply_script_refuses_unsafe_master_names(self):
         with self.assertRaises(bootstrap.BootstrapError):
@@ -1970,8 +1972,9 @@ class BootstrapFlow(BootstrapBase):
             bootstrap.apply_script("omv", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64, "c" * 64)
         with self.assertRaises(bootstrap.BootstrapError):
             bootstrap.apply_script("apt", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64, "nothex")
-        self.assertNotIn("fleet-apt-upgrade",
-                         bootstrap.apply_script("omv", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64))
+        omv = bootstrap.apply_script("omv", [], {"visudo": "/usr/sbin/visudo"}, "a" * 64, "b" * 64)
+        self.assertNotIn("fleet-apt-upgrade ", omv.replace(bootstrap.APT_HELPER_STAGE, ""))  # only the cleanup names it
+        self.assertNotIn("install -o root -g root -m 0755 \"$D/fleet-apt-upgrade\"", omv)
 
     def test_missing_helper_script_is_refused(self):
         (self.tmp / "fleet-apt-upgrade.sh").unlink()
