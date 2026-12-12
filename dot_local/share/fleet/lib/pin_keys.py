@@ -108,42 +108,10 @@ def known_hosts_lock(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
-def ssh_target(name: str, user: Optional[str], env: Dict[str, str]) -> List[str]:
-    """`ssh -G` argv for the target fleet connects to (same -F / identity as the real ssh calls)."""
-    argv = [env.get("FLEET_SSH", "ssh"), "-G"]
-    if env.get("FLEET_SSH_IDENTITY"):
-        argv += ["-i", env["FLEET_SSH_IDENTITY"], "-o", "IdentitiesOnly=yes"]
-    return argv + ["--", "%s@%s" % (user, name) if user else name]
-
-
-def resolve_ssh(name: str, user: Optional[str], run: bootstrap.Runner,
-                env: Dict[str, str]) -> Tuple[int, str]:
-    """(port, known_hosts name) ssh will use for ``user@name``; (22, name) when ``ssh -G`` fails."""
-    try:
-        rc, out, _ = run(ssh_target(name, user, env), 15)
-    except OSError:
-        return 22, name
-    if rc != 0:
-        return 22, name
-    port, alias = 22, None
-    for raw in out.splitlines():
-        key, _, value = raw.partition(" ")
-        value = value.strip()
-        if key == "port" and value.isdigit() and 0 < int(value) < 65536:
-            port = int(value)
-        elif key == "hostkeyalias" and value and value.lower() != "none":
-            alias = value.lower()
-    # OpenSSH: an alias is looked up as-is (any port); otherwise [name]:port for a non-22 port
-    label = alias or (name if port == 22 else "[%s]:%d" % (name, port))
-    if not bootstrap.HOSTKEY_LINE.fullmatch("%s ssh-ed25519 AAAA" % label):
-        return 22, name
-    return port, label
-
-
 def pin_one(name: str, peers: Dict[str, Any], kh: Path, run: bootstrap.Runner,
             env: Dict[str, str], user: Optional[str] = None) -> Tuple[str, str]:
     """(status, detail) for one host. status: pinned known offline mismatch failed."""
-    port, label = resolve_ssh(name, user, run, env)
+    port, label = bootstrap.resolve_ssh(name, user, run, env)
     entries = bootstrap.known_entries(kh, label, run, env)
     has_ed = any(t == KEYTYPE for t, _ in entries)
     if entries and not has_ed:
