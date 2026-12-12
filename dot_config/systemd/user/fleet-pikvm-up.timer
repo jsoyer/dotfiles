@@ -1,0 +1,12 @@
+[Unit]
+Description=fleet PiKVM update - Saturday night (NOT enabled by default: enable on ONE master)
+
+[Timer]
+OnCalendar=Sat *-*-* 03:00:00
+RandomizedDelaySec=10min
+# A missed night is skipped: the PiKVM reboots, never run this in the daytime.
+Persistent=false
+Unit=fleet-pikvm-up.service
+
+[Install]
+WantedBy=timers.target

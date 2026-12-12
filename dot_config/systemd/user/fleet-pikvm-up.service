@@ -1,0 +1,20 @@
+[Unit]
+Description=fleet PiKVM update (fleet up -l kind=pikvm; cloudflared first, pikvm-update last, the PiKVM reboots)
+ConditionPathExists=%h/.local/bin/fleet-pikvm-up
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/fleet-pikvm-up
+# agent update timeout for pikvm is 20 min by default (fleet.yml timeouts.pikvm); the run lock,
+# `fleet hold` and the Telegram summary are handled by `fleet up` itself.
+TimeoutStartSec=2h
+Environment="PATH=%h/.local/bin:%h/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin"
+# Optional, outside the repo (no secret is stored in this unit): FLEET_TELEGRAM_TOKEN /
+# FLEET_TELEGRAM_CHAT_ID / FLEET_TELEGRAM_THREAD_ID,
+# or the 1Password session for `op read`. The leading "-" makes a missing file harmless.
+EnvironmentFile=-%h/.config/fleet/env
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fleet-pikvm-up

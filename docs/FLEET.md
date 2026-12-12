@@ -369,7 +369,7 @@ anything else exits 1 with `fleet-agent: refused` and is logged):
 | Verb | Effect |
 |------|--------|
 | `check` | Read-only: pending packages, health, conflicts, reboot state. Proxmox: includes `vm:` lines when `qm list` is allowed. |
-| `update` | Starts a detached update (`systemd-run --user`, `nohup` fallback) and returns `started` + job id. Kind-specific branches: OMV (`omv-upgrade`), PiKVM (`rw` window, `pikvm-update`, cloudflared with rollback), generic (`sudo -n /usr/local/libexec/fleet-apt-upgrade` when that bootstrap helper exists, otherwise `sysup`). |
+| `update` | Starts a detached update (`systemd-run --user`, `nohup` fallback) and returns `started` + job id. Kind-specific branches: OMV (`omv-upgrade`), PiKVM (`rw` window, cloudflared with rollback, then `pikvm-update` last because it reboots), generic (`sudo -n /usr/local/libexec/fleet-apt-upgrade` when that bootstrap helper exists, otherwise `sysup`). |
 | `reboot-status` | Is a reboot required (needs-restarting, `reboot-required`, newer kernel). |
 | `reboot` | Reboots only if required (exact sudoers command). |
 | `report` | Final or current state of the last update job, from disk. |
@@ -560,7 +560,7 @@ Macs, Windows PCs and hosts without the fleet agent cannot be polled by `fleet p
 | Run id | `YYYYMMDDTHHMMZ-<master>` |
 | Agent on target | `/usr/local/libexec/fleet-agent`; state `~/.local/state/fleet-agent/` (jobs, lock, `cloudflared.old`); logs in journald (`fleet-agent` tag), `/var/log/fleet-agent.log` on macOS |
 | Sudoers | `/etc/sudoers.d/sysup` (chezmoi, Linux), `/etc/sudoers.d/fleet-agent` (bootstrap: OMV, PiKVM, hosts tagged `no-chezmoi`) |
-| Timer | `~/.config/systemd/user/fleet-reminder.{service,timer}`; optional env file `~/.config/fleet/env` |
+| Timers | `~/.config/systemd/user/fleet-reminder.{service,timer}`, `fleet-pikvm-up.{service,timer}` (not enabled by default); optional env file `~/.config/fleet/env` |
 
 Each master writes only its own `*-<master>` files and syncs them to the other by
 rsync (`FLEET_SYNC=0` disables); the other master's copies are merged at read time.
@@ -610,6 +610,64 @@ The token lives on every host that notifies. Compromised host or exposed token:
 
 Until step 3 is done, sends fail with 401: fleet messages stay in `telegram-queue/` (transient,
 resent in order once the token is valid), shell alerts go to the journal.
+
+## Scheduled PiKVM updates
+
+`fleet-pikvm-up.timer` (user unit next to `fleet-reminder.*`, shipped by chezmoi but **never
+enabled automatically**) runs `fleet up -l kind=pikvm` every Saturday at about 03:00 local
+(`OnCalendar=Sat *-*-* 03:00:00`, up to 10 min of random delay, `Persistent=false`: a night
+the master was off is skipped, never run in the daytime because the PiKVM reboots).
+
+It goes through `~/.local/bin/fleet-pikvm-up`, a wrapper around the normal `fleet up`, so:
+
+- the run lock applies (another run in progress: exit 3, nothing is updated, an alert is sent);
+- `fleet hold pikvm --reason R --until D` is honoured (the host is reported `held`);
+- `fleet up` never asks a question for a non-critical host (only `--critical` hosts prompt),
+  so no TTY and no extra flag are needed; critical hosts are skipped without `--critical`;
+- the usual Telegram run summary is sent (success or failure, with the reason per host); if
+  the run fails to start or ends in error, the wrapper also sends an `agent-alert`
+  (category `fleet`, the same backend-agnostic helper as `chezmoi-autoupdate`).
+
+Enable on ONE master only (penelope), never on both:
+
+```bash
+systemctl --user enable --now fleet-pikvm-up.timer     # enable
+systemctl --user list-timers fleet-pikvm-up.timer      # next run
+systemctl --user disable --now fleet-pikvm-up.timer    # disable
+systemctl --user start fleet-pikvm-up.service          # run it now (reboots the PiKVM)
+```
+
+Order on the PiKVM (agent `update`, one `rw` window): cloudflared update first (with its
+`/ready` check and automatic rollback), then `pikvm-update` LAST because it reboots the
+PiKVM at its end (no `--no-reboot` flag is documented in this repo, so the reboot is treated
+as expected). Right before `pikvm-update` the agent job writes a `reboot-expected` marker
+(boot id + time) in its job directory. The reboot kills the job and the SSH session; the
+master keeps polling `report`. Once the boot id has changed, the agent answers `running`
+(`post_reboot_verifying`) until `kvmd` is active and the cloudflared tunnel answers `/ready`,
+then a final `updated` (`rebooted_after_pikvm_update`). Not healthy after 15 minutes
+(`FLEET_AGENT_POSTBOOT_SECS`): `failed` with `kvmd_inactive_after_reboot` or
+`cloudflared_tunnel_down_after_reboot`. A job that died without a boot change is still
+`failed job_died`. The master's own bound is the PiKVM update timeout (20 min by default,
+`timeouts.pikvm`): after it, `timeout`. If `pikvm-update` returns without rebooting, `kvmd` is
+checked in the job (exit 45). The agent change reaches the PiKVM only with `fleet bootstrap`
+(sudoers/ACL fragments are unchanged).
+
+Agent exit codes (reason in the report): 40 `rw_failed`, 41 `pikvm_update_failed`,
+42 `cloudflared_update_failed`, 43 `cloudflared_tunnel_down_restored` (old binary back),
+44 `cloudflared_tunnel_down_restore_by_hand` (copy in
+`~/.local/state/fleet-agent/cloudflared.old`), 45 `kvmd_inactive`, 127 tools missing. Wrapper
+exit codes: those of `fleet up` (0 ok, 1 a host failed, 2 inventory/selector error, 3 another
+run in progress, 127 `fleet` missing).
+
+Rollback: cloudflared is restored automatically (as root) when the tunnel does not come back.
+`pikvm-update` has no rollback: restore from the PiKVM web UI/console or reinstall; put the
+host on hold before a risky release.
+
+If the Cloudflare tunnel breaks, the PiKVM is still reachable over Tailscale: the fleet
+always connects through the tailnet (`tailnet_name`), never through the tunnel. Check with
+`fleet check <pikvm>`; on the PiKVM `curl -fsS http://127.0.0.1:20241/ready` and
+`journalctl -u cloudflared`; restore with `cp ~/.local/state/fleet-agent/cloudflared.old
+/usr/local/bin/cloudflared && systemctl restart cloudflared` (in an `rw` window).
 
 ## Key revocation
 
@@ -684,6 +742,7 @@ Nothing below has been done by the code.
 - [ ] Deploy the critical-services list: create `~/.config/fleet-agent/critical-services`
       on each target (nothing deploys it from `fleet.yml` yet; PiKVM wants `kvmd`, `cloudflared`).
 - [ ] Bootstrap OMV (x3) and PiKVM, then set their `ssh_user` in `fleet.yml`.
+- [ ] Enable the PiKVM timer on penelope only (after `fleet bootstrap` refreshed the agent): `systemctl --user enable --now fleet-pikvm-up.timer`
 - [ ] Enable the reminder timer: `systemctl --user enable --now fleet-reminder.timer`
       (and `~/.config/fleet/env` with `FLEET_TELEGRAM_*` if the secrets are not read through `op`).
 - [ ] First live runs: `fleet ping`, `fleet check <canary>`, `fleet up --dry-run`,
@@ -708,7 +767,7 @@ Nothing below has been done by the code.
   A real list needs an agent verb (not planned) or stays generic.
 - Master-to-master `rsync` needs a dedicated key (the agent's forced command refuses
   rsync); until then the sync fails and is logged, retried by the next run.
-- The reminder timer is not enabled by default.
+- The reminder timer and the PiKVM timer (`fleet-pikvm-up.timer`, see Scheduled PiKVM updates) are not enabled by default.
 - OPNsense: pending updates are treated as `minor` even when the box is in the
   `upgrade` state, to be confirmed on the real box (firmware endpoints are named
   constants). Major releases are never applied. Home Assistant Core failure is

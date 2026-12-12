@@ -100,7 +100,7 @@ TAB="$(printf '\t')"
 
 # Environment variables handed to the detached job (systemd --user units do not
 # inherit the caller's environment).
-PASSTHROUGH_VARS="PATH FLEET_AGENT_STATE_DIR FLEET_AGENT_LOCK_DIR FLEET_AGENT_SYSUP FLEET_AGENT_APT_HELPER FLEET_AGENT_ETC_DIR FLEET_AGENT_CRITICAL_FILE FLEET_AGENT_REBOOT_FLAG FLEET_AGENT_MODULES_DIR FLEET_AGENT_POWER_DIR FLEET_AGENT_OS_RELEASE FLEET_AGENT_HOST FLEET_AGENT_PKGMGR FLEET_AGENT_KERNEL FLEET_AGENT_LOG_FILE FLEET_AGENT_REBOOT_DELAY FLEET_AGENT_TEST FLEET_AGENT_KIND FLEET_AGENT_CF_BIN FLEET_AGENT_CF_READY_URL FLEET_AGENT_CF_TRIES FLEET_AGENT_CF_SLEEP FLEET_AGENT_CONF_DIR FLEET_AGENT_PULL_DAYS FLEET_AGENT_PULL_JOB FLEET_AGENT_SWUPDATE_DOMAIN"
+PASSTHROUGH_VARS="PATH FLEET_AGENT_STATE_DIR FLEET_AGENT_LOCK_DIR FLEET_AGENT_SYSUP FLEET_AGENT_APT_HELPER FLEET_AGENT_ETC_DIR FLEET_AGENT_CRITICAL_FILE FLEET_AGENT_REBOOT_FLAG FLEET_AGENT_MODULES_DIR FLEET_AGENT_POWER_DIR FLEET_AGENT_OS_RELEASE FLEET_AGENT_HOST FLEET_AGENT_PKGMGR FLEET_AGENT_KERNEL FLEET_AGENT_LOG_FILE FLEET_AGENT_REBOOT_DELAY FLEET_AGENT_TEST FLEET_AGENT_KIND FLEET_AGENT_CF_BIN FLEET_AGENT_CF_READY_URL FLEET_AGENT_CF_TRIES FLEET_AGENT_CF_SLEEP FLEET_AGENT_BOOT_ID FLEET_AGENT_POSTBOOT_SECS FLEET_AGENT_CONF_DIR FLEET_AGENT_PULL_DAYS FLEET_AGENT_PULL_JOB FLEET_AGENT_SWUPDATE_DOMAIN"
 
 # ---------------------------------------------------------------- utilities
 
@@ -733,12 +733,26 @@ pikvm_cloudflared() {
   return 44
 }
 
+# boot_id: identifies the current boot (changes after a reboot); empty when unreadable.
+boot_id() { printf '%s' "${FLEET_AGENT_BOOT_ID:-$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)}"; }
+
+# kvmd_active: kvmd runs (true too when systemctl is missing: nothing to judge).
+kvmd_active() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  systemctl is-active --quiet kvmd 2>/dev/null
+}
+
 # PiKVM: ONE rw window; `ro` is guaranteed by the EXIT trap, even on failure or
-# a signal. Exit codes: 40 rw failed, 41 pikvm-update failed, 42 cloudflared
+# a signal. `pikvm-update` REBOOTS the PiKVM at its end, so it runs LAST: cloudflared
+# (with its /ready check and rollback) comes first. Right before pikvm-update the job
+# leaves a `reboot-expected` marker (boot id + epoch) in its job dir: the reboot kills
+# this job and `report` then verifies kvmd and the tunnel after the boot
+# (report_after_pikvm_reboot). If pikvm-update returns (no reboot), kvmd is checked here.
+# Exit codes: 40 rw failed, 41 pikvm-update failed, 42 cloudflared
 # update failed, 43 tunnel down (old binary restored), 44 tunnel down (restore by
-# hand), 45 kvmd inactive.
+# hand), 45 kvmd inactive. $1 = job dir (optional, for the marker).
 update_pikvm() {
-  local rw ro pk
+  local rw ro pk jobdir="${1:-}"
   rw="$(tool_path rw)"; ro="$(tool_path ro)"; pk="$(tool_path pikvm-update)"
   if [ -z "$rw" ] || [ -z "$ro" ] || [ -z "$pk" ]; then echo "pikvm tools (rw, ro, pikvm-update) not found"; return 127; fi
   (
@@ -747,9 +761,17 @@ update_pikvm() {
     # EXIT still guarantee `ro` for every catchable termination.
     trap 'exit 143' TERM INT HUP
     as_root "$rw" || { echo "rw failed"; exit 40; }
-    as_root "$pk" || { echo "pikvm-update failed"; exit 41; }
     pikvm_cloudflared || exit $?
-    if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet kvmd 2>/dev/null; then
+    if [ -n "$jobdir" ] && [ -d "$jobdir" ]; then
+      printf '%s\n%s\n' "$(boot_id)" "$(date +%s)" >"$jobdir/reboot-expected"
+    fi
+    echo "running pikvm-update last: the PiKVM reboots at its end"
+    if ! as_root "$pk"; then
+      [ -z "$jobdir" ] || rm -f "$jobdir/reboot-expected"
+      echo "pikvm-update failed"; exit 41
+    fi
+    [ -z "$jobdir" ] || rm -f "$jobdir/reboot-expected"
+    if ! kvmd_active; then
       echo "kvmd is not active"; exit 45
     fi
     exit 0
@@ -760,7 +782,7 @@ update_pikvm() {
 run_update_tool() {
   case "$(agent_kind)" in
     omv) update_omv >"$1" 2>&1 </dev/null ;;
-    pikvm) update_pikvm >"$1" 2>&1 </dev/null ;;
+    pikvm) pk_jobdir="$(dirname "$1")"; update_pikvm "$pk_jobdir" >"$1" 2>&1 </dev/null ;;
     *)
       # generic and proxmox. A host without chezmoi (fleet bootstrap, tag no-chezmoi) has the
       # root-owned apt helper: exact sudoers command, no argument. Otherwise sysup (chezmoi),
@@ -1048,6 +1070,47 @@ emit_stored_report() {
   sed -e 's/"verb":"update"/"verb":"report"/' -e "s/}$/${suffix}}/" "$1"
 }
 
+# report_after_pikvm_reboot <jobdir> <job>: the job of a PiKVM died AFTER its
+# `reboot-expected` marker and the boot id changed: pikvm-update rebooted the host, the
+# normal end of the run. Verify kvmd and (if installed) the cloudflared tunnel with
+# single-shot checks (no sleep: the master polls). Healthy: final `updated`. Not healthy
+# yet: `running` (post_reboot_verifying) until FLEET_AGENT_POSTBOOT_SECS (default 900)
+# after the marker, then `failed`. Returns 1, printing nothing, when this is not that case.
+report_after_pikvm_reboot() {
+  local jobdir="$1" job="$2" marker="$1/reboot-expected" mboot mepoch cur age limit cf why=""
+  [ "$(agent_kind)" = pikvm ] && [ -f "$marker" ] || return 1
+  { read -r mboot; read -r mepoch; } <"$marker"
+  cur="$(boot_id)"
+  { [ -n "$cur" ] && [ "$cur" != "$mboot" ]; } || return 1
+  case "$mepoch" in *[!0-9]*|"") mepoch="$(date +%s)" ;; esac
+  limit="${FLEET_AGENT_POSTBOOT_SECS:-900}"
+  case "$limit" in *[!0-9]*|"") limit=900 ;; esac
+  age=$(( $(date +%s) - mepoch ))
+  cf="${FLEET_AGENT_CF_BIN:-/usr/local/bin/cloudflared}"
+  if ! kvmd_active; then why="kvmd_inactive_after_reboot"
+  elif [ -x "$cf" ] && ! FLEET_AGENT_CF_TRIES=1 cloudflared_ready; then why="cloudflared_tunnel_down_after_reboot"
+  fi
+  V_job="$job"
+  V_started="$(cat "$jobdir/started" 2>/dev/null || now)"
+  V_log_tail="$(tail_of "$jobdir/sysup.log")"
+  if [ -z "$why" ]; then
+    V_status="updated"; V_reason="rebooted_after_pikvm_update"; V_ended="$(now)"
+    write_state "$jobdir"
+    date +%s >"$STATE_DIR/last-success" 2>/dev/null
+    emit report
+    exit 0
+  fi
+  if [ "$age" -lt "$limit" ]; then
+    V_status="running"; V_reason="post_reboot_verifying"
+    emit report
+    exit 0
+  fi
+  V_status="failed"; V_reason="$why"; V_ended="$(now)"
+  write_state "$jobdir"
+  emit report
+  exit 2
+}
+
 verb_report() {
   local job jobdir state status
   reset_fields
@@ -1062,6 +1125,7 @@ verb_report() {
   case "$status" in
     started|running)
       if ! lock_holder_alive; then
+        report_after_pikvm_reboot "$jobdir" "$job"
         # The job died without writing a final state (killed, host rebooted).
         V_job="$job"; V_status="failed"; V_reason="job_died"
         V_started="$(cat "$jobdir/started" 2>/dev/null || now)"

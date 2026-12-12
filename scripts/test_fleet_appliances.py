@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -142,8 +143,8 @@ class AgentAppliance(unittest.TestCase):
         final = self.pk()
         self.assertEqual(final["status"], "failed")
         self.assertEqual(final["reason"], "pikvm_update_failed")
-        self.assertEqual(self.order(), ["rw", "pikvm-update", "ro"])      # ONE rw window, ro last
-        self.assertNotIn("cloudflared-update", self.order())
+        # ONE rw window, ro last; pikvm-update is LAST (it reboots): cloudflared comes before it
+        self.assertEqual(self.order(), ["rw", "curl", "cloudflared-update", "pikvm-update", "ro"])
 
     def test_pikvm_rw_failure_still_calls_ro(self):
         self._pikvm(rw_rc=1)
@@ -156,7 +157,7 @@ class AgentAppliance(unittest.TestCase):
         final = self.pk()
         self.assertEqual(final["status"], "updated", final)
         # the curl is the tunnel health probe made BEFORE the update (A3)
-        self.assertEqual(self.order(), ["rw", "pikvm-update", "curl", "cloudflared-update", "ro"])
+        self.assertEqual(self.order(), ["rw", "curl", "cloudflared-update", "pikvm-update", "ro"])
         self.assertNotIn("restart cloudflared", self.sb.read("calls.log"))   # version unchanged
 
     def test_pikvm_cloudflared_version_change_restarts_and_checks_tunnel(self):
@@ -244,6 +245,87 @@ class AgentAppliance(unittest.TestCase):
         final = self.pk()
         self.assertEqual(final["reason"], "kvmd_inactive")
         self.assertEqual(self.order()[-1], "ro")
+
+    # ---- pikvm-update reboots the PiKVM at its end: it must run LAST, the master verifies after
+    def _reboot_on_update(self):
+        """pikvm-update stub that simulates the reboot: it kills the whole job (its ancestors up to
+        the lock holder), like the host going down, without printing a final state."""
+        _stub(self.sb, "pikvm-update",
+              'echo "pikvm-update" >> "$STUB_DIR/order.log"\n'
+              'lp=$(cat "$STUB_LOCK_PID"); p=$PPID; list=""\n'
+              'while [ -n "$p" ] && [ "$p" != 1 ]; do list="$list $p"; [ "$p" = "$lp" ] && break\n'
+              '  p=$(ps -o ppid= -p "$p" | tr -d " "); done\n'
+              'kill -9 $list $$\n')
+
+    def _start_and_die(self, boot="boot-A"):
+        self._pikvm()
+        self._reboot_on_update()
+        env = dict(self.base_env, FLEET_AGENT_CF_TRIES="1", FLEET_AGENT_CF_SLEEP="0",
+                   FLEET_AGENT_CF_READY_URL="http://127.0.0.1:1/ready", FLEET_AGENT_BOOT_ID=boot,
+                   STUB_LOCK_PID=str(self.sb.state / "update.lock" / "pid"))
+        proc = self.sb.run("update", env)
+        self.assertEqual(self.sb.json_of(proc)["status"], "started", proc.stderr)
+        for _ in range(100):                     # wait for the simulated reboot to kill the job
+            if "pikvm-update" in self.sb.read("order.log"):
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        return env
+
+    def test_reboot_cloudflared_is_updated_before_pikvm_update_and_marker_left(self):
+        self._start_and_die()
+        self.assertEqual(self.order(), ["rw", "curl", "cloudflared-update", "pikvm-update"])
+        jobs = list((self.sb.state / "jobs").iterdir())
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue((jobs[0] / "reboot-expected").exists())
+
+    def test_reboot_session_drop_then_healthy_boot_is_updated_not_job_died(self):
+        env = self._start_and_die("boot-A")
+        env.update(FLEET_AGENT_BOOT_ID="boot-B", FLEET_AGENT_CF_READY_URL="http://127.0.0.1:1/ready")
+        proc = self.sb.run("report", env)
+        data = self.sb.json_of(proc)
+        self.assertEqual(data["status"], "updated", data)
+        self.assertEqual(data["reason"], "rebooted_after_pikvm_update")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(self.sb.json_of(self.sb.run("report", env))["status"], "updated")  # final, stable
+
+    def test_reboot_without_new_boot_is_still_job_died(self):
+        env = self._start_and_die("boot-A")
+        data = self.sb.json_of(self.sb.run("report", env))      # same boot id: nothing rebooted
+        self.assertEqual((data["status"], data["reason"]), ("failed", "job_died"))
+
+    def test_reboot_kvmd_down_after_boot_is_running_then_failed_after_deadline(self):
+        env = self._start_and_die("boot-A")
+        (self.sb.stub_dir / "down.list").write_text("kvmd\n")
+        env.update(FLEET_AGENT_BOOT_ID="boot-B")
+        early = self.sb.json_of(self.sb.run("report", env))
+        self.assertEqual((early["status"], early["reason"]), ("running", "post_reboot_verifying"))
+        env["FLEET_AGENT_POSTBOOT_SECS"] = "0"
+        late = self.sb.run("report", env)
+        data = self.sb.json_of(late)
+        self.assertEqual((data["status"], data["reason"]), ("failed", "kvmd_inactive_after_reboot"))
+        self.assertEqual(late.returncode, 2)
+
+    def test_reboot_tunnel_down_after_boot_fails_after_deadline(self):
+        env = self._start_and_die("boot-A")
+        # curl stub fails from its first call after the reboot
+        (self.sb.stub_dir / "curl.n").write_text("0\n")
+        env.update(FLEET_AGENT_BOOT_ID="boot-B", STUB_CURL_FAIL_FIRST="99", FLEET_AGENT_POSTBOOT_SECS="0")
+        data = self.sb.json_of(self.sb.run("report", env))
+        self.assertEqual((data["status"], data["reason"]), ("failed", "cloudflared_tunnel_down_after_reboot"))
+
+    def test_cloudflared_failure_stops_before_pikvm_update(self):
+        self._pikvm()
+        final = self.pk(STUB_CF_RC="1")
+        self.assertEqual(final["reason"], "cloudflared_update_failed")
+        self.assertNotIn("pikvm-update", self.order())
+        self.assertEqual(self.order()[-1], "ro")
+
+    def test_pikvm_update_failure_leaves_no_reboot_marker(self):
+        self._pikvm(update_rc=1)
+        self.pk()
+        for job in (self.sb.state / "jobs").iterdir():
+            self.assertFalse((job / "reboot-expected").exists())
 
     def test_pikvm_tools_missing_fails_cleanly(self):
         # no rw / ro / pikvm-update on PATH but forced kind
