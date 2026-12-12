@@ -9,6 +9,9 @@
 #      exit: detached updates do not stop if the connection drops)
 #   3. ~/.ssh/authorized_keys          one line per master:
 #        restrict,command="/usr/local/libexec/fleet-agent" <public key> fleet-master-<master>
+#      The master NAMES come from the field "masters" (space/comma separated)
+#      of the same item, never from this public repo. If that list is
+#      unreadable or invalid, authorized_keys is left untouched.
 #      PUBLIC keys come from 1Password vault "Infra", item "Fleet",
 #      fields public-key-<master>, read by `secret-read` (Connect then cloud or
 #      service account, see docs/FLEET.md). Without `secret-read` (or without access),
@@ -18,12 +21,12 @@
 # Never fails `chezmoi apply`, `chezmoi update`, or chezmoi-autoupdate
 # (exit 0 everywhere): any deferral is reported via ONE line on stderr.
 #
-# SELF-HEALING (run_after): the script runs on every apply. Fast path at the
-# top, without sudo or secret lookup: if the installed agent matches the
-# embedded copy (root:root 0755) and authorized_keys already has the
-# forced-command line for each master, it exits silently. Otherwise it retries
-# what is missing (passwordless/non-TTY sudo, missing or failing secret-read:
-# deferred, retried on next apply). No sudoers rule is added.
+# SELF-HEALING (run_after): the script runs on every apply and retries what is
+# missing (passwordless/non-TTY sudo, missing or failing secret-read: deferred,
+# retried on next apply). No sudoers rule is added. Safety invariants:
+#   - no revocation unless the masters list AND at least one master key were
+#     read successfully on this run;
+#   - authorized_keys is never rewritten when no master key could be read.
 # The "run_after_" prefix (not "run_always_after_", which chezmoi treats as a
 # plain run_ executed BEFORE targets) ensures ~/.config/secret-read/config is
 # already written by this same apply when secret-read runs.
@@ -40,7 +43,7 @@ set -uo pipefail
 
 AGENT_DEST="/usr/local/libexec/fleet-agent"
 FORCED='restrict,command="/usr/local/libexec/fleet-agent"'
-MASTERS="REDACTED-HOST REDACTED-HOST"
+MAX_MASTERS=8
 OP_ITEM="op://Infra/Fleet"
 SECRET_READ="{{ .chezmoi.sourceDir }}/dot_local/bin/executable_secret-read"
 
@@ -71,27 +74,6 @@ agent_ok() {
     [ "$(stat -c '%U:%G %a' "$AGENT_DEST" 2>/dev/null)" = "root:root 755" ] \
         && cmp -s "$TMP_DIR/fleet-agent" "$AGENT_DEST"
 }
-
-# keys_ok: every master in MASTERS has its forced-command line and no
-# fleet-master-* line remains for a removed master. Neither sudo nor secret needed.
-keys_ok() {
-    [ -f "$AK" ] || return 1
-    local m known
-    for m in $MASTERS; do
-        awk -v f="${FORCED} " -v s=" fleet-master-${m}" \
-            'index($0, f) == 1 && length($0) >= length(s) && substr($0, length($0) - length(s) + 1) == s { found = 1 } END { exit !found }' \
-            "$AK" || return 1
-    done
-    for known in $(sed -n 's/.* fleet-master-\([A-Za-z0-9_-]*\)$/\1/p' "$AK" | sort -u); do
-        case " $MASTERS " in *" $known "*) ;; *) return 1 ;; esac
-    done
-    return 0
-}
-
-# ---- 0. fast path: nothing to do, no sudo, no secret, no output -------------
-if agent_ok && keys_ok; then
-    exit 0
-fi
 
 # ---- 1. agent root:root 0755 -------------------------------------------------
 SUDO_OK=1
@@ -135,6 +117,43 @@ if [ ! -f "$SECRET_READ" ] || ! command -v python3 >/dev/null 2>&1; then
     exit 0
 fi
 
+# Time-bounded read (coreutils `timeout`, Linux): an unresponsive vault must
+# never block apply / update / chezmoi-autoupdate.
+read_key() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 20 python3 "$SECRET_READ" "$1" 2>/dev/null </dev/null || true
+    else
+        python3 "$SECRET_READ" "$1" 2>/dev/null </dev/null || true
+    fi
+}
+
+# Master names come from the vault (field "masters", space/comma separated).
+# Each name must match ^[A-Za-z0-9_-]+$, names starting with REDACTED (purge
+# marker) are rejected, at most MAX_MASTERS are kept. MASTERS_CLEAN=0 when any
+# token was dropped or the cap was hit: the list is then usable for adding
+# keys but never for revoking.
+MASTERS=""
+MASTERS_CLEAN=1
+load_masters() {
+    local raw tok n=0
+    raw="$(read_key "${OP_ITEM}/masters" | tr ',\t\r\n' '    ' | head -c 4096)"
+    for tok in $raw; do
+        if ! printf '%s' "$tok" | grep -Eq '^[A-Za-z0-9_-]+$' || [ "${tok#REDACTED}" != "$tok" ]; then
+            MASTERS_CLEAN=0; continue
+        fi
+        case " $MASTERS " in *" $tok "*) continue ;; esac
+        if [ "$n" -ge "$MAX_MASTERS" ]; then MASTERS_CLEAN=0; continue; fi
+        MASTERS="${MASTERS:+${MASTERS} }${tok}"
+        n=$((n + 1))
+    done
+    [ -n "$MASTERS" ]
+}
+
+if ! load_masters; then
+    defer "masters list unreadable, authorized_keys unchanged"
+    exit 0
+fi
+
 mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
 [ -f "$AK" ] || : > "$AK"
 chmod 600 "$AK"
@@ -144,24 +163,6 @@ cp "$AK" "$TMP_DIR/ak.new"
 drop_suffix() {
     awk -v suffix="$2" '{ n = length($0); s = length(suffix); if (n >= s && substr($0, n - s + 1) == suffix) next; print }' "$1" > "$1.tmp" \
         && mv "$1.tmp" "$1"
-}
-
-# Revocation: a master removed from MASTERS loses its line (nothing else touched).
-for known in $(sed -n 's/.* fleet-master-\([A-Za-z0-9_-]*\)$/\1/p' "$TMP_DIR/ak.new" | sort -u); do
-    case " $MASTERS " in
-        *" $known "*) ;;
-        *) drop_suffix "$TMP_DIR/ak.new" " fleet-master-${known}"; say "removed key for retired master '${known}'" ;;
-    esac
-done
-
-# Time-bounded read (coreutils `timeout`, Linux): an unresponsive vault must
-# never block apply / update / chezmoi-autoupdate.
-read_key() {
-    if command -v timeout >/dev/null 2>&1; then
-        timeout 20 python3 "$SECRET_READ" "$1" 2>/dev/null </dev/null || true
-    else
-        python3 "$SECRET_READ" "$1" 2>/dev/null </dev/null || true
-    fi
 }
 
 fetched=0
@@ -179,6 +180,26 @@ for master in $MASTERS; do
     printf '%s %s %s fleet-master-%s\n' "$FORCED" "$type" "$blob" "$master" >> "$TMP_DIR/ak.new"
     fetched=$((fetched + 1))
 done
+
+# Safety invariant: nothing is written (and nothing revoked) unless at least
+# one master key was read on this run.
+if [ "$fetched" -eq 0 ]; then
+    defer "no master key readable, authorized_keys unchanged"
+    exit 0
+fi
+
+# Revocation: a master absent from a fully valid list loses its line (nothing
+# else touched).
+if [ "$MASTERS_CLEAN" = 1 ]; then
+    for known in $(sed -n 's/.* fleet-master-\([A-Za-z0-9_-]*\)$/\1/p' "$TMP_DIR/ak.new" | sort -u); do
+        case " $MASTERS " in
+            *" $known "*) ;;
+            *) drop_suffix "$TMP_DIR/ak.new" " fleet-master-${known}"; say "removed key for retired master '${known}'" ;;
+        esac
+    done
+else
+    defer "masters list had invalid entries, no revocation this run"
+fi
 
 if ! cmp -s "$TMP_DIR/ak.new" "$AK"; then
     # Atomic write: temp file in the SAME directory (same filesystem), chmod 600,
