@@ -1095,11 +1095,11 @@ class InstallScript(unittest.TestCase):
         # (AGENT_PRESENT=1 means "installed, identical, root:root 0755").
         self._stub("cmp", 'for a in "$@"; do\n'
                           '  if [ "$a" = /usr/local/libexec/fleet-agent ]; then [ "${AGENT_PRESENT:-0}" = 1 ]; exit; fi\n'
-                          'done\nexec command -p cmp "$@"\n')
+                          'done\ncommand -p cmp "$@"\n')
         self._stub("stat", 'for a in "$@"; do\n'
                            '  if [ "$a" = /usr/local/libexec/fleet-agent ]; then\n'
                            '    [ "${AGENT_PRESENT:-0}" = 1 ] && echo "root:root 755"; exit 0\n'
-                           '  fi\ndone\nexec command -p stat "$@"\n')
+                           '  fi\ndone\ncommand -p stat "$@"\n')
         (self.root / "op-masters").write_text("alpha beta\n")
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", HOME=str(self.home),
                         STUB_DIR=str(self.root))
