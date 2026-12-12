@@ -102,6 +102,28 @@ the log in `~/.cache/chezmoi-autoupdate/last-run.log` for the failed operation.
 Before rewriting shared history, use `fleet check` to confirm that every
 reachable Chezmoi host reports the current `history_epoch`.
 
+### History rewrite log
+
+#### 2026-12-12: epoch 2
+
+The repository history was rewritten on 2026-12-12 and `.history-epoch` moved
+from 1 to 2. The rewrite purged a private fleet inventory file and three legacy
+paths: the legacy aictx tree, an internal context tool, the old inventory file
+and one local-secrets file.
+
+- Tags were republished as `<name>-e2`. The old names were deleted and never
+  re-pointed.
+- Hosts still at epoch 1 recover through `chezmoi-autoupdate` as described
+  above. Each keeps its previous checkout as `<source>.pre-epoch-<n>` for 14
+  days, then the updater removes it.
+- Machines outside the fleet need a manual re-clone. Move local edits aside
+  first.
+- Residual risks: GitHub may keep cached `refs/pull/*` objects, there were no
+  forks at the time, and the host-local `.pre-epoch-<n>` backups still hold the
+  old history until they expire.
+- Rule: never move a pushed tag. A moved tag breaks `chezmoi update` on every
+  host that already fetched it. Publish a new tag name instead.
+
 ## Follow-up Work Items
 
 - Add tests around `aictx apply` symlink behavior and cleanup ownership.

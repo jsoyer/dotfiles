@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enrich skill SKILL.md files with match: frontmatter for claude-context."""
+"""Enrich skill SKILL.md files with match: frontmatter for aictx."""
 
 import os
 import re
