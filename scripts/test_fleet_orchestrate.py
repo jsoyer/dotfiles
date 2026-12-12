@@ -717,6 +717,80 @@ class CliTest(Env):
         self.assertIn("master", err)
 
 
+class PikvmScheduledUpTest(CliTest):
+    """`fleet up -l kind=pikvm` as the Saturday timer runs it: no TTY, no question, hold honoured,
+    and pikvm-update's reboot (SSH cut, then the agent verifying after the boot) ends well."""
+
+    def setUp(self):
+        super().setUp()
+        self.yml.write_text(fleet_text(host("kvm", "garage", "pikvm")))
+        self.data = inv.load_inventory(str(self.yml))
+        self.tr = FakeTransport(self.data)
+
+    def _no_prompt(self):
+        def boom(prompt):
+            raise AssertionError("fleet up asked a question: %r" % prompt)
+        old = orchestrate.tty_confirm
+        orchestrate.tty_confirm = boom
+        self.addCleanup(setattr, orchestrate, "tty_confirm", old)
+
+    def _reboot_script(self, final, **over):
+        def script(v, n):
+            if v == "update":
+                return 0, agent_line("kvm", v, "started", job="j1"), ""
+            if n <= 2:
+                return 255, "", "Connection closed"          # PiKVM rebooting
+            if n == 3:
+                return 0, agent_line("kvm", v, "running", job="j1", reason="post_reboot_verifying"), ""
+            return (0 if final == "updated" else 2), agent_line("kvm", v, final, job="j1", **over), ""
+        return script
+
+    def test_up_with_kind_selector_needs_no_tty_and_no_confirmation(self):
+        self._no_prompt()
+        rc, out, _ = self.main(["up", "-l", "kind=pikvm"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.order(), ["kvm"])
+        self.assertTrue(self.sent)                              # the run summary is sent
+
+    def test_reboot_session_drop_is_a_success_once_the_agent_verified_the_boot(self):
+        self._no_prompt()
+        self.tr.script["kvm"] = self._reboot_script("updated", reason="rebooted_after_pikvm_update")
+        rc, out, _ = self.main(["up", "-l", "kind=pikvm"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("kvm", out)
+        self.assertEqual(self.sent[0][1], 2)    # the run summary: priority 2 (ok)
+
+    def test_reboot_then_kvmd_down_is_a_failure_with_its_reason_in_the_summary(self):
+        self.tr.script["kvm"] = self._reboot_script("failed", reason="kvmd_inactive_after_reboot")
+        rc, out, _ = self.main(["up", "-l", "kind=pikvm"])
+        self.assertEqual(rc, 1)
+        title, prio, tags, body = self.sent[0]
+        self.assertEqual(prio, 4)
+        self.assertIn("kvmd_inactive_after_reboot", body)
+
+    def test_reboot_never_coming_back_times_out_bounded(self):
+        self.data["hosts"]["kvm"]["timeout_min"] = 5
+        self.tr.script["kvm"] = lambda v, n: (0, agent_line("kvm", v, "started", job="j1"), "") \
+            if v == "update" else (255, "", "no route")
+        rep, rc = self.orch(poll_interval=60.0).run_up(["kvm"], "kind=pikvm")
+        self.assertEqual((rep["hosts"][0]["status"], rc), ("timeout", 1))
+        self.assertLess(self.tr.counts[("kvm", "report")], 20)
+
+    def test_hold_is_honoured_and_nothing_is_called(self):
+        self.main(["hold", "kvm", "--reason", "away", "--until", "2026-12-31"])
+        rc, out, _ = self.main(["up", "-l", "kind=pikvm"])
+        self.assertIn("held", out)
+        self.assertEqual(self.order(), [])
+
+    def test_run_lock_busy_exits_3_without_calling_the_host(self):
+        lock = self.st.try_lock()
+        self.addCleanup(fstate.State.unlock, lock)
+        rc, _, err = self.main(["up", "-l", "kind=pikvm"])
+        self.assertEqual(rc, 3)
+        self.assertIn("another run", err)
+        self.assertEqual(self.tr.calls, [])
+
+
 class SshTransportTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

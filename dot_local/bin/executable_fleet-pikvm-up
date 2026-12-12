@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# fleet-pikvm-up — scheduled, unattended `fleet up -l kind=pikvm` (fleet-pikvm-up.timer).
+#
+# Runs the PiKVM update through the normal `fleet up` path, so the run lock, `fleet hold`,
+# the canary rules and the Telegram run summary (success or failure, with the reason per
+# host) all apply unchanged. `fleet up` never prompts for a non-critical host. This wrapper
+# only adds an alert for the cases where no run summary exists or the run failed:
+# another run in progress (exit 3), bad inventory or empty selector (exit 2), failed hosts
+# (exit 1), through the backend-agnostic `agent-alert` (category fleet).
+#
+# Usage: fleet-pikvm-up            (no arguments)
+# Env:   FLEET_BIN   path of the fleet wrapper (default: ~/.local/bin/fleet)
+# Exit:  the exit code of `fleet up`.
+set -uo pipefail
+
+FLEET_BIN="${FLEET_BIN:-$HOME/.local/bin/fleet}"
+SELECTOR="kind=pikvm"
+
+if [[ $# -gt 0 ]]; then
+  printf 'usage: fleet-pikvm-up (no arguments)\n' >&2
+  exit 2
+fi
+if [[ ! -x "${FLEET_BIN}" ]]; then
+  printf 'fleet-pikvm-up: fleet not found: %s\n' "${FLEET_BIN}" >&2
+  exit 127
+fi
+
+rc=0
+"${FLEET_BIN}" up -l "${SELECTOR}" </dev/null || rc=$?
+[[ "${rc}" -eq 0 ]] && exit 0
+
+case "${rc}" in
+  1) reason="at least one PiKVM step failed (see 'fleet report --last'; unreachable, timeout, kvmd or cloudflared check, rollback)" ;;
+  2) reason="fleet could not start the run (inventory error or no host matches ${SELECTOR})" ;;
+  3) reason="another fleet run was in progress: the PiKVM update did not run this week" ;;
+  *) reason="unexpected exit code ${rc}" ;;
+esac
+
+if command -v agent-alert >/dev/null 2>&1; then
+  agent-alert --category fleet --priority high --title "fleet PiKVM update failed (exit ${rc})" -- "${reason}" || true
+else
+  printf 'fleet-pikvm-up: exit %s: %s (agent-alert not found)\n' "${rc}" "${reason}" >&2
+fi
+exit "${rc}"

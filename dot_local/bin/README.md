@@ -1460,6 +1460,10 @@ Native `flatpak` wrapper that tracks package layers and machine-local manifest s
 
 Wrapper for the fleet-updates system (`ping`, `check`, `up`, `reboot`, `report`, `packages`, `hold`/`unhold`, `pin-keys`, `package-send`/`package-receive`).
 
+### fleet-pikvm-up
+
+Scheduled, unattended `fleet up -l kind=pikvm` (run by the opt-in `fleet-pikvm-up.timer`, Saturday night). Same lock, hold and Telegram summary as `fleet up`; sends an `agent-alert` (category `fleet`) when the run fails or does not start. See `docs/FLEET.md`, section Scheduled PiKVM updates.
+
 ### happy-uninstall
 
 Remove retired Happy Agent from the machine while keeping shared `agent-alert` files and preserving user data unless `--purge`.
