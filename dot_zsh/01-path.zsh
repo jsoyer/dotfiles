@@ -32,9 +32,9 @@ if [[ -x "/opt/homebrew/bin/brew" ]]; then
 elif [[ -x "/usr/local/bin/brew" ]]; then
   _cache_eval brew '/usr/local/bin/brew shellenv'
 # Linuxbrew PATH (Homebrew on Linux) — cached to avoid forking brew on every shell start
-elif [[ -d "/home/linuxbrew/.linuxbrew" ]]; then
+elif [[ -x "/home/linuxbrew/.linuxbrew/bin/brew" ]]; then
   _cache_eval linuxbrew '/home/linuxbrew/.linuxbrew/bin/brew shellenv'
-elif [[ -d "${HOME}/.linuxbrew" ]]; then
+elif [[ -x "${HOME}/.linuxbrew/bin/brew" ]]; then
   _cache_eval linuxbrew "${HOME}/.linuxbrew/bin/brew shellenv"
 fi
 
