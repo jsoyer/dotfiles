@@ -16,7 +16,6 @@ elif [ -f /proc/device-tree/model ] && grep -qi "raspberry pi" /proc/device-tree
     # Raspberry Pi
     export STARSHIP_ICON_COLOR="red"
     case "$(hostname)" in
-        REDACTED-HOST*) export STARSHIP_ICON="🌐" ;;
         omv-*)        export STARSHIP_ICON="🐟" ;;
         *)            export STARSHIP_ICON="🍓" ;;
     esac

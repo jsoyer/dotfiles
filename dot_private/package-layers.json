@@ -639,8 +639,10 @@
     "omv-": [
       "Brewfile_brew_only",
       "Brewfile_rpi"
-    ],
-    "REDACTED-HOST": [
+    ]
+  },
+  "legacy_brew_flags": {
+    "pi_minimal": [
       "Brewfile_brew_only",
       "Brewfile_rpi"
     ]

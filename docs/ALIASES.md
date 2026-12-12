@@ -296,7 +296,7 @@ defined in fish or nushell, where you call `fleet up` directly.
 ```bash
 fup --dry-run            # print the plan, connect to nothing
 fup -l site=dijon        # one site only
-fleet check REDACTED-HOST    # read-only status of one host
+fleet check <host>    # read-only status of one host
 fleet reboot --pending   # restart hosts that need it, one confirmation each
 fleet report --last      # last run report
 ```

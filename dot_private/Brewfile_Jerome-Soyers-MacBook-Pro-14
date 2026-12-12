@@ -1,4 +1,4 @@
-# Host overlay for REDACTED-HOST — extras beyond the shared base.
+# Host overlay — extras beyond the shared base.
 # Managed by breww. Do not edit manually.
 tap "douglasdemoura/tap"
 tap "homebrew/cask"

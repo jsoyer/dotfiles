@@ -10,8 +10,7 @@
 {{- else if $isRpi -}}
 {{-   $sshIcon = "🍓" -}}
 {{-   $sshIconColor = "#ff5c57" -}}
-{{-   if hasPrefix "REDACTED-HOST" .chezmoi.hostname -}}{{- $sshIcon = "🌐" -}}
-{{-   else if hasPrefix "omv-" .chezmoi.hostname -}}{{- $sshIcon = "🐟" -}}
+{{-   if hasPrefix "omv-" .chezmoi.hostname -}}{{- $sshIcon = "🐟" -}}
 {{-   end -}}
 {{- else if eq .chezmoi.osRelease.id "arch" -}}
 {{-   $sshIcon = "" -}}

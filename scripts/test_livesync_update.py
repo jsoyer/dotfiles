@@ -250,7 +250,7 @@ class Static(Base):
         self.assertNotIn("/proc", code.replace('${LIVESYNC_MEMINFO:-/proc/meminfo}', ""))
 
     def test_no_fleet_hostnames(self):
-        names = "REDACTED-HOST REDACTED-HOST REDACTED-HOST REDACTED-HOST REDACTED-HOST REDACTED-HOST REDACTED-HOST openbot orcadev REDACTED-HOST REDACTED-HOST REDACTED-HOST"
+        names = "zz-host-1 zz-host-2 zz-host-3 zz-host-4 zz-host-5 zz-host-6 zz-host-7 openbot orcadev zz-host-8 zz-host-9 zz-host-10"
         for n in names.split():
             self.assertNotIn(n, TEXT)
 

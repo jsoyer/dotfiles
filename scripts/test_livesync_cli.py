@@ -1360,8 +1360,8 @@ class UninstallTest(Base):
 # =================================================================== sources
 SCRIPTS = (SETUP, WRAP, UNINSTALL)
 FLEET_HOSTS = (
-    "REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|REDACTED-HOST|openbot|orcadev|"
-    "REDACTED-HOST|REDACTED-HOST|REDACTED-HOST"
+    "zz-host-1|zz-host-2|zz-host-3|zz-host-4|zz-host-5|zz-host-6|zz-host-7|openbot|orcadev|"
+    "zz-host-8|zz-host-9|zz-host-10"
 )
 
 

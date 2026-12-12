@@ -109,7 +109,7 @@ old_channel() {
       [[ "$tgt" == *node_modules/@anthropic-ai/claude-code* || "$p" == "$HOME/.npm-global/"* ]] && return 0 ;;
     codex)   # npm copy = the old Brewfile channel
       [[ "$tgt" == *node_modules/@openai/codex* ]] && return 0 ;;
-    pi)      # old scope @mariozechner, or a Brewfile leftover (field fix on REDACTED-HOST)
+    pi)      # old scope @mariozechner, or a Brewfile leftover (field fix on a Pi host)
       [[ "$tgt" == *"@mariozechner/pi-coding-agent"* ]] && return 0
       bp="$(brew_prefix)"; [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 0 ;;
     omp|agy) # macOS: Homebrew is the channel; elsewhere a Linuxbrew copy is old
@@ -189,7 +189,7 @@ migrate_pi() {
     fi
   fi
   # Brewfile-era copy under the brew prefix (installed by brew's npm): its bin
-  # link blocks or shadows the official install. Field fix from REDACTED-HOST.
+  # link blocks or shadows the official install. Field fix from a Pi host.
   local bp; bp="$(brew --prefix 2>/dev/null || true)"
   if [[ -n "$bp" && ( -e "$bp/bin/pi" || -L "$bp/bin/pi" ) ]]; then
     log "pi: removing Brewfile-era copy ${bp}/bin/pi"

@@ -131,9 +131,6 @@ if [[ "${IS_MACOS}" == "true" ]]; then
 elif [[ "${IS_RPI}" == "true" ]]; then
   export STARSHIP_ICON_COLOR="red"
   case "$(hostname)" in
-    REDACTED-HOST*)
-      export STARSHIP_ICON="🌐"
-      ;;
     omv-*)
       export STARSHIP_ICON="🐟"
       ;;

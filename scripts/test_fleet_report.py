@@ -174,7 +174,7 @@ class StateTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "fleet"
-        self.master_a = fstate.State(self.root, "REDACTED-HOST")
+        self.master_a = fstate.State(self.root, "master-a")
         self.master_b = fstate.State(self.root, "other-master")
 
     def _entry(self, host, status="updated", started="2026-10-30T20:00:00Z"):
@@ -182,7 +182,7 @@ class StateTest(unittest.TestCase):
                 "reboot_required": False, "last_seen": None, "started": started, "ended": started}
 
     def test_files_are_private(self):
-        self.master_a.append_history("20261030T2000Z-REDACTED-HOST", self._entry("a"))
+        self.master_a.append_history("20261030T2000Z-master-a", self._entry("a"))
         self.master_a.set_last_success("a", "2026-10-30T20:00:00Z")
         self.master_a.add_hold("a", "why", "2026-12-01")
         for p in list(self.root.glob("*.json*")):
@@ -190,23 +190,23 @@ class StateTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.root.stat().st_mode), 0o700)
 
     def test_history_merge_dedups_run_id_host(self):
-        rid = "20261030T2000Z-REDACTED-HOST"
+        rid = "20261030T2000Z-master-a"
         self.master_a.append_history(rid, self._entry("a"))
         self.master_b.append_history(rid, self._entry("a"))  # duplicate
         self.master_b.append_history("20261030T2100Z-other-master", self._entry("a"))
         merged = self.master_a.history()
         self.assertEqual(len(merged), 2)
-        self.assertEqual({r["master"] for r in merged}, {"REDACTED-HOST", "other-master"})
+        self.assertEqual({r["master"] for r in merged}, {"master-a", "other-master"})
 
     def test_each_master_writes_only_its_own_files(self):
-        self.master_a.append_history("20261030T2000Z-REDACTED-HOST", self._entry("a"))
-        self.assertTrue((self.root / "history-REDACTED-HOST.jsonl").exists())
+        self.master_a.append_history("20261030T2000Z-master-a", self._entry("a"))
+        self.assertTrue((self.root / "history-master-a.jsonl").exists())
         self.assertFalse((self.root / "history-other-master.jsonl").exists())
 
     def test_retention_purges_history_and_runs_but_never_last_success(self):
         old = NOW - timedelta(days=40)
-        old_id = old.strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST"
-        new_id = (NOW - timedelta(days=2)).strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST"
+        old_id = old.strftime("%Y%m%dT%H%MZ") + "-master-a"
+        new_id = (NOW - timedelta(days=2)).strftime("%Y%m%dT%H%MZ") + "-master-a"
         self.master_a.append_history(old_id, self._entry("a", started=fstate.iso(old)))
         self.master_a.append_history(new_id, self._entry("a", started=fstate.iso(NOW - timedelta(days=2))))
         self.master_a.set_last_success("a", fstate.iso(old))
@@ -223,7 +223,7 @@ class StateTest(unittest.TestCase):
 
     def test_stale_alert_survives_history_purge_40_days(self):
         old = NOW - timedelta(days=40)
-        self.master_a.append_history(old.strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST",
+        self.master_a.append_history(old.strftime("%Y%m%dT%H%MZ") + "-master-a",
                                     self._entry("a", started=fstate.iso(old)))
         self.master_a.set_last_success("a", fstate.iso(old))
         self.master_a.purge(NOW, days=31)
@@ -249,18 +249,18 @@ class StateTest(unittest.TestCase):
 
     def test_new_hold_after_unhold_applies_again(self):
         t0 = datetime(2026, 10, 30, 10, 0, 0, tzinfo=timezone.utc)
-        s = fstate.State(self.root, "REDACTED-HOST", now=lambda: t0)
+        s = fstate.State(self.root, "master-a", now=lambda: t0)
         s.add_hold("a", "one", "2026-12-01")
         s2 = fstate.State(self.root, "other-master", now=lambda: t0 + timedelta(minutes=1))
         s2.lift_hold("a")
-        s3 = fstate.State(self.root, "REDACTED-HOST", now=lambda: t0 + timedelta(minutes=2))
+        s3 = fstate.State(self.root, "master-a", now=lambda: t0 + timedelta(minutes=2))
         s3.add_hold("a", "two", "2026-12-01")
         self.assertEqual(s3.active_holds(t0 + timedelta(minutes=3))["a"]["reason"], "two")
 
     def test_last_run_started(self):
         self.assertIsNone(self.master_a.last_run_started())
-        self.master_a.append_history("20261001T0000Z-REDACTED-HOST", self._entry("a", started="2026-10-01T00:00:00Z"))
-        self.master_a.append_history("20261015T0000Z-REDACTED-HOST", self._entry("a", started="2026-10-15T00:00:00Z"))
+        self.master_a.append_history("20261001T0000Z-master-a", self._entry("a", started="2026-10-01T00:00:00Z"))
+        self.master_a.append_history("20261015T0000Z-master-a", self._entry("a", started="2026-10-15T00:00:00Z"))
         self.assertEqual(self.master_a.last_run_started(), datetime(2026, 10, 15, tzinfo=timezone.utc))
 
 
@@ -286,7 +286,7 @@ class ReportTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "fleet"
-        self.st = fstate.State(self.root, "REDACTED-HOST")
+        self.st = fstate.State(self.root, "master-a")
         self.data = inv.parse_yaml_subset(FLEET)
 
     def _entries(self):
@@ -300,7 +300,7 @@ class ReportTest(unittest.TestCase):
         return [a, h, o]
 
     def _write(self):
-        rep = report.build_report("20261030T2100Z-REDACTED-HOST", "REDACTED-HOST", "site=dijon",
+        rep = report.build_report("20261030T2100Z-master-a", "master-a", "site=dijon",
                                   "2026-10-30T21:00:00Z", "2026-10-30T21:05:00Z", self._entries())
         raw = {e["host"]: {"json": e, "log": (e.get("log_tail") or "") + "\nstderr " + FAKE_JWT}
                for e in rep["hosts"]}
@@ -324,7 +324,7 @@ class ReportTest(unittest.TestCase):
 
     def test_run_directory_layout_and_secret_free(self):
         self._write()
-        run = self.st.run_dir("20261030T2100Z-REDACTED-HOST")
+        run = self.st.run_dir("20261030T2100Z-master-a")
         for name in ("report.json", "report.md", "run.log", "raw/alpha.json", "raw/alpha.log"):
             self.assertTrue((run / name).is_file(), name)
         for p in run.rglob("*"):
@@ -340,8 +340,8 @@ class ReportTest(unittest.TestCase):
     def test_report_last_logs_and_changes(self):
         self._write()
         rid, rep = report.latest_run(self.st)
-        self.assertEqual(rid, "20261030T2100Z-REDACTED-HOST")
-        self.assertEqual(rep["master"], "REDACTED-HOST")
+        self.assertEqual(rid, "20261030T2100Z-master-a")
+        self.assertEqual(rep["master"], "master-a")
         self.assertIn("line", report.host_logs(self.st, "alpha"))
         self.assertNotRegex(report.host_logs(self.st, "alpha"), SECRET_GREP)
         ch = report.host_changes(self.st, "alpha", None)
@@ -379,10 +379,10 @@ class NotifyTest(unittest.TestCase):
         self.n = tg_notifier(self.qdir, sender)
 
     def test_send_ok(self):
-        self.n.send(notify.message("fleet REDACTED-HOST : ok", 2, ["ok"], "body"))
+        self.n.send(notify.message("fleet master-a : ok", 2, ["ok"], "body"))
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.sent[0][1]["disable_notification"], "true")   # priority 2: silent
-        self.assertEqual(self.sent[0][1]["text"], "fleet REDACTED-HOST : ok\nbody")
+        self.assertEqual(self.sent[0][1]["text"], "fleet master-a : ok\nbody")
         self.assertEqual(self.n.pending(), [])
 
     def test_queue_when_down_then_flushed_in_order_after_recovery(self):
@@ -414,14 +414,14 @@ class NotifyTest(unittest.TestCase):
         bad = ok + [schema.failed_entry("beta", "update", "boom", "2026-10-30T21:00:00Z")]
         deg = [schema.parse_agent_output(line(agent(status="degraded")), "alpha", "update")[0]]
         got = {
-            "ok": notify.summary_message("REDACTED-HOST", ok),
-            "failed": notify.summary_message("REDACTED-HOST", bad),
-            "degraded": notify.summary_message("REDACTED-HOST", deg),
-            "stale": notify.stale_message("REDACTED-HOST", [("zeta", "2026-09-01T00:00:00Z", 59)]),
-            "not_back": notify.not_back_message("REDACTED-HOST", "REDACTED-HOST"),
-            "refused": notify.refused_message("REDACTED-HOST", "alpha"),
-            "pull": notify.pull_message("REDACTED-HOST", "alpha", "3 packages"),
-            "reminder": notify.reminder_message("REDACTED-HOST", 15),
+            "ok": notify.summary_message("master-a", ok),
+            "failed": notify.summary_message("master-a", bad),
+            "degraded": notify.summary_message("master-a", deg),
+            "stale": notify.stale_message("master-a", [("zeta", "2026-09-01T00:00:00Z", 59)]),
+            "not_back": notify.not_back_message("master-a", "master-a"),
+            "refused": notify.refused_message("master-a", "alpha"),
+            "pull": notify.pull_message("master-a", "alpha", "3 packages"),
+            "reminder": notify.reminder_message("master-a", 15),
         }
         prio = {k: v["priority"] for k, v in got.items()}
         self.assertEqual(prio, {"ok": 2, "failed": 4, "degraded": 4, "stale": 4, "not_back": 5,
@@ -433,14 +433,14 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(got["refused"]["tags"], ["refused"])
         self.assertEqual(got["pull"]["tags"], ["pull"])
         self.assertEqual(got["reminder"]["tags"], ["reminder"])
-        self.assertTrue(got["ok"]["title"].startswith("fleet REDACTED-HOST : "))
+        self.assertTrue(got["ok"]["title"].startswith("fleet master-a : "))
         for m in got.values():
             self.assertLessEqual(len(m["body"].splitlines()), 20)
 
     def test_body_never_has_log_tail_or_secret(self):
         e = schema.parse_agent_output(line(agent(status="failed", log_tail="RAWTAIL " + FAKE_TOKEN,
                                                  reason="r " + FAKE_JWT)), "alpha", "update")[0]
-        m = notify.summary_message("REDACTED-HOST", [e])
+        m = notify.summary_message("master-a", [e])
         self.assertNotIn("RAWTAIL", m["body"])
         self.assertNotRegex(json.dumps(m), SECRET_GREP)
 
@@ -449,7 +449,7 @@ class NotifyTest(unittest.TestCase):
         self.assertLessEqual(len(notify.summary_message("d", es)["body"].splitlines()), 20)
 
     def test_non_latin1_title_is_sent_verbatim(self):
-        title = "fleet REDACTED-HOST : 24 ✅ · 1 ❌"
+        title = "fleet master-a : 24 ✅ · 1 ❌"
         self.assertTrue(self.n.send(notify.message(title, 3, ["ok"], "b")))
         self.assertEqual(tg_title(self.sent[0][1]), title)
 
@@ -459,13 +459,13 @@ class ReminderTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "fleet"
-        self.st = fstate.State(self.root, "REDACTED-HOST")
+        self.st = fstate.State(self.root, "master-a")
         self.sent = []
         self.n = tg_notifier(self.root / "q", lambda url, form: (self.sent.append(form), OK)[1])
 
     def _hist(self, days_ago):
         t = NOW - timedelta(days=days_ago)
-        self.st.append_history(t.strftime("%Y%m%dT%H%MZ") + "-REDACTED-HOST", {
+        self.st.append_history(t.strftime("%Y%m%dT%H%MZ") + "-master-a", {
             "host": "a", "status": "updated", "reason": None, "packages": 1, "reboot_required": False,
             "last_seen": None, "started": fstate.iso(t), "ended": fstate.iso(t)})
 
@@ -504,24 +504,24 @@ class ReviewSchemaTest(unittest.TestCase):
 
     def test_report_json_and_raw_roundtrip_as_valid_json_with_secrets_masked(self):
         with tempfile.TemporaryDirectory() as tmp:
-            st = fstate.State(Path(tmp) / "fleet", "REDACTED-HOST")
+            st = fstate.State(Path(tmp) / "fleet", "master-a")
             ent, why = schema.parse_agent_output(
                 line(agent(reason="password=x", log_tail="token: x\nline2")), "alpha", "update")
             self.assertIsNone(why)
-            rep = report.build_report("20261030T2100Z-REDACTED-HOST", "REDACTED-HOST", "t", "a", "b", [ent])
+            rep = report.build_report("20261030T2100Z-master-a", "master-a", "t", "a", "b", [ent])
             run = report.write_run(st, rep, {"alpha": {"json": ent, "log": "token: x"}}, ["password=x"])
             back = json.loads((run / "report.json").read_text())
             raw = json.loads((run / "raw" / "alpha.json").read_text())
             self.assertEqual(back["hosts"][0]["reason"], "password=[MASKED]")
             self.assertEqual(back["hosts"][0]["log_tail"], "token: [MASKED]\nline2")
             self.assertEqual(raw["log_tail"], "token: [MASKED]\nline2")
-            self.assertIsNotNone(report.read_report(st, "20261030T2100Z-REDACTED-HOST"))
+            self.assertIsNotNone(report.read_report(st, "20261030T2100Z-master-a"))
 
     def test_report_json_is_valid_even_if_an_unmasked_secret_reaches_write_run(self):
         with tempfile.TemporaryDirectory() as tmp:
-            st = fstate.State(Path(tmp) / "fleet", "REDACTED-HOST")
+            st = fstate.State(Path(tmp) / "fleet", "master-a")
             e = {"host": "alpha", "status": "failed", "reason": 'password=x", "k": 1', "last_seen": None}
-            rep = report.build_report("20261030T2100Z-REDACTED-HOST", "REDACTED-HOST", "t", "a", "b", [e])
+            rep = report.build_report("20261030T2100Z-master-a", "master-a", "t", "a", "b", [e])
             run = report.write_run(st, rep, {"alpha": {"json": e, "log": ""}}, [])
             json.loads((run / "report.json").read_text())
             json.loads((run / "raw" / "alpha.json").read_text())
@@ -679,9 +679,9 @@ class ReviewSchemaTest(unittest.TestCase):
     def test_names_with_trailing_newline_are_not_safe(self):
         self.assertIsNone(report.SAFE_HOST.fullmatch("alpha\n"))
         self.assertIsNone(schema.SAFE_JOB.fullmatch("job\n"))
-        self.assertIsNone(fstate.RUN_ID.fullmatch("20261030T2100Z-REDACTED-HOST\n"))
+        self.assertIsNone(fstate.RUN_ID.fullmatch("20261030T2100Z-master-a\n"))
         with self.assertRaises(ValueError):
-            fstate.State(Path("/nonexistent-x"), "REDACTED-HOST\n")
+            fstate.State(Path("/nonexistent-x"), "master-a\n")
         with self.assertRaises(ValueError):
             report.host_logs(fstate.State(Path(tempfile.mkdtemp()), "d"), "alpha\n")
 
@@ -691,7 +691,7 @@ class ReviewReportTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "fleet"
-        self.st = fstate.State(self.root, "REDACTED-HOST")
+        self.st = fstate.State(self.root, "master-a")
 
     def _run(self, rid, report_obj=None, raw=None):
         d = self.st.run_dir(rid)
@@ -702,19 +702,19 @@ class ReviewReportTest(unittest.TestCase):
             fstate.write_private(d / "raw" / name, text)
 
     def test_host_changes_skips_malformed_entries(self):
-        self._run("20261030T2100Z-REDACTED-HOST", raw={"alpha.json": json.dumps(
+        self._run("20261030T2100Z-master-a", raw={"alpha.json": json.dumps(
             {"changes": [1, "x", None, {"name": "ok", "from": "1", "to": "2"}, {"x": 1}]})})
-        self._run("20261030T2101Z-REDACTED-HOST", raw={"alpha.json": json.dumps([1, 2])})
-        self._run("20261030T2102Z-REDACTED-HOST", raw={"alpha.json": json.dumps({"changes": "nope"})})
-        self._run("20261030T2103Z-REDACTED-HOST", raw={"alpha.json": "{broken"})
+        self._run("20261030T2101Z-master-a", raw={"alpha.json": json.dumps([1, 2])})
+        self._run("20261030T2102Z-master-a", raw={"alpha.json": json.dumps({"changes": "nope"})})
+        self._run("20261030T2103Z-master-a", raw={"alpha.json": "{broken"})
         text = report.host_changes(self.st, "alpha", None)
         self.assertIn("ok  1 -> 2", text)
 
     def test_list_runs_text_survives_malformed_reports(self):
-        self._run("20261030T2100Z-REDACTED-HOST", {"hosts": "nope"})
-        self._run("20261030T2101Z-REDACTED-HOST", {"hosts": [1, None, {"status": "updated"}, {"host": "a"}]})
-        self._run("20261030T2102Z-REDACTED-HOST", [1])
-        self._run("20261030T2103Z-REDACTED-HOST", {})
+        self._run("20261030T2100Z-master-a", {"hosts": "nope"})
+        self._run("20261030T2101Z-master-a", {"hosts": [1, None, {"status": "updated"}, {"host": "a"}]})
+        self._run("20261030T2102Z-master-a", [1])
+        self._run("20261030T2103Z-master-a", {})
         out = report.list_runs_text(self.st)
         self.assertEqual(len(out.strip().splitlines()), 4)
 
@@ -745,10 +745,10 @@ class ReviewReportTest(unittest.TestCase):
     def test_modes_of_every_state_file_and_directory(self):
         old = os.umask(0o022)
         self.addCleanup(os.umask, old)
-        st = fstate.State(Path(self._tmp.name) / "a" / "b" / "fleet", "REDACTED-HOST")
+        st = fstate.State(Path(self._tmp.name) / "a" / "b" / "fleet", "master-a")
         e = schema.master_entry("alpha", "update", "held", "r", None, "s", "e")
-        rid = "20261030T2100Z-REDACTED-HOST"
-        rep = report.build_report(rid, "REDACTED-HOST", "", "s", "e", [e])
+        rid = "20261030T2100Z-master-a"
+        rep = report.build_report(rid, "master-a", "", "s", "e", [e])
         report.write_run(st, rep, {"alpha": {"json": e, "log": "x"}}, ["l"])
         st.append_history(rid, e)
         st.set_last_success("alpha", "2026-10-30T20:00:00Z")
@@ -854,7 +854,7 @@ class Review3Test(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "fleet"
-        self.st = fstate.State(self.root, "REDACTED-HOST")
+        self.st = fstate.State(self.root, "master-a")
         self.qdir = Path(self._tmp.name) / "q"
 
     def _serve(self, handler):
@@ -927,7 +927,7 @@ class Review3Test(unittest.TestCase):
         self.assertEqual(list(schema.mask_data({"pass\u00adword": "hunter2"}).values()), ["[MASKED]"])
 
     def test_raw_json_masks_secret_keys(self):
-        rep = report.build_report("20261030T2100Z-REDACTED-HOST", "REDACTED-HOST", "", "s", "e", [])
+        rep = report.build_report("20261030T2100Z-master-a", "master-a", "", "s", "e", [])
         raw = {"alpha": {"json": agent(password="hunter2", token="x", detail="ok"), "log": ""}}
         run = report.write_run(self.st, rep, raw, [])
         text = (run / "raw" / "alpha.json").read_text()
@@ -937,23 +937,23 @@ class Review3Test(unittest.TestCase):
 
     def test_raw_log_ansi_split_secret_is_masked_on_write_and_read(self):
         log = "x tk_abc\x1b[0mdefghijklmnopqrstuvwx y\x07\x00"
-        rep = report.build_report("20261030T2100Z-REDACTED-HOST", "REDACTED-HOST", "", "s", "e", [])
+        rep = report.build_report("20261030T2100Z-master-a", "master-a", "", "s", "e", [])
         run = report.write_run(self.st, rep, {"alpha": {"json": {}, "log": log}}, [])
         written = (run / "raw" / "alpha.log").read_text()
         self.assertNotIn("\x1b", written)
         self.assertNotIn("defghij", written)
         (run / "raw" / "alpha.log").write_text(log)
-        out = report.host_logs(self.st, "alpha", "20261030T2100Z-REDACTED-HOST")
+        out = report.host_logs(self.st, "alpha", "20261030T2100Z-master-a")
         self.assertNotIn("\x1b", out)
         self.assertNotIn("defghij", out)
         self.assertIn("[MASKED]", out)
 
     def test_raw_log_is_bounded(self):
-        rep = report.build_report("20261030T2100Z-REDACTED-HOST", "REDACTED-HOST", "", "s", "e", [])
+        rep = report.build_report("20261030T2100Z-master-a", "master-a", "", "s", "e", [])
         run = report.write_run(self.st, rep, {"alpha": {"json": {}, "log": "a" * (report.MAX_RAW_LOG * 3)}}, [])
         self.assertLessEqual(len((run / "raw" / "alpha.log").read_bytes()), report.MAX_RAW_LOG + 1)
         (run / "raw" / "alpha.log").write_text("b" * (report.MAX_RAW_LOG * 3))
-        self.assertLessEqual(len(report.host_logs(self.st, "alpha", "20261030T2100Z-REDACTED-HOST")),
+        self.assertLessEqual(len(report.host_logs(self.st, "alpha", "20261030T2100Z-master-a")),
                              report.MAX_RAW_LOG)
 
     def test_redos_inputs_are_fast(self):
@@ -1003,7 +1003,7 @@ class Review3Test(unittest.TestCase):
         self.assertEqual(len(list(self.qdir.glob("*.bad"))), 1)
 
     def test_host_status_line_keeps_status_when_host_looks_secret(self):
-        msg = notify.summary_message("REDACTED-HOST", [
+        msg = notify.summary_message("master-a", [
             {"host": "secret-nas", "status": "failed", "reason": "token=abc123"},
             {"host": "token-box", "status": "updated"}])
         self.assertIn("secret-nas: failed", msg["body"])
@@ -1022,7 +1022,7 @@ class Review3Test(unittest.TestCase):
     def test_rendered_report_masks_per_field_and_cell_ending_in_token_keeps_pipe(self):
         e = [{"host": "alpha", "status": "failed", "reason": "boom token:"},
              {"host": "beta", "status": "failed", "reason": "password=hunter2 " + FAKE_TOKEN}]
-        rep = report.build_report("20261030T2100Z-REDACTED-HOST", "REDACTED-HOST", "all", "s", "e", e)
+        rep = report.build_report("20261030T2100Z-master-a", "master-a", "all", "s", "e", e)
         md = report.render_markdown(rep)
         row = [ln for ln in md.splitlines() if ln.startswith("| alpha")][0]
         self.assertTrue(row.endswith("boom token: |"), row)
@@ -1119,7 +1119,7 @@ class TelegramChannelTest(unittest.TestCase):
         return notify.TelegramChannel(TG_TOKEN, TG_CHAT, thread, self.qdir, sender=self.sender,
                                       clock=lambda: self.now)
 
-    def msg(self, title="fleet REDACTED-HOST : ok", prio=3, body="body"):
+    def msg(self, title="fleet master-a : ok", prio=3, body="body"):
         return notify.message(title, prio, ["ok"], body)
 
     def test_form_url_and_default_sender_contract(self):
@@ -1339,7 +1339,7 @@ class NotifierMultiChannelTest(unittest.TestCase):
         self.assertEqual(n.errors[0], "RuntimeError")
 
     def test_reminder_check_accepts_a_multi_channel_notifier(self):
-        st = fstate.State(self.root / "st", "REDACTED-HOST")
+        st = fstate.State(self.root / "st", "master-a")
         n = notify.Notifier([self.other, self.tg])
         self.assertTrue(notify.reminder_check(st, n, now=NOW))
         self.assertEqual(len(self.tg_calls), 1)

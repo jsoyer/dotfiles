@@ -25,7 +25,7 @@
 
 .PARAMETER MasterKey
     Hashtable master name -> ssh-ed25519 public key line, e.g.
-    @{ REDACTED-HOST = 'ssh-ed25519 AAAA...'; REDACTED-HOST = 'ssh-ed25519 AAAA...' }
+    @{ master-a = 'ssh-ed25519 AAAA...'; master-b = 'ssh-ed25519 AAAA...' }
 
 .PARAMETER SshUser
     REQUIRED. The one local account allowed to log in over SSH (sshd_config gets

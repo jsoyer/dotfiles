@@ -30,6 +30,7 @@
 {{- $reserved := dict -}}
 {{- range $catalog.profiles -}}{{- range .managers -}}{{- range . -}}{{- range . -}}{{- $_ := set $reserved . true -}}{{- end -}}{{- end -}}{{- end -}}{{- end -}}
 {{- range $catalog.legacy_brew_host_prefixes -}}{{- range . -}}{{- $_ := set $reserved . true -}}{{- end -}}{{- end -}}
+{{- range $catalog.legacy_brew_flags -}}{{- range . -}}{{- $_ := set $reserved . true -}}{{- end -}}{{- end -}}
 {{- range $catalog.reserved_files -}}{{- $_ := set $reserved . true -}}{{- end -}}
 {{- if hasKey $reserved $hostfile -}}{{- fail (printf "Hostname %q collides with shared package file %s" $host $hostfile) -}}{{- end -}}
 {{- $base := list -}}{{- $usage := list -}}
@@ -39,6 +40,7 @@
 {{- $base = $m.legacy -}}
 {{- if and (eq $manager "brew") (eq $d.chezmoi.os "linux") -}}
 {{- range $prefix, $files := $catalog.legacy_brew_host_prefixes -}}{{- if hasPrefix $prefix $host -}}{{- $base = $files -}}{{- end -}}{{- end -}}
+{{- range $flag, $files := $catalog.legacy_brew_flags -}}{{- if index $d $flag | default false -}}{{- $base = $files -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- else -}}
 {{- $base = $m.base -}}

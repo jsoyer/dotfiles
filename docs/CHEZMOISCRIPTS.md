@@ -37,7 +37,7 @@ Handles manifests-based package installation and CLI tool setup, runs on manifes
 | `run_onchange_04-install-windows-packages.ps1` | Manifest change | Windows | Install packages from Scoop manifests |
 | `run_once_01-install-1password.sh` | Once | macOS, Linux | Install 1Password CLI via official repos |
 | `run_once_01-install-1password.ps1` | Once | Windows | Install 1Password CLI via Scoop |
-| `run_once_02-install-linuxbrew.sh` | Once | Linux (all profiles except OMV hosts; x86_64/arm64 only, needs sudo) | Install Linuxbrew by default (RPi/servers/debian too; servers/debian get only `Brewfile_minimal` = `mise`, RPi keeps its existing set). 32-bit Pis skip it and get a standalone mise |
+| `run_once_02-install-linuxbrew.sh` | Once | Linux (all profiles except OMV hosts and `pi_minimal = true` machines; x86_64/arm64 only, needs sudo) | Install Linuxbrew by default (RPi/servers/debian too; servers/debian get only `Brewfile_minimal` = `mise`, RPi keeps its existing set). 32-bit Pis skip it and get a standalone mise |
 | `run_onchange_05-install-linux-flatpak.sh` | Manifest change | Linux Desktop | Install Flatpak and Flatpak apps from `Flatpakfile_*` |
 | `run_onchange_05-install-toolboxes.sh` | Script/profile change | Fedora Atomic (host) | Create and configure Fedora toolbox containers |
 | `run_once_05-install-pi-apps.sh` | Once | Raspberry Pi (GUI) | Install Pi-Apps manager and GUI applications (Brave, Signal, Obsidian, etc.) |
@@ -46,6 +46,43 @@ Handles manifests-based package installation and CLI tool setup, runs on manifes
 | `run_once_install-claude-plugins-from-list.sh` | Once | Desktop profiles | Install additional Claude Code plugins from list |
 | `run_once_after_14-install-herdr.sh` | Once | Unix | Install herdr multiplexer (`--no-service` on Linux) |
 | `run_onchange_after_15-install-docker.{sh,ps1}` | Config change | `install_docker = true` | Install Docker / Podman / Colima / Docker Desktop |
+
+### Per-machine data flags
+
+Some behaviour is opt-in per machine through plain booleans under `[data]` in the
+local chezmoi config (`~/.config/chezmoi/chezmoi.toml`, rendered from
+`.chezmoi.toml.tmpl`). `.chezmoi.toml.tmpl` re-emits `fleet_controller`,
+`media_automation` and `pi_minimal` from the existing config on every `chezmoi init`
+(default `false` when absent), so a value set by hand in the generated file under
+`[data]` survives re-initialisation. Editing only the generated file is safe; there is
+no prompt for these flags.
+
+| Flag | Effect when `true` |
+|------|--------------------|
+| `media_automation` | Deploys `bin/` media_automation scripts (`.chezmoiignore.tmpl`); set it on the two NAS machines only |
+| `pi_minimal` | No Linuxbrew (`run_once_02-install-linuxbrew.sh`) and, on the legacy package profile, `Brewfile_brew_only` + `Brewfile_rpi` (`legacy_brew_flags` in `dot_private/package-layers.json`); for a Pi that keeps the minimal set (the `omv-` prefix keeps doing the same by name) |
+
+To set one: add `media_automation = true` (or `pi_minimal = true`) under `[data]` in
+`~/.config/chezmoi/chezmoi.toml`, then check with `chezmoi data | grep media_automation`
+and run `chezmoi apply`.
+
+Order for `pi_minimal`: (1) set the flag on the Pi, (2) merge the change that reads it,
+(3) only then clean up. Without the flag the Linuxbrew script is eligible to run on that Pi
+(it is `run_once`, so any change of its rendered content reruns it).
+
+On a flagged host the mise tooling script is unchanged and brew-agnostic: with no brew it
+installs the checksum-verified standalone `~/.local/bin/mise` (never compiled); a brew
+mise, when present, wins and the standalone copy is removed.
+
+Cleanup of an unwanted Linuxbrew prefix on a flagged host (a Pi has limited disk; the
+mise bottle alone is about 300 MB), after the flag is set and the change applied:
+
+```bash
+sudo rm -r /home/linuxbrew/.linuxbrew       # the Linuxbrew prefix, nothing else
+rm -r ~/.cache/linuxbrew ~/.cache/mise      # cached shell init for brew / mise
+# reinstall the standalone mise (run_onchange does not rerun by itself):
+chezmoi execute-template < "$(chezmoi source-path)/.chezmoiscripts/03-configure/run_onchange_after_install-mise-tools.sh.tmpl" | bash
+```
 
 Retired one-time cleanup/migration scripts (`run_once_07-*` through `run_once_15-*`, `run_once_migrate-aictx-config`) and `dot_private/packages.yaml` have been removed after completing fleet-wide rollout.
 
@@ -113,7 +150,7 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 **Fleet agent (`run_after_install-fleet-agent.sh.tmpl`):**
 - **Gating**: renders only on Linux when `.chezmoitemplates/can-sudo` is true; otherwise the script is empty
 - **Installs**: `/usr/local/libexec/fleet-agent` (`root:root 0755`, content embedded from `dot_local/share/fleet/agent/fleet-agent.sh`, SELinux label restored), then `loginctl enable-linger` for the user (detached updates survive the SSH session)
-- **Keys**: if `secret-read` (and `python3`) is available, reads `op://Infra/Fleet/public-key-<master>` for `REDACTED-HOST` and `REDACTED-HOST` and writes one `restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 ... fleet-master-<master>` line each into `~/.ssh/authorized_keys` (atomic write, symlink target preserved). A master removed from the script loses its line; an unreadable key keeps the existing line
+- **Keys**: if `secret-read` (and `python3`) is available, reads `op://Infra/Fleet/public-key-<master>` for each fleet master and writes one `restrict,command="/usr/local/libexec/fleet-agent" ssh-ed25519 ... fleet-master-<master>` line each into `~/.ssh/authorized_keys` (atomic write, symlink target preserved). A master removed from the script loses its line; an unreadable key keeps the existing line
 - **Reruns**: `run_after_` (every apply, after the targets, so the secret-read config is already written), self-healing. Fast path first, with no sudo and no secret read: if the installed agent is `root:root 0755` and identical to the embedded copy, and `authorized_keys` already has the forced-command line of every master (and none for a removed master), it exits silently. Otherwise it retries only what is missing
 - **Deferral**: if sudo needs a password and there is no terminal, `secret-read`/`python3` is missing or a key cannot be read (each `secret-read` call is bounded by `timeout 20`), it prints one short line on stderr and exits 0 (never fails or blocks `chezmoi apply`/`update`/autoupdate). The next apply retries; no state to reset
 - **Not covered**: OMV and PiKVM use `fleet bootstrap`. See [FLEET.md](FLEET.md)

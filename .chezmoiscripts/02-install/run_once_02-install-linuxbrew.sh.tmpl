@@ -4,7 +4,8 @@
 {{- /* Homebrew on Linux supports only x86_64 and arm64: 32-bit Pis (arch "arm") skip it and get mise as a standalone binary. */ -}}
 {{- $skipProfiles := list "windows" -}}
 {{- $brewArch := has .chezmoi.arch (list "amd64" "arm64") -}}
-{{- $isOMV := or (hasPrefix "omv-" .chezmoi.hostname) (hasPrefix "REDACTED-HOST" .chezmoi.hostname) -}}
+{{- /* pi_minimal (per-machine chezmoi data, default false): a Pi that keeps the legacy brew-only set and no Linuxbrew. */ -}}
+{{- $isOMV := or (hasPrefix "omv-" .chezmoi.hostname) (index . "pi_minimal" | default false) -}}
 {{- if and (eq .chezmoi.os "linux") (not (has $mp $skipProfiles)) $brewArch (not $isOMV) (eq (includeTemplate "can-sudo" .) "true") -}}
 #!/usr/bin/env bash
 [ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_once_02-install-linuxbrew.sh'

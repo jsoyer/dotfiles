@@ -56,15 +56,15 @@ At snapshot time, 21 manifests matched this machine convention:
 
 - Homebrew (15): `Brewfile_Jerome-Soyers-Mac-Mini-M6`,
   `Brewfile_Jerome-Soyers-Mac-mini-M4`,
-  `Brewfile_REDACTED-HOST`,
-  `Brewfile_REDACTED-HOST`, `Brewfile_REDACTED-HOST`,
+  `Brewfile_<host>`,
+  `Brewfile_<host>`, `Brewfile_<host>`,
   `Brewfile_JeromeSacMiniM6`, `Brewfile_JeromeSrsMiniM6`, `Brewfile_Mac`,
-  `Brewfile_MacBookPro`, `Brewfile_MacMiniIntel`, `Brewfile_REDACTED-HOST`,
-  `Brewfile_REDACTED-HOST`, `Brewfile_jsoyer-macOS`, `Brewfile_REDACTED-HOST`,
+  `Brewfile_MacBookPro`, `Brewfile_MacMiniIntel`, `Brewfile_<host>`,
+  `Brewfile_<host>`, `Brewfile_jsoyer-macOS`, `Brewfile_<host>`,
   `Brewfile_synapse`.
-- APT (4): `Aptfile_REDACTED-HOST`, `Aptfile_REDACTED-HOST`, `Aptfile_REDACTED-HOST`,
-  `Aptfile_REDACTED-HOST`.
-- DNF (2): `Dnffile_REDACTED-HOST`, `Dnffile_synapse`.
+- APT (4): `Aptfile_<host>`, `Aptfile_<host>`, `Aptfile_<host>`,
+  `Aptfile_<host>`.
+- DNF (2): `Dnffile_<host>`, `Dnffile_synapse`.
 - Other managers currently had no machine overlay named with this convention.
 
 The presence of a machine manifest does not prove it is used by the host whose
@@ -77,8 +77,9 @@ machine's data before merging, renaming, or deleting.
 - An absent `package_profile` still selects `legacy`. Historical lists
   (`Brewfile_personal`, `Brewfile_pro`, old distro lists, and `Scoopfile.json`)
   remain active for unregistered machines or those explicitly kept on `legacy`.
-- `legacy_brew_host_prefixes` gives `omv-*` and `REDACTED-HOST*` dedicated
-  Linuxbrew files (`Brewfile_brew_only`, `Brewfile_rpi`) instead of plain
+- `legacy_brew_host_prefixes` gives `omv-*` hosts dedicated
+  Linuxbrew files (`Brewfile_brew_only`, `Brewfile_rpi`); `legacy_brew_flags.pi_minimal`
+  (chezmoi data flag `pi_minimal`) selects the same files for a flagged Pi host instead of plain
   `Brewfile_<hostname>`.
 - The `Brewfile.tmpl` template assembles a Homebrew selection for `brew bundle`.
   Installers and wrappers also have out-of-manifest sources: Linux install

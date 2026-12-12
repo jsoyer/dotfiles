@@ -70,9 +70,6 @@ case "${_OS}" in
       # Raspberry Pi devices (any OS: raspbian, ubuntu, etc.)
       export STARSHIP_ICON_COLOR="red"
       case "${_HOST}" in
-        REDACTED-HOST*)
-          export STARSHIP_ICON="🌐"
-          ;;
         omv-*)
           export STARSHIP_ICON="🐟"
           ;;

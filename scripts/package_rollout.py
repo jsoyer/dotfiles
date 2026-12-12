@@ -214,8 +214,9 @@ def catalog_references(catalog):
         for config in profile["managers"].values():
             for key, files in config.items():
                 (layer_files if key in LAYER_KEYS else legacy_files).update(files)
-    for files in catalog.get("legacy_brew_host_prefixes", {}).values():
-        legacy_files.update(files)
+    for key in ("legacy_brew_host_prefixes", "legacy_brew_flags"):
+        for files in catalog.get(key, {}).values():
+            legacy_files.update(files)
     return layer_files, legacy_files
 
 

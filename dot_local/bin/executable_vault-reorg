@@ -413,7 +413,7 @@ def guard_clone(root):
             "reorganise in a separate Git clone, never in a synced folder")
     for url in git(root, "remote", "-v", check=False).split():
         if "github-vault-" in url:
-            die("this is the vault-git-sync work tree (REDACTED-HOST): use another clone")
+            die("this is the vault-git-sync work tree: use another clone")
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if not x.startswith(".") or os.path.islink(os.path.join(d, x))]
         for x in dirs + files:
@@ -629,7 +629,7 @@ def cmd_finish(root, a):
         r = subprocess.run(["ssh", "-o", "BatchMode=yes", "--", a.sync_ssh, cmd])
         print("LiveSync sync started" if r.returncode == 0 else f"could not start it: run `{cmd}` on the sync host")
     else:
-        print(f"now, on the sync host (REDACTED-HOST): {cmd}   — and do not edit in Obsidian until it ends")
+        print(f"now, on the sync host: {cmd}   — and do not edit in Obsidian until it ends")
     return 0
 
 
