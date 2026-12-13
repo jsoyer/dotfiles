@@ -45,6 +45,11 @@
       "machine_profile": "debian",
       "package_profile": "server",
       "target_kind": "host"
+    },
+    "bbh-network": {
+      "machine_profile": "rpi",
+      "package_profile": "server",
+      "target_kind": "host"
     }
   }
 }
