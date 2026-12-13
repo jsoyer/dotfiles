@@ -40,6 +40,11 @@
       "machine_profile": "rpi",
       "package_profile": "server",
       "target_kind": "host"
+    },
+    "vmi3622893": {
+      "machine_profile": "debian",
+      "package_profile": "server",
+      "target_kind": "host"
     }
   }
 }
