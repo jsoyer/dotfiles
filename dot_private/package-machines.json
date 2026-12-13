@@ -70,6 +70,16 @@
       "machine_profile": "rpi",
       "package_profile": "base",
       "target_kind": "host"
+    },
+    "synapse": {
+      "machine_profile": "fedora-desktop",
+      "package_profile": "personal",
+      "target_kind": "host"
+    },
+    "fedora-pve": {
+      "machine_profile": "fedora-desktop",
+      "package_profile": "personal",
+      "target_kind": "host"
     }
   }
 }
