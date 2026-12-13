@@ -340,6 +340,8 @@ class Register(Fixture):
         )
 
     def test_already_registered_host_only_updates_package_profile(self):
+        expected = self.registry()["machines"]
+        expected["JeromeSacMiniM6"]["package_profile"] = "personal"
         code, _, err = self.run_main(
             "--source",
             self.source,
@@ -354,9 +356,7 @@ class Register(Fixture):
             "--register",
         )
         self.assertEqual(code, 0, err)
-        machines = self.registry()["machines"]
-        self.assertEqual(machines["JeromeSacMiniM6"]["package_profile"], "personal")
-        self.assertEqual(len(machines), 1)
+        self.assertEqual(self.registry()["machines"], expected)
 
     def test_register_without_registry_file_creates_it_and_records_deletion(self):
         (self.private / "package-machines.json").unlink()
@@ -374,11 +374,11 @@ class Register(Fixture):
         )
 
     def test_register_lookup_is_case_insensitive_like_the_report(self):
+        expected = self.registry()["machines"]
+        expected["JeromeSacMiniM6"]["package_profile"] = "server"
         code, _, err = self.migrate("--write", "--register", host="jeromesacminim6")
         self.assertEqual(code, 0, err)
-        machines = self.registry()["machines"]
-        self.assertEqual(list(machines), ["JeromeSacMiniM6"])
-        self.assertEqual(machines["JeromeSacMiniM6"]["package_profile"], "server")
+        self.assertEqual(self.registry()["machines"], expected)
         for variant in ("jeromesacminim6", "JEROMESACMINIM6", "JeromeSacMiniM6"):
             self.assertTrue(layers._is_registered(self.source, variant), variant)
 

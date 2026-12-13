@@ -5,6 +5,11 @@
       "machine_profile": "mac-personal",
       "package_profile": "base",
       "target_kind": "host"
+    },
+    "looping": {
+      "machine_profile": "rpi",
+      "package_profile": "server",
+      "target_kind": "host"
     }
   }
 }
