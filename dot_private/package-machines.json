@@ -50,6 +50,11 @@
       "machine_profile": "rpi",
       "package_profile": "server",
       "target_kind": "host"
+    },
+    "satanas": {
+      "machine_profile": "rpi",
+      "package_profile": "server",
+      "target_kind": "host"
     }
   }
 }
