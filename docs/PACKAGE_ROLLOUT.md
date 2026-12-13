@@ -247,3 +247,27 @@ package-plan preview                         # the target: files and entries now
    does not confirm); keep the other.
 4. Flip the `hosts.tsv` row to `source=manual`, drop `forced-no-report`, validate it,
    then `verify` must print `OK <host>`.
+
+### Delivery watch (migrated but not delivered)
+
+While a `hosts.tsv` row still carries `forced-no-report`, the host is migrated but
+not delivered. `scripts/package_delivery_watch.py` (read-only; run it by hand or from
+a timer on the master) detects the first report of such a host and sends one message
+through `agent-alert` (category `fleet`; the token and chat id stay in its config):
+
+```bash
+python3 scripts/package_delivery_watch.py --table-dir <outside-repo>/rollout \
+  --reports ~/.local/state/fleet/packages/* --captures <outside-repo>/captures
+```
+
+- Stored reports never carry `installed`, so a plain report only yields a message with
+  the installed counts and the commands to take a capture. Put the output of
+  `package-plan report --json --installed` (taken on the host) in
+  `<outside-repo>/captures/<hostname -s>.json`; the next run then lists, per manager,
+  the installed identities the target layers do not select (names only, capped at 40).
+- Nothing is edited: adding the wanted entries to the overlay stays step 2 above.
+- Idempotent: `$XDG_STATE_HOME/package-rollout/package-delivery-watch.json` (default
+  `~/.local/state`, mode 0600) records `(report digest, stage)` per host, stage being
+  `report` or `compared`; a failed send is not recorded and is retried on the next run.
+- The watch ends for a host once step 4 removes the token. `--dry-run` only prints.
+- Tests: `python3 scripts/test_package_delivery_watch.py` (alert command stubbed).
