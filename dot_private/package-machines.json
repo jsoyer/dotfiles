@@ -35,6 +35,11 @@
       "machine_profile": "rpi",
       "package_profile": "server",
       "target_kind": "host"
+    },
+    "penelope": {
+      "machine_profile": "rpi",
+      "package_profile": "server",
+      "target_kind": "host"
     }
   }
 }
