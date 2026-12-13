@@ -65,6 +65,11 @@
       "machine_profile": "rpi",
       "package_profile": "base",
       "target_kind": "host"
+    },
+    "omv-nice": {
+      "machine_profile": "rpi",
+      "package_profile": "base",
+      "target_kind": "host"
     }
   }
 }
