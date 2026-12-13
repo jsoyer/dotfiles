@@ -55,6 +55,11 @@
       "machine_profile": "rpi",
       "package_profile": "server",
       "target_kind": "host"
+    },
+    "omv-dijon": {
+      "machine_profile": "rpi",
+      "package_profile": "base",
+      "target_kind": "host"
     }
   }
 }
