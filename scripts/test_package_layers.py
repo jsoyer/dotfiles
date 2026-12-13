@@ -862,5 +862,66 @@ exit $LASTEXITCODE
                 self.assertFalse((self.root / "git.log").exists())
 
 
+FORCED_MAC_TWINS = {
+    "intel": ("Jerome-Soyers-MacMini-Intel", "MacMiniIntel"),
+    "m4": ("Jerome-Soyers-MacMini-M4", "Jerome-Soyers-Mac-mini-M4"),
+}
+
+
+class ForcedMacMigration(unittest.TestCase):
+    """Decision D31: two Macs registered before their first report, under both
+    candidate short hostnames (only one is real; the other never matches)."""
+
+    def registry(self):
+        path = ROOT / "dot_private/package-machines.json"
+        return json.loads(path.read_text(encoding="utf-8"))["machines"]
+
+    def context(self, hostname, profile="personal"):
+        return layers.Context(ROOT, "mac-personal", profile, hostname, True, "host")
+
+    def test_every_candidate_is_registered_personal_and_unique(self):
+        machines = self.registry()
+        folded = [name.casefold() for name in machines]
+        self.assertEqual(len(folded), len(set(folded)))
+        for twins in FORCED_MAC_TWINS.values():
+            for name in twins:
+                self.assertEqual(
+                    machines[name],
+                    {
+                        "machine_profile": "mac-personal",
+                        "package_profile": "personal",
+                        "target_kind": "host",
+                    },
+                )
+
+    def test_twin_overlays_are_identical_and_only_host_extras(self):
+        for twins in FORCED_MAC_TWINS.values():
+            entries = []
+            for name in twins:
+                context = self.context(name)
+                host = context.directory / f"Brewfile_{name}"
+                parsed = layers.parse_entries(host, "brew")
+                self.assertTrue(parsed)
+                self.assertFalse(set(parsed) & set(context.entries("brew", shared=True)))
+                self.assertEqual(
+                    context.selection("brew")["files"][-1], f"Brewfile_{name}"
+                )
+                entries.append(parsed)
+            self.assertEqual(entries[0], entries[1])
+
+    def test_no_legacy_blob_is_inlined(self):
+        legacy = set(layers.parse_entries(ROOT / "dot_private/Brewfile_personal", "brew"))
+        for twins in FORCED_MAC_TWINS.values():
+            host = layers.parse_entries(ROOT / f"dot_private/Brewfile_{twins[0]}", "brew")
+            self.assertLess(len(host), 100)
+            self.assertLess(len(set(host) & legacy), 40)
+
+    def test_unrelated_host_never_reads_these_overlays(self):
+        files = self.context("Neo").selection("brew")["files"]
+        for twins in FORCED_MAC_TWINS.values():
+            for name in twins:
+                self.assertNotIn(f"Brewfile_{name}", files)
+
+
 if __name__ == "__main__":
     unittest.main()

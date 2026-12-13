@@ -193,3 +193,57 @@ Jérôme to merge.
 - Writing a tailnet domain name, private-network IP address, chat ID, or SSH
   username in a commit, PR, table, or this runbook.
 - Committing an `--installed` capture (they stay outside the repository).
+
+## 9. Forced Migration Without a Report (explicit exception)
+
+The rule "no migration without a valid report" (G2) has one documented exception,
+decision D31 of the private notes: two offline Macs (the Intel Mac mini and the M4
+Mac mini) are migrated from repository data only, and compared with their real
+state when they come back online. Nothing else is waived.
+
+How it works:
+
+- A machine is identified by `hostname -s` (case-insensitive) matched against the
+  keys of `dot_private/package-machines.json`; its overlay is
+  `dot_private/Brewfile_<hostname -s>` (exact case). The real short hostnames are
+  not known offline, so both candidate names of each Mac are registered with the
+  same entry (`mac-personal`, `personal`, `host`) and both twin overlay files carry
+  the same content. The candidate that never matches is inert: it affects no other
+  host, and a Mac whose real name is neither stays `legacy` (today's behaviour).
+- The usage `personal` is a guess (UNVERIFIED), like the machine profile.
+- The overlays hold only the host extras taken from the existing twin files; the
+  shared base, `package_tools` and `usage_personal` layers come from the catalog,
+  and the legacy `Brewfile_personal` list is not copied. Legacy entries that are
+  installed but absent from the layers are found at the comparison step.
+- `hosts.tsv` rows of these hosts keep `source=missing-report`, a real
+  `proposed_usage` and the note token `forced-no-report` (plus `D31`). `check`
+  refuses the token on any other kind of row; `verify` prints
+  `WAIVED <host> forced-no-report` instead of skipping silently. When the row gets
+  a real report (`source=manual`) the waiver no longer applies and every normal
+  gate (`not-validated`, `legacy`, `files-differ`...) runs again.
+- Applying runs `brew bundle install` only (no `cleanup`, no `--force`), so the
+  migration itself removes nothing. Pre-existing, unrelated removal paths remain:
+  on Intel the purge of formulae that mise provides, the removal of a Homebrew
+  `mise` in favour of the standalone one, and the deprecated-formula list of
+  `chezmoi-autoupdate`.
+
+Comparison on return (run on each Mac, by the owner, one Mac at a time):
+
+```bash
+hostname -s                                  # the real short name
+chezmoi update                               # first apply of the forced layers
+package-plan report --json --installed > ~/after.json
+python3 scripts/package_rollout.py ingest --paste ~/after.json --out <outside-repo>/reports
+package-plan preview                         # the target: files and entries now selected
+```
+
+1. Compare installed and target: identities in `after.json` (`installed`) that the
+   selected manifests (`package-plan preview`) do not list are the missing ones
+   (no earlier capture exists, so `diff-installed` has nothing to compare);
+   `package-plan report --json` shows `package_profile`, `registered` and the files read.
+2. Add each missing entry to `dot_private/Brewfile_<hostname -s>` (the overlay of the
+   real name), in the wave branch; do not re-add entries already in a shared layer.
+3. Delete the losing twin overlay and its registry entry (the name `hostname -s`
+   does not confirm); keep the other.
+4. Flip the `hosts.tsv` row to `source=manual`, drop `forced-no-report`, validate it,
+   then `verify` must print `OK <host>`.
