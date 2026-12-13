@@ -5,6 +5,26 @@
       "machine_profile": "mac-personal",
       "package_profile": "base",
       "target_kind": "host"
+    },
+    "Jerome-Soyers-MacMini-Intel": {
+      "machine_profile": "mac-personal",
+      "package_profile": "personal",
+      "target_kind": "host"
+    },
+    "MacMiniIntel": {
+      "machine_profile": "mac-personal",
+      "package_profile": "personal",
+      "target_kind": "host"
+    },
+    "Jerome-Soyers-MacMini-M4": {
+      "machine_profile": "mac-personal",
+      "package_profile": "personal",
+      "target_kind": "host"
+    },
+    "Jerome-Soyers-Mac-mini-M4": {
+      "machine_profile": "mac-personal",
+      "package_profile": "personal",
+      "target_kind": "host"
     }
   }
 }

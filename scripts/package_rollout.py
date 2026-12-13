@@ -21,7 +21,8 @@ two editable TSV tables (hosts.tsv, manifests.tsv) and ingested report files.
       JSON {manager: [files]} the validated usage of H (hosts.tsv) makes it read.
   verify --reports DIR_OR_FILE... --table-dir DIR [--source .] [--fleet fleet.yml]
       One line `OK <host>` or `FAIL <host> <reason>[,<reason>]` per host to migrate
-      (source fleet|manual, usage not exclude); exit 1 on any FAIL.
+      (source fleet|manual, usage not exclude); exit 1 on any FAIL. A missing-report row whose
+      note carries `forced-no-report` (decision D31) prints `WAIVED <host> forced-no-report`.
   diff-installed BEFORE.json AFTER.json
       Two `report --json --installed` captures of one host: `manager: identity` per
       identity lost (exit 1), additions only counted on stderr; exit 2 when the
@@ -77,6 +78,10 @@ MANIFEST_COLUMNS = (
     "note",
 )
 SOURCES = ("fleet", "manual", "missing-report", "no-chezmoi")
+# Explicit PRD exception (decision D31): a host migrated before its first report.
+# Only a note carrying this token on a missing-report row with a real usage waives
+# the report gate in `verify`; the waiver lapses as soon as the row has a report.
+FORCED_NOTE = "forced-no-report"
 USAGES = ("base", "personal", "professional", "server", "exclude", "")
 CLASSES = ("machine", "layer", "legacy", "control", "orphan")
 ACTIONS = ("keep", "allowlist", "delete")
@@ -799,6 +804,15 @@ def check_tables(table_dir, source, fleet, require_validated=False):
             problems.append(label + ": invalid proposed_usage")
         if row["validated"] not in ("yes", "no"):
             problems.append(label + ": validated must be yes or no")
+        if FORCED_NOTE in row["note"] and not (
+            row["source"] == "missing-report"
+            and row["proposed_usage"] not in ("", "exclude")
+        ):
+            problems.append(
+                label
+                + ": %s needs source missing-report and a real proposed_usage"
+                % FORCED_NOTE
+            )
         host = fleet.get(row["fleet_alias"])
         if (
             row["proposed_usage"] == "base"
@@ -985,6 +999,14 @@ def _verify_host(row, candidate, source, registry):
     return reasons
 
 
+def _is_forced(row):
+    return (
+        FORCED_NOTE in row["note"]
+        and row["source"] == "missing-report"
+        and row["proposed_usage"] not in ("", "exclude")
+    )
+
+
 def cmd_verify(args, out, err):
     source = Path(args.source)
     fleet = load_fleet(args.fleet or inventory.default_file())
@@ -995,6 +1017,9 @@ def cmd_verify(args, out, err):
     }
     failed, checked = False, set()
     for row in sorted(rows, key=_host_key):
+        if _is_forced(row):
+            out.write("WAIVED %s %s\n" % (row["fleet_alias"] or row["hostname"], FORCED_NOTE))
+            continue
         if row["source"] not in ("fleet", "manual") or row["proposed_usage"] == "exclude":
             continue
         key = _host_key_of(row)

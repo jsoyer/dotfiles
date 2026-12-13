@@ -1033,6 +1033,48 @@ class VerifyTests(VerifyFixture):
         code, out, _ = self.verify()
         self.assertEqual((code, out), (0, "OK laptop-a\n"))
 
+    def test_forced_no_report_waiver_is_explicit_and_lapses_with_a_report(self):
+        forced = self.host_row(
+            hostname="forced-mac",
+            fleet_alias="forced-mac",
+            source="missing-report",
+            note="forced-no-report D31",
+        )
+        self.set_hosts([self.host_row(), forced])
+        code, out, _ = self.verify()
+        self.assertEqual(code, 0)
+        self.assertIn("WAIVED forced-mac forced-no-report", out)
+        # Without the explicit note a missing-report host stays silently skipped
+        # (unchanged behaviour) and nothing is waived.
+        self.set_hosts([self.host_row(), dict(forced, note="")])
+        self.assertNotIn("WAIVED", self.verify()[1])
+        # Once the host has a real report (source manual) the waiver no longer
+        # applies: the normal gates (not-validated, files-differ...) run again.
+        self.set_hosts([self.host_row(), dict(forced, source="manual", validated="no")])
+        code, out, _ = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL forced-mac not-validated", out)
+
+    def test_forced_waiver_is_refused_on_other_rows(self):
+        for override in (
+            {"source": "fleet"},
+            {"source": "missing-report", "proposed_usage": "exclude"},
+            {"source": "missing-report", "proposed_usage": ""},
+        ):
+            self.set_hosts(
+                [
+                    self.host_row(
+                        hostname="forced-mac",
+                        fleet_alias="forced-mac",
+                        note="forced-no-report",
+                        **override
+                    )
+                ]
+            )
+            code, _, err = self.check()
+            self.assertEqual(code, 1, override)
+            self.assertIn("forced-no-report needs", err)
+
     def test_unregistered_report_of_unlisted_host_fails(self):
         write_report(
             self.run_dir, "stranger", make_report("stranger", registered=False)

@@ -1,9 +1,11 @@
-# Host overlay for Jerome-Soyers-Mac-mini-M4 — extras beyond the shared base.
+# Host overlay for Jerome-Soyers-Mac-mini-M4 — extras beyond the shared base (forced offline migration, see docs/PACKAGE_ROLLOUT.md section 9).
+# Twin file: identical content; the one `hostname -s` disproves is deleted at the comparison step.
 # Managed by breww. Do not edit manually.
 tap "can1357/tap"
 tap "docker/tap", trusted: true
 tap "mcs-cli/tap"
-tap "penso/tap"
+tap "penso/tap", trusted: { casks: ["herdr-gpui"] }
+tap "rjyo/moshi", trusted: true
 tap "wouterdebie/tap", trusted: { casks: ["davit"] }
 brew "crit"
 brew "sdl2-compat"
@@ -14,6 +16,7 @@ brew "hledger"
 brew "infisical"
 brew "lazysql"
 brew "mactop"
+brew "mosh"
 brew "podcast-dl"
 brew "poetry"
 brew "psqlodbc"
@@ -26,8 +29,10 @@ brew "can1357/tap/omp", trusted: true
 brew "khell/srm/srm", trusted: true
 brew "mcs-cli/tap/mcs", trusted: true
 brew "pulumi/tap/esc", trusted: true
+brew "rjyo/moshi/moshi-hook"
 brew "siderolabs/tap/omnictl", trusted: true
 cask "anaconda"
+# OBSOLETE? three antigravity casks (antigravity, -cli, -ide); confirm at the comparison step.
 cask "antigravity"
 cask "antigravity-cli"
 cask "antigravity-ide"
@@ -35,23 +40,24 @@ cask "bettercapture"
 cask "chatgpt"
 cask "codex-app"
 cask "davit"
-cask "firefox"
 cask "fliqlo"
 cask "fluidvoice"
 cask "grok-bot"
 cask "grok-build"
-cask "penso/tap/herdr-gpui", trusted: true
 cask "logitech-g-hub"
-cask "microsoft-edge"
-cask "paseo"
+cask "mimestream"
 cask "plaud"
 cask "t3-code"
 cask "termix-ssh/termix/termix"
 cask "tex-live-utility"
-cask "visual-studio-code"
 cask "vorssaint"
-cask "wispr-flow"
 cask "zoom"
+cask "firefox"
+cask "penso/tap/herdr-gpui", trusted: true
+cask "microsoft-edge"
+cask "paseo"
+cask "visual-studio-code"
+cask "wispr-flow"
 mas "Amphetamine", id: 937984704
 mas "djay Pro", id: 450527929
 mas "FaceScreen", id: 6702028512

@@ -1,19 +1,23 @@
-# Host overlay for MacMiniIntel — extras beyond the shared base.
+# Host overlay for MacMiniIntel — extras beyond the shared base (forced offline migration, see docs/PACKAGE_ROLLOUT.md section 9).
+# Twin file: identical content; the one `hostname -s` disproves is deleted at the comparison step.
 # Managed by breww. Do not edit manually.
 tap "can1357/tap"
 tap "mcs-cli/tap", trusted: true
 tap "rjyo/moshi", trusted: true
 brew "sdl2-compat"
-brew "pydantic"
 brew "herdr"
+brew "models"
 brew "openspec"
+brew "pnpm"
+# OBSOLETE? probable (flagged in the offline plan); confirm at the comparison step.
+brew "pydantic"
 brew "can1357/tap/omp", trusted: true
 brew "rjyo/moshi/moshi-hook", trusted: true
 cask "chatgpt"
 cask "fluidvoice"
-cask "font-source-sans-3"
 cask "grok-bot"
 cask "grok-build"
+cask "font-source-sans-3"
 cask "linear"
 cask "openlogi"
 mas "Remote Desktop", id: 409907375
