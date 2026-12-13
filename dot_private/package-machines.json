@@ -30,6 +30,11 @@
       "machine_profile": "rpi",
       "package_profile": "server",
       "target_kind": "host"
+    },
+    "diabolo": {
+      "machine_profile": "rpi",
+      "package_profile": "server",
+      "target_kind": "host"
     }
   }
 }
