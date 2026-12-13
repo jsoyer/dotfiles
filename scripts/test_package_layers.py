@@ -111,6 +111,25 @@ class Selection(Fixture):
         self.assertIn("brew:lazygit", context.entries("brew"))
         self.assertLess(len(context.entries("brew")), 35)
 
+    def test_openssh_server_is_in_base_not_usage_server(self):
+        expected = {
+            "Aptfile": "openssh-server",
+            "Dnffile": "openssh-server",
+            "Rpmfile": "openssh-server",
+            "Pacfile": "openssh",
+        }
+        for prefix, name in expected.items():
+            with self.subTest(prefix=prefix):
+                base = (self.private / f"{prefix}_base").read_text(
+                    encoding="utf-8"
+                ).split()
+                server = (
+                    self.private / f"{prefix}_usage_server"
+                ).read_text(encoding="utf-8").splitlines()
+                entries = [l.strip() for l in server if l.strip() and not l.startswith("#")]
+                self.assertEqual(base.count(name), 1)
+                self.assertEqual(entries, [])
+
     def test_unknown_profiles_and_path_traversal_are_rejected(self):
         for mp, pp, host in [
             ("unknown", "base", "Neo"),
@@ -244,7 +263,7 @@ class Edits(Fixture):
             ("fedora-desktop", "dnf", ["install", "htop"], "htop"),
             ("arch-desktop", "pacman", ["-S", "htop"], "htop"),
             ("arch-desktop", "aur", ["-S", "rtk-bin"], "rtk-bin"),
-            ("fedora-atomic", "rpm", ["install", "openssh-server"], "openssh-server"),
+            ("fedora-atomic", "rpm", ["install", "htop"], "htop"),
             (
                 "fedora-desktop",
                 "flatpak",

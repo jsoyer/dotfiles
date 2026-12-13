@@ -1,2 +1,3 @@
 # Git, curl, Python and the host shell are provided by the Atomic image.
 chezmoi
+openssh-server

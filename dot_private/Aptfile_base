@@ -13,3 +13,4 @@ bat
 fontconfig
 python3
 locales
+openssh-server

@@ -25,6 +25,10 @@ small and uses `apk` or `pacman`; FreeBSD uses `pkg`. The machine registry also
 records whether a Linux selection is a host or container. Alpine is detected
 from `/etc/os-release`; Arch initialization offers a container profile.
 
+The SSH server (`openssh-server`, or `openssh` on pacman) lives in the `base` layer
+of apt, dnf, rpm and pacman so every Linux machine stays reachable; the `server`
+usage manifests for those managers are intentionally empty.
+
 ## New MacBook Neo
 
 Choose a unique hostname for a new machine. If a package file already exists for

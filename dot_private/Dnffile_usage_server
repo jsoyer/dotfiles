@@ -1,1 +1,1 @@
-openssh-server
+# Intentionally empty: openssh is in the base layer so every machine can be reached over SSH.
