@@ -533,9 +533,11 @@ run mise install -y || migration_failed "mise install" "mise install -y failed" 
 # (backed up) and the mise copy go, then paseo-setup rewrites the unit (ExecStart
 # = npm-global binary) and restarts it. Every step is skipped when already done.
 paseo_npm_installed() { have npm && npm ls -g --depth=0 @getpaseo/cli >/dev/null 2>&1; }
+# conf.d/paseo.toml: written by older paseo-setup versions, outside chezmoi.
+PASEO_LEGACY_CONFD="${AGENT_HOST_PASEO_CONFD:-$HOME/.config/mise/conf.d/paseo.toml}"
 paseo_mise_entry() {
   local f
-  for f in "$ACTIVE_CONFIG" "$MISE_CONFIG"; do
+  for f in "$ACTIVE_CONFIG" "$MISE_CONFIG" "$PASEO_LEGACY_CONFD"; do
     [[ -f "$f" ]] && grep -Eq "^\"${PASEO_MISE_TOOL}\"[[:space:]]*=" "$f" && return 0
   done
   return 1
@@ -554,12 +556,16 @@ migrate_paseo() {
     changed=1
   fi
   if paseo_mise_entry; then
-    for f in "$ACTIVE_CONFIG" "$MISE_CONFIG"; do
+    for f in "$ACTIVE_CONFIG" "$MISE_CONFIG" "$PASEO_LEGACY_CONFD"; do
       [[ -f "$f" ]] && grep -Eq "^\"${PASEO_MISE_TOOL}\"[[:space:]]*=" "$f" || continue
       log "Paseo: removing the mise entry from ${f} (backup: ${f}.bak-agent-host-paseo)"
       if (( ! DRY_RUN )); then
         cp -p "$f" "${f}.bak-agent-host-paseo"
-        if [[ "$f" == "$ACTIVE_CONFIG" ]]; then
+        if [[ "$f" == "$PASEO_LEGACY_CONFD" ]]; then
+          # Not chezmoi-managed: drop just the Paseo line (node etc. stay).
+          sed -i.sedtmp "/^\"${PASEO_MISE_TOOL}\"[[:space:]]*=/d" "$f" && command rm -f "${f}.sedtmp" \
+            || { migration_failed paseo "could not drop the mise entry from ${f}" "edit ${f}: remove ${PASEO_MISE_TOOL}"; return 0; }
+        elif [[ "$f" == "$ACTIVE_CONFIG" ]]; then
           drop_pin "$PASEO_MISE_TOOL" || { migration_failed paseo "could not drop the mise entry from ${f}" "edit ${f}: remove ${PASEO_MISE_TOOL}"; return 0; }
         else
           migration_failed paseo "declared in ${f} (chezmoi-managed): remove it from the chezmoi source" "remove ${PASEO_MISE_TOOL} from config.toml.tmpl, chezmoi apply"
