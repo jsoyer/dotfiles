@@ -91,6 +91,7 @@ jobs:
           python3 scripts/test_livesync_setup_partial.py
           python3 scripts/test_vault_git_backup.py
           python3 scripts/test_livesync_chezmoi.py
+          python3 scripts/test_livesync_plugin_watch.py
           python3 scripts/test_agent_host_setup.py
           python3 scripts/test_sysup_os_check.py
           python3 scripts/test_sysup_ssh_regen.py
