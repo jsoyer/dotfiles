@@ -83,6 +83,7 @@ jobs:
           python3 scripts/test_op_backend.py
           python3 scripts/test_pct_tools.py
           python3 scripts/test_paseo_setup.py
+          python3 scripts/test_paseo_npm_global.py
           python3 scripts/test_obsidian_update.py
           python3 scripts/test_livesync_update.py
           python3 scripts/test_livesync_settings.py

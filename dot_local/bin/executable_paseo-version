@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #
-# paseo-version — Show the Paseo CLI version (installed through mise), its mise
-# version request, and the latest published @getpaseo/cli.
+# paseo-version — Show the Paseo CLI version, how it is installed (it must be a
+# real `npm -g` install: the daemon's UI "Update" button refuses a mise copy) and
+# the latest published @getpaseo/cli.
 # Read-only; needs no elevation.
 #
-# Update: agents-update (mise upgrade --bump without pinning Paseo, restart via --restart-on),
-# or its thin wrapper update-paseo.
+# Update: agents-update (npm install -g @getpaseo/cli@latest, restart via
+# --restart-on), or its thin wrapper update-paseo. Migrate a mise copy:
+# agent-host-setup --paseo.
 #
 set -uo pipefail
 
@@ -24,19 +26,24 @@ PASEO=""
 if command -v paseo >/dev/null 2>&1; then PASEO=paseo
 elif [[ -x "$SHIM" ]]; then PASEO="$SHIM"; fi
 if [[ -z "$PASEO" ]]; then
-  printf '  Installed : %smissing%s (mise: "npm:@getpaseo/cli", then paseo-setup)\n' "$c_y" "$c_0"
+  printf '  Installed : %smissing%s (agent-host-setup --paseo, then paseo-setup)\n' "$c_y" "$c_0"
   exit 0
 fi
 
 installed="$("$PASEO" --version 2>/dev/null | head -1 | tr -d '\r' | sed 's/^v//')"
 printf '  Installed : %s%s%s\n' "$c_b" "${installed:-unknown}" "$c_0"
 
-requested="$(grep -E '^"npm:@getpaseo/cli"' "$MISE_CONF" 2>/dev/null | grep -oE 'version *= *"[^"]+"' | head -1 | sed 's/.*"\(.*\)"/\1/')"
-[[ -z "$requested" ]] || printf '  Requested : %s (%s)\n' "$requested" "$MISE_CONF"
+if command -v npm >/dev/null 2>&1 && npm ls -g --depth=0 @getpaseo/cli >/dev/null 2>&1; then
+  printf '  Install   : npm -g (%s)\n' "$(npm prefix -g 2>/dev/null | head -1)"
+else
+  printf '  Install   : %snot an npm -g install%s (the daemon UI cannot update it): agent-host-setup --paseo\n' "$c_y" "$c_0"
+fi
+if grep -qE '^"npm:@getpaseo/cli"' "$MISE_CONF" 2>/dev/null; then
+  printf '  Legacy    : %sstill declared in mise%s (%s): agent-host-setup --paseo removes it\n' "$c_y" "$c_0" "$MISE_CONF"
+fi
 
 latest=""
-if command -v mise >/dev/null 2>&1; then latest="$(mise latest "npm:@getpaseo/cli" 2>/dev/null | head -1)"; fi
-if [[ -z "$latest" ]] && command -v npm >/dev/null 2>&1; then
+if command -v npm >/dev/null 2>&1; then
   latest="$(npm view @getpaseo/cli version 2>/dev/null | head -1)"
 fi
 if [[ -z "$latest" ]]; then
@@ -51,5 +58,5 @@ elif [[ "$installed" == "$latest" ]]; then
   printf '  State     : %s✔ up to date%s\n' "$c_g" "$c_0"
 else
   printf '  State     : %s⬆ update available (%s → %s)%s\n' "$c_y" "$installed" "$latest" "$c_0"
-  printf '              update-paseo (agents-update upgrades the latest request and restarts paseo.service)\n'
+  printf '              update-paseo (agents-update runs npm install -g and restarts paseo.service)\n'
 fi

@@ -11,8 +11,11 @@
 #               `mise upgrade --bump --pin --no-prune`: the global config holds
 #               exact versions and the previous ones stay installed, so a
 #               rollback is just restoring the config backup. Paseo is the
-#               exception: it requests `latest` and is upgraded separately
-#               without `--pin`, so it keeps following the stable release.
+#               exception: it is NOT in mise but a real `npm -g` install
+#               (`npm install -g @getpaseo/cli@latest`) because the daemon's UI
+#               "Update" button requires that. The version before the upgrade
+#               is recorded in the state dir (paseo-previous-version) and a
+#               failure prints `npm install -g @getpaseo/cli@<previous>`.
 #   self        vendor binaries with their own updater and no package feed
 #               (grok, agy, devin). Updated in place; no rollback
 #               is possible, so a broken one is reported, not hidden.
@@ -63,6 +66,7 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agents-update"
 ALERT_BIN="$(dirname "$(readlink -f "$0")")/agent-alert"
 [[ -x "$ALERT_BIN" ]] || ALERT_BIN="agent-alert"
 LOCK="${STATE_DIR}/lock"
+PASEO_PREV_FILE="${STATE_DIR}/paseo-previous-version"
 SERVICE_NAME="agents-update"
 
 # name : command used for the smoke test (first word must be on PATH or absolute)
@@ -216,7 +220,7 @@ uninstall_timer() {
 
 # --- Upgrade targets ----------------------------------------------------------
 # Print the global config's tools minus $HOLD and Paseo, one per line. The
-# pinned rollback set is always explicit; Paseo follows its own latest request.
+# pinned rollback set is always explicit; Paseo is an npm -g install (see below).
 upgrade_targets() {
   local tools t
   tools="$(mise ls --global --current --json 2>/dev/null | jq -r 'keys[]' 2>/dev/null)" \
@@ -238,6 +242,11 @@ mise_upgrade() {
     log "mise: held (not bumped): ${HOLD}"
   fi
   mise upgrade --bump --pin "$@" "${targets[@]}"
+}
+
+# Paseo installed with `npm install -g` (what the daemon's own updater needs).
+paseo_npm_managed() {
+  command -v npm >/dev/null 2>&1 && npm ls -g --depth=0 @getpaseo/cli >/dev/null 2>&1
 }
 
 paseo_held() {
@@ -287,9 +296,8 @@ fi
 if [[ "$MODE" == "dry-run" ]]; then
   dry_rc=0
   mise_upgrade --dry-run || dry_rc=$?
-  if ! paseo_held && grep -q '^"npm:@getpaseo/cli"' "$MISE_CONFIG" 2>/dev/null; then
-    log "Paseo (latest request, no pin):"
-    mise upgrade --bump --dry-run "npm:@getpaseo/cli" || dry_rc=$?
+  if ! paseo_held && command -v paseo >/dev/null 2>&1 && paseo_npm_managed; then
+    log "Paseo (npm -g): installed $(smoke 'paseo:paseo --version' | cut -d' ' -f2), latest $(npm view @getpaseo/cli version 2>/dev/null | head -1)"
   fi
   exit "$dry_rc"
 fi
@@ -347,30 +355,37 @@ elif (( mise_rc != 0 )); then
   warn "mise upgrade reported errors but every CLI still answers — kept."
 fi
 
-# Paseo stays on the rolling stable channel. Keep it outside the pinned set so
-# `--pin` cannot rewrite `latest`; its independent failure never rolls back the
-# other, already smoke-tested agent tools.
+# Paseo is a real `npm -g` install (its daemon's UI "Update" button runs
+# `npm install -g @getpaseo/cli@latest` and refuses a mise/symlinked copy), so
+# it is upgraded the same way here, outside the mise set: its failure never
+# rolls back the other, already smoke-tested agent tools.
 paseo_failed=0
-if (( rolled_back == 0 )) && ! paseo_held \
-  && grep -q '^"npm:@getpaseo/cli"' "$MISE_CONFIG" 2>/dev/null \
-  && command -v paseo >/dev/null 2>&1; then
-  paseo_before="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
-  if [[ "$paseo_before" == BROKEN ]]; then
-    warn "Paseo was already broken before its rolling update; left alone."
-  else
-    log "mise: upgrading Paseo on its latest request (config remains unchanged)…"
-    paseo_out="$(mise upgrade --bump --no-prune --yes 'npm:@getpaseo/cli' 2>&1)"; paseo_rc=$?
-    printf '%s\n' "$paseo_out" | grep -E '✓|✗|ERROR|WARN' | sed 's/^/  /' || true
-    paseo_after="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
-    if [[ "$paseo_after" == BROKEN ]]; then
-      paseo_failed=1
-      err "Paseo failed its smoke test after the rolling update; the other CLIs remain updated."
-      notify urgent "Agents: Paseo update failed on $(hostname)" \
-        "Paseo did not answer --version after updating on its latest channel. Other agent CLIs were not rolled back. Inspect mise output and paseo.service."
-    elif [[ "$paseo_before" != "$paseo_after" ]]; then
-      changes+=$'\n'"paseo ${paseo_before} → ${paseo_after}"
+if (( rolled_back == 0 )) && ! paseo_held && command -v paseo >/dev/null 2>&1; then
+  if paseo_npm_managed; then
+    paseo_before="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
+    if [[ "$paseo_before" == BROKEN ]]; then
+      warn "Paseo was already broken before its update; left alone."
+    else
+      # Recorded BEFORE the upgrade: the rollback target survives a failed run.
+      printf '%s\n' "$paseo_before" > "$PASEO_PREV_FILE"
+      log "npm -g: upgrading Paseo (was ${paseo_before})…"
+      paseo_out="$(npm install -g @getpaseo/cli@latest 2>&1)"; paseo_rc=$?
+      printf '%s\n' "$paseo_out" | tail -n 5 | sed 's/^/  /'
+      paseo_after="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
+      if [[ "$paseo_after" == BROKEN ]]; then
+        paseo_failed=1
+        err "Paseo failed its smoke test after the update; the other CLIs remain updated."
+        err "Roll Paseo back with: npm install -g @getpaseo/cli@${paseo_before}"
+        notify urgent "Agents: Paseo update failed on $(hostname)" \
+          "Paseo did not answer --version after npm install -g @getpaseo/cli@latest. Other agent CLIs were not rolled back.
+Roll back: npm install -g @getpaseo/cli@${paseo_before}  (then: sudo systemctl restart paseo.service)"
+      elif [[ "$paseo_before" != "$paseo_after" ]]; then
+        changes+=$'\n'"paseo ${paseo_before} → ${paseo_after}"
+      fi
+      (( paseo_rc == 0 )) || warn "npm reported an error while updating Paseo (smoke result: ${paseo_after})."
     fi
-    (( paseo_rc == 0 )) || warn "mise reported an error while updating Paseo (smoke result: ${paseo_after})."
+  elif grep -q '^"npm:@getpaseo/cli"' "$MISE_CONFIG" 2>/dev/null; then
+    warn "Paseo is still installed by mise: its daemon UI cannot update it. Migrate: agent-host-setup --paseo"
   fi
 fi
 

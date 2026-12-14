@@ -31,6 +31,6 @@ esac
 SHIM="${HOME}/.local/share/mise/shims/paseo"
 if command -v paseo >/dev/null 2>&1; then PASEO=paseo
 elif [[ -x "$SHIM" ]]; then PASEO="$SHIM"
-else echo "paseo-pair: paseo not found (mise: npm:@getpaseo/cli) — see paseo-setup" >&2; exit 1
+else echo "paseo-pair: paseo not found (npm install -g @getpaseo/cli@latest) — see paseo-setup" >&2; exit 1
 fi
 exec "$PASEO" daemon pair "$@"

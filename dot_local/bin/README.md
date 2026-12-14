@@ -666,7 +666,7 @@ the exception**:
 | **Moshi** (mobile terminal) | `--user` (+ launchd on macOS) | `agentctl install moshi` | `agentctl configure moshi` | `moshi-hook.service`, `moshi-update.{service,timer}` |
 | **herdr** (multiplexer) | `--user` | `agentctl install herdr` | `agentctl configure herdr` | `herdr-update.{service,timer}` (Linux) |
 | **T3 Code** (headless server) | `--user` (+ linger), Linux only | `agentctl install t3` | `agentctl configure t3`; `agentctl connect t3` | `t3code.service`, update and health timers |
-| **Paseo** (agent server) | **system** (root), Linux only | `agentctl install paseo` (mise) | `agentctl configure paseo` | `paseo.service`, firewall, health timer |
+| **Paseo** (agent server) | **system** (root), Linux only | `agentctl install paseo` (`npm install -g`) | `agentctl configure paseo` | `paseo.service`, firewall, health timer |
 
 `agentctl` is the user-facing lifecycle entry point for all four. It keeps
 software installation separate from configuring a machine as a server:
@@ -684,10 +684,11 @@ agentctl purge t3               # uninstall and erase local T3 data
 
 Targets are `t3`, `paseo`, `moshi` and `herdr` (`orca`, `happy` and `cursor`
 only for `uninstall`/`purge`: they are retired).
-For Paseo, `agentctl install paseo` installs the tool already declared in mise;
-run `agent-host-setup --paseo` first if that declaration is missing.
+For Paseo, `agentctl install paseo` runs `npm install -g @getpaseo/cli@latest`
+(Paseo is a real npm global, not a mise tool: the daemon UI "Update" button
+requires it); `agent-host-setup --paseo` does that plus the migration off mise.
 Where chezmoi manages `~/.config/mise/config.toml` (`chezmoi source-path`
-succeeds), `agent-host-setup` writes Paseo and any missing template tools to
+succeeds), `agent-host-setup` writes any missing template tools to
 `~/.config/mise/conf.d/agent-host.toml` instead (mise loads it as global config):
 chezmoi would rewrite `config.toml` and `mise prune` would then uninstall them.
 `agentctl configure <tool>` requires that tool to be installed first. It never
@@ -695,8 +696,8 @@ installs a missing binary implicitly. `install` does not enable the server or
 worker service. `pair` exists only for tools that offer client pairing; use
 `connect t3` for the T3 Connect account link. Each native command remains
 available for advanced options. `agentctl purge` removes local state but never
-edits chezmoi or mise manifests. Paseo's CLI remains managed by mise and is not
-removed by `paseo-uninstall`; remove it from the mise config explicitly if you
+edits chezmoi or mise manifests. Paseo's CLI is an npm global and is not
+removed by `paseo-uninstall`; run `npm uninstall -g @getpaseo/cli` if you
 no longer want it installed. `agentsvc status|update|restart|logs|reload` remains
 available for service-level operations.
 
@@ -864,12 +865,12 @@ Unattended update of the agent CLIs on such a host, with a smoke test and a
 rollback. Two channels:
 
 The full mise inventory and day-to-day usage is documented in
-[`docs/MISE.md`](../../docs/MISE.md). Paseo follows its `latest` request and
-is upgraded outside the pinned rollback group.
+[`docs/MISE.md`](../../docs/MISE.md). Paseo is a real `npm -g` install
+upgraded outside mise and the pinned rollback group.
 
 | Channel | CLIs | Update | Rollback |
 |---------|------|--------|----------|
-| mise (`npm:` / `pipx:` / `aqua:`) | claude, codex, copilot, opencode, opencode2, pi, omp, cline, vibe, gemini, paseo, rtk (+ node, bun, uv) | Pinned set: `mise upgrade --bump --pin --no-prune`; Paseo: `mise upgrade --bump --no-prune npm:@getpaseo/cli` (unless held; default hold on non-AVX2 CPUs: rtk) | Pinned set: restore the config backup; Paseo failure is reported separately and does not roll back the set |
+| mise (`npm:` / `pipx:` / `aqua:`) | claude, codex, copilot, opencode, opencode2, pi, omp, cline, vibe, gemini, paseo, rtk (+ node, bun, uv) | Pinned set: `mise upgrade --bump --pin --no-prune`; Paseo: `npm install -g @getpaseo/cli@latest` (unless held; default hold on non-AVX2 CPUs: rtk) | Pinned set: restore the config backup; Paseo failure is reported separately, does not roll back the set, and prints `npm install -g @getpaseo/cli@<previous>` |
 | vendor updater | grok, agy, devin | `<cli> update` (devin under `script`: it needs a terminal) | none — reported as broken |
 
 Every CLI must answer `--version` afterwards; a mise CLI that the upgrade broke
@@ -1222,7 +1223,7 @@ A CT started after weeks off catches up by itself: the update timers are
 
 `paseo-setup` turns a Linux box into an always-on [Paseo](https://paseo.sh)
 server reachable over Tailscale only, on the same model as the former Orca server.
-Install the CLI per user with mise first (`"npm:@getpaseo/cli"`), then, as root:
+Install the CLI per user as an npm global first (`agent-host-setup --paseo`, i.e. `npm install -g @getpaseo/cli@latest`), then, as root:
 
 ```bash
 paseo-setup --user <name>            # config + firewall + units + health timer
@@ -1296,10 +1297,8 @@ agents-update --install-timer --at 05:00 --user <name> --restart-on paseo=paseo.
   daemon then runs as `unconfined_service_t`, which may read the home. Harmless
   elsewhere.
 - **Hosts whose `config.toml` belongs to chezmoi** (Raspberry Pis, a desktop):
-  put Paseo in `~/.config/mise/conf.d/paseo.toml` instead (`node = "lts"` +
-  `"npm:@getpaseo/cli"`), and point agents-update at that file with a drop-in
-  `Environment="MISE_GLOBAL_CONFIG_FILE=<home>/.config/mise/conf.d/paseo.toml"`
-  (its backup and rollback then act on it, not on the chezmoi file). On a
+  Paseo needs no mise config (it is an `npm -g` install); `node = "lts"` must
+  still come from mise or the system. On a
   Raspberry Pi, also `Nice=19` + `IOSchedulingClass=idle`: a heavy `npm install`
   once rebooted one through the hardware watchdog.
 - **Paseo Desktop next to the service** (Linux rpm/AppImage): the app manages a
@@ -1582,7 +1581,7 @@ Remove Paseo systemd units, nftables firewall guard, and `/usr/local/sbin/paseo-
 
 ### paseo-version
 
-Read-only display of the installed Paseo CLI version, mise version request, and latest published `@getpaseo/cli`.
+Read-only display of the installed Paseo CLI version, its install origin (npm -g or legacy mise), and latest published `@getpaseo/cli`.
 
 ### pkgw
 

@@ -40,7 +40,12 @@
 #   agent-host-setup [--paseo] [--vendor] [--no-rtk] [--livesync NAME[,NAME...]] [--dry-run]
 #   agent-host-setup --check          state only (no changes)
 #
-#   --paseo    also add npm:@getpaseo/cli (the Paseo server host)
+#   --paseo    the Paseo server host: `npm install -g @getpaseo/cli@latest` (NOT
+#              mise: the daemon's UI "Update" button needs a real npm -g
+#              install). On an existing host it also migrates: backs up the
+#              mise config, drops the npm:@getpaseo/cli entry, uninstalls the
+#              mise copy, then rewrites/restarts paseo.service through
+#              `sudo -n paseo-setup`. Idempotent.
 #   --vendor   run the grok / agy installers when missing
 #   --livesync vault names to mirror on this headless host, e.g. noxys,jsoyer
 #              (each [a-z0-9][a-z0-9-]{0,31}; `work` is workstation-only: exit 4;
@@ -57,7 +62,7 @@ MISE_CONFIG="${MISE_GLOBAL_CONFIG_FILE:-$HOME/.config/mise/config.toml}"
 MISE_CONFD="${AGENT_HOST_MISE_CONFD:-$HOME/.config/mise/conf.d/agent-host.toml}"
 BASHRC="${AGENT_HOST_BASHRC:-$HOME/.bashrc}"
 MISE_BIN="$HOME/.local/bin/mise"
-PASEO_LINE='"npm:@getpaseo/cli" = { version = "latest", npm_args = "--ignore-scripts=false" }'
+PASEO_MISE_TOOL="npm:@getpaseo/cli"   # legacy mise declaration, migrated to npm -g by --paseo
 BLOCK_BEGIN="# >>> agent-host (managed by agent-host-setup) >>>"
 BLOCK_END="# <<< agent-host <<<"
 # name : official installer (same as the vendor docs; run only with --vendor)
@@ -141,11 +146,9 @@ fi
 # Print the template's [tools] entries missing from every config file given
 # ($@), plus the Paseo line with --paseo. Keys are compared as written.
 missing_tools() {
-  local extra=""
-  (( WITH_PASEO )) && extra="$PASEO_LINE"
-  python3 - "$TEMPLATE" "$extra" "$@" <<'PY'
+  python3 - "$TEMPLATE" "$@" <<'PY'
 import re, sys
-tpl, extra, cfgs = sys.argv[1], sys.argv[2], sys.argv[3:]
+tpl, cfgs = sys.argv[1], sys.argv[2:]
 key = re.compile(r'^\s*("[^"]+"|[A-Za-z0-9_.:@/-]+)\s*=')
 def tools(lines):
     out, sect, pending = [], None, []
@@ -168,8 +171,6 @@ for cfg in cfgs:
     except FileNotFoundError:
         pass
 want = tools(open(tpl).read().splitlines())
-if extra:
-    want += tools(["[tools]", extra])
 for k, block in want:
     if k not in have:
         print("\n".join(block))
@@ -196,36 +197,6 @@ else:
 tmp = p + ".tmp"
 with open(tmp, "w") as f:
     f.write("\n".join(lines) + "\n")
-os.replace(tmp, p)
-PY
-}
-
-# --paseo is an explicit opt-in to the rolling stable channel. Migrate an old
-# exact version in-place while preserving the package-specific npm arguments.
-ensure_paseo_latest() {
-  local config="$1"
-  python3 - "$config" <<'PY'
-import re, sys
-p = sys.argv[1]
-lines = open(p).read().splitlines()
-in_tools = False
-found = False
-for i, line in enumerate(lines):
-    section = line.strip()
-    if section.startswith("["):
-        in_tools = section == "[tools]"
-    if in_tools and re.match(r'^\s*"npm:@getpaseo/cli"\s*=', line):
-        if "version" in line:
-            lines[i] = re.sub(r'(version\s*=\s*)"[^"]+"', r'\1"latest"', line, count=1)
-        else:
-            lines[i] = '"npm:@getpaseo/cli" = { version = "latest", npm_args = "--ignore-scripts=false" }'
-        found = True
-if not found:
-    sys.exit(3)
-tmp = p + ".tmp"
-with open(tmp, "w") as f:
-    f.write("\n".join(lines) + "\n")
-import os
 os.replace(tmp, p)
 PY
 }
@@ -339,7 +310,6 @@ elif [[ ! -f "$MISE_CONFIG" ]]; then
   if (( ! DRY_RUN )); then
     mkdir -p "$(dirname "$MISE_CONFIG")"
     cp "$TEMPLATE" "$MISE_CONFIG"
-    (( WITH_PASEO )) && printf '%s\n' "$PASEO_LINE" | merge_into_config "$MISE_CONFIG"
   fi
 else
   add="$(missing_tools "$MISE_CONFIG")"
@@ -352,19 +322,6 @@ else
     fi
   else
     ok "mise config already has every template tool (versions left as they are)."
-  fi
-fi
-
-if (( WITH_PASEO )); then
-  if grep -Eq '^"npm:@getpaseo/cli"[[:space:]]*=' "$ACTIVE_CONFIG" 2>/dev/null; then
-    current_paseo="$(grep -E '^"npm:@getpaseo/cli"' "$ACTIVE_CONFIG" | grep -oE 'version *= *"[^"]+"' | head -1 | sed 's/.*"\([^"]*\)"/\1/')"
-    if [[ "$current_paseo" != latest ]]; then
-      log "Setting Paseo's mise request to latest${current_paseo:+ (was $current_paseo)}."
-      if (( ! DRY_RUN )); then
-        cp -p "$ACTIVE_CONFIG" "${ACTIVE_CONFIG}.bak-agent-host"
-        ensure_paseo_latest "$ACTIVE_CONFIG" || die "Could not update Paseo's mise request."
-      fi
-    fi
   fi
 fi
 
@@ -568,6 +525,66 @@ if (( ! DRY_RUN )); then migrate_owned; fi
 log "mise install (can take a few minutes)..."
 # A failing install must not skip the error report below: record it.
 run mise install -y || migration_failed "mise install" "mise install -y failed" "mise install -y (see the error above), then re-run agent-host-setup"
+
+# --- 5c. Paseo: a real `npm -g` install, not mise (--paseo) -----------------------
+# The Paseo daemon's UI "Update" button runs `npm install -g @getpaseo/cli@latest`
+# and refuses any copy that `npm -g ls` does not list (a mise install is one).
+# Order keeps a working Paseo at every step: npm copy first, then the mise entry
+# (backed up) and the mise copy go, then paseo-setup rewrites the unit (ExecStart
+# = npm-global binary) and restarts it. Every step is skipped when already done.
+paseo_npm_installed() { have npm && npm ls -g --depth=0 @getpaseo/cli >/dev/null 2>&1; }
+paseo_mise_entry() {
+  local f
+  for f in "$ACTIVE_CONFIG" "$MISE_CONFIG"; do
+    [[ -f "$f" ]] && grep -Eq "^\"${PASEO_MISE_TOOL}\"[[:space:]]*=" "$f" && return 0
+  done
+  return 1
+}
+migrate_paseo() {
+  local changed=0 f user="${USER:-$(id -un)}" setup="$HOME/.local/bin/paseo-setup"
+  have npm || { migration_failed paseo "npm not found on PATH (node comes from mise)" "mise install, then re-run agent-host-setup --paseo"; return 0; }
+  if paseo_npm_installed; then
+    ok "Paseo: already an npm -g install."
+  else
+    log "Paseo: npm install -g @getpaseo/cli@latest"
+    if ! run npm install -g @getpaseo/cli@latest </dev/null; then
+      migration_failed paseo "npm install -g @getpaseo/cli@latest failed; mise entry and copy kept" "npm install -g @getpaseo/cli@latest"
+      return 0
+    fi
+    changed=1
+  fi
+  if paseo_mise_entry; then
+    for f in "$ACTIVE_CONFIG" "$MISE_CONFIG"; do
+      [[ -f "$f" ]] && grep -Eq "^\"${PASEO_MISE_TOOL}\"[[:space:]]*=" "$f" || continue
+      log "Paseo: removing the mise entry from ${f} (backup: ${f}.bak-agent-host-paseo)"
+      if (( ! DRY_RUN )); then
+        cp -p "$f" "${f}.bak-agent-host-paseo"
+        if [[ "$f" == "$ACTIVE_CONFIG" ]]; then
+          drop_pin "$PASEO_MISE_TOOL" || { migration_failed paseo "could not drop the mise entry from ${f}" "edit ${f}: remove ${PASEO_MISE_TOOL}"; return 0; }
+        else
+          migration_failed paseo "declared in ${f} (chezmoi-managed): remove it from the chezmoi source" "remove ${PASEO_MISE_TOOL} from config.toml.tmpl, chezmoi apply"
+          return 0
+        fi
+      fi
+    done
+    changed=1
+  fi
+  if have mise && mise ls --installed 2>/dev/null | grep -q "^${PASEO_MISE_TOOL}[[:space:]]"; then
+    run mise uninstall --all "$PASEO_MISE_TOOL" </dev/null || warn "mise uninstall --all ${PASEO_MISE_TOOL} failed (leftover copy; harmless)."
+    run mise reshim >/dev/null 2>&1 || true
+    changed=1
+  fi
+  (( changed )) || return 0
+  if (( DRY_RUN )); then return 0; fi
+  if have systemctl && systemctl cat paseo.service >/dev/null 2>&1 && [[ -x "$setup" ]]; then
+    log "Paseo: rewriting paseo.service (ExecStart -> npm -g binary) and restarting it..."
+    sudo -n "$setup" --user "$user" </dev/null \
+      || warn "sudo -n paseo-setup failed. Run: sudo ${setup} --user ${user}"
+  else
+    warn "paseo.service not (re)written here. Run: sudo ${setup} --user ${user}"
+  fi
+}
+if (( WITH_PASEO )); then migrate_paseo; fi
 
 
 # --- 6. vendor CLIs ------------------------------------------------------------

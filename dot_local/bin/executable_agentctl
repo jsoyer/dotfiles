@@ -50,7 +50,7 @@ esac
 require_installed() {
   case "$TOOL" in
     t3)     command -v t3 >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/t3" ]] || die "T3 Code CLI missing; run: agentctl install t3" ;;
-    paseo)  command -v paseo >/dev/null 2>&1 || [[ -x "$HOME/.local/share/mise/shims/paseo" ]] || die "Paseo CLI missing; install npm:@getpaseo/cli with mise first" ;;
+    paseo)  command -v paseo >/dev/null 2>&1 || die "Paseo CLI missing; run: agentctl install paseo (npm install -g @getpaseo/cli@latest)" ;;
     moshi)  command -v moshi-hook >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/moshi-hook" ]] || die "Moshi Hook missing; run: agentctl install moshi" ;;
     herdr)  command -v herdr >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/herdr" ]] || die "herdr missing; run: agentctl install herdr" ;;
   esac
@@ -66,7 +66,7 @@ case "$ACTION" in
   install)
     case "$TOOL" in
       t3)     have t3-install; exec t3-install "$@" ;;
-      paseo)  have mise; exec mise install npm:@getpaseo/cli "$@" ;;
+      paseo)  have npm; exec npm install -g @getpaseo/cli@latest "$@" ;;
       moshi)  run_setup moshi-setup --no-service --no-hooks "$@" ;;
       herdr)  run_setup herdr-setup --no-service "$@" ;;
     esac ;;

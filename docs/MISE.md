@@ -98,8 +98,8 @@ it updates the set.
 
 The agent-host config (`dot_local/share/agent-host/mise-agents.toml`) manages
 Node, Bun, uv, OpenCode v1 (`opencode-ai`) and v2 (`@opencode/cli`), Cline,
-Obsidian Headless, Gemini CLI, Mistral Vibe, and RTK. Paseo is added only when
-requested (`agent-host-setup --paseo`).
+Obsidian Headless, Gemini CLI, Mistral Vibe, and RTK. Paseo is not declared
+there: `agent-host-setup --paseo` installs it with `npm install -g` (below).
 
 Seven AI CLIs are owned by `install-ai` (`install-ai --list-owned`: `claude`,
 `copilot`, `codex`, `grok`, `pi`, `omp`, `agy`) using each vendor's official
@@ -108,23 +108,51 @@ installer/channel (one channel per CLI), so they are never declared in
 removes any old mise copy/pin of those seven CLIs once the native binary answers
 `--version`. Cursor Agent and Devin are retired/not mise-managed.
 
-Paseo is optional and follows the latest stable npm release. Add or migrate it
-with:
+Paseo is optional and is **not a mise tool**: it is a real `npm -g` install of
+`@getpaseo/cli`, which follows the latest stable release. Why: the Paseo daemon's
+own UI "Update" button (`@getpaseo/server` `npm-global-cli.js` /
+`daemon-self-updater.js`) only works on a genuine global npm install. It needs
+`npm -g ls @getpaseo/cli` to list the package, refuses a symlinked install,
+requires the running server to live inside that install, and runs
+`npm install -g @getpaseo/cli@latest`. A mise install (under
+`~/.local/share/mise/installs/`) fails all of that. The daemon restart after the
+update is a separate request: the daemon exits and systemd restarts it.
 
 ```sh
-agent-host-setup --paseo
-paseo-version
+agent-host-setup --paseo     # install + migrate (below), idempotent
+paseo-version                # reports "Install : npm -g (<prefix>)"
 agents-update --dry-run
 update-paseo
 ```
 
-The declaration is `"npm:@getpaseo/cli" = { version = "latest", npm_args = "--ignore-scripts=false" }`.
-The updater excludes Paseo from the pinned rollback group, upgrades it with
-`mise upgrade --bump --no-prune npm:@getpaseo/cli`, smoke-tests it, and restarts
-`paseo.service` when its version changes if the restart hook was configured.
-Paseo's failure is reported independently and does not roll back the other
-agent tools. `update-paseo` updates the whole agent CLI set, as well as Paseo;
-it is not a Paseo-only update command.
+`agent-host-setup --paseo` on an existing host: `npm install -g
+@getpaseo/cli@latest`, then backs up the mise config
+(`<config>.bak-agent-host-paseo`), removes the `"npm:@getpaseo/cli"` entry,
+runs `mise uninstall --all npm:@getpaseo/cli` and `mise reshim`, then runs
+`sudo -n ~/.local/bin/paseo-setup --user $USER` (when `paseo.service` exists),
+which rewrites the unit and restarts it. Each step is skipped when already done.
+`paseo.service` runs the npm-global binary (`$(npm prefix -g)/bin/paseo`, else
+`~/.npm-global/bin/paseo`) through `/usr/bin/env`; node still comes from the
+mise shims on the unit's `PATH`.
+
+Updates: `agents-update` (timer) and `update-paseo` run
+`npm install -g @getpaseo/cli@latest` for Paseo and `mise upgrade --bump --pin
+--no-prune` for the rest. The Paseo version before the upgrade is recorded in
+`~/.local/state/agents-update/paseo-previous-version`, the smoke test is
+`paseo --version`, and `paseo.service` is restarted when the version changed
+(`--restart-on paseo=paseo.service`). Paseo's failure is reported independently
+and does not roll back the other agent tools. `update-paseo` updates the whole
+agent CLI set, as well as Paseo.
+
+Rollback of Paseo alone (the failure alert prints this command):
+
+```sh
+npm install -g @getpaseo/cli@<previous version>
+sudo systemctl restart paseo.service
+```
+
+A host that still has Paseo in mise is skipped by `agents-update` with a hint to
+run `agent-host-setup --paseo`.
 
 For other agent tools, `agents-update --dry-run` previews the pinned upgrade
 group. `AGENTS_UPDATE_HOLD` can hold tool names from automatic upgrades; the
@@ -137,8 +165,8 @@ old versions only after the rollback window.
   profile/OS conditions, then `chezmoi apply` on a representative host.
 - Agent host tool: edit `dot_local/share/agent-host/mise-agents.toml`; rerun
   `agent-host-setup` to merge newly declared entries. Existing entries are
-  intentionally preserved. For Paseo, `agent-host-setup --paseo` explicitly
-  migrates its request to `latest`.
+  intentionally preserved. For Paseo, `agent-host-setup --paseo` removes any
+  old mise entry and installs it with `npm install -g`.
 - Project tool: edit the repository's `mise.toml` or `.tool-versions`.
 - Remove a global managed tool by deleting its declaration from the owning
   template/config and applying the change. On hosts where the install script
@@ -150,7 +178,7 @@ file: change the source template. Agent hosts may instead set
 `MISE_GLOBAL_CONFIG_FILE` to a separate file; in that case, edit the config
 that `agent-host-setup` actually uses. Back up hand-maintained agent-host
 configs before running setup because setup may add missing tools and the
-explicit `--paseo` option updates Paseo's version request.
+explicit `--paseo` option removes Paseo's mise entry (backup kept).
 
 ## Version request versus installed version
 
@@ -158,6 +186,6 @@ The version in a config is a request, not always an exact installed version.
 `mise upgrade` updates what the request selects while preserving the request;
 `mise upgrade --bump` advances eligible requests. `--pin` writes the resolved
 version back as an exact request. It is intentionally used for the agent CLI
-rollback set and intentionally not used for Paseo. See the [mise upgrade
+rollback set; Paseo is not in mise at all. See the [mise upgrade
 reference](https://mise.jdx.dev/cli/upgrade.html) and [version request
 reference](https://mise.jdx.dev/dev-tools/versions.html).

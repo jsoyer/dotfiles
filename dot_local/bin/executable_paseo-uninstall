@@ -3,8 +3,8 @@
 #
 # Linux: `sudo paseo-setup --uninstall` (paseo, paseo-firewall and paseo-health
 # units, the nftables guard, /usr/local/sbin/paseo-health), then optionally drops
-# ~/.paseo. The CLI itself is a mise package: remove `npm:@getpaseo/cli` from
-# your mise config (and `mise prune`) to uninstall it; agent-alert is shared with
+# ~/.paseo. The CLI itself is an npm global: `npm uninstall -g @getpaseo/cli`
+# removes it; agent-alert is shared with
 # the Orca server and is left installed.
 # macOS: Paseo is just the cask.
 
@@ -20,8 +20,8 @@ Usage: paseo-uninstall [-y] [--purge]
   -y, --yes    do not ask for confirmation
   --purge      also drop ~/.paseo ($PASEO_HOME): config.json, password hash, logs
 
-Linux: runs `sudo paseo-setup --uninstall` (units + firewall). The mise package
-and ~/.paseo are kept unless --purge (data only; the package stays in mise).
+Linux: runs `sudo paseo-setup --uninstall` (units + firewall). The npm package
+and ~/.paseo are kept unless --purge (data only; the npm package stays).
 macOS: uninstalls the paseo cask.
 EOF
 }
