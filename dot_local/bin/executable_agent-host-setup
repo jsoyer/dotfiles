@@ -563,7 +563,9 @@ migrate_paseo() {
         cp -p "$f" "${f}.bak-agent-host-paseo"
         if [[ "$f" == "$PASEO_LEGACY_CONFD" ]]; then
           # Not chezmoi-managed: drop just the Paseo line (node etc. stay).
-          sed -i.sedtmp "/^\"${PASEO_MISE_TOOL}\"[[:space:]]*=/d" "$f" && command rm -f "${f}.sedtmp" \
+          # awk, not sed: the tool name contains a "/" (it broke a sed address).
+          { tmp="$(mktemp)" && awk -v t="\"${PASEO_MISE_TOOL}\"" 'index($0, t) != 1' "$f" > "$tmp" \
+              && cat "$tmp" > "$f"; command rm -f "$tmp"; } \
             || { migration_failed paseo "could not drop the mise entry from ${f}" "edit ${f}: remove ${PASEO_MISE_TOOL}"; return 0; }
         elif [[ "$f" == "$ACTIVE_CONFIG" ]]; then
           drop_pin "$PASEO_MISE_TOOL" || { migration_failed paseo "could not drop the mise entry from ${f}" "edit ${f}: remove ${PASEO_MISE_TOOL}"; return 0; }
