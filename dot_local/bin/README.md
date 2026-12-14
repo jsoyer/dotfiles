@@ -1027,6 +1027,12 @@ to write-only rsync into `incoming/` by one `authorized_keys` line, verify
 command="/usr/bin/rrsync -wo /home/<user>/.local/share/livesync-cli/incoming",restrict,from="<tailnet IP of the builder>" ssh-ed25519 AAAA... livesync-push
 ```
 
+A builder that pushes builds with Node major `LIVESYNC_BUILD_NODE_MAJOR` (default
+`22`, env or `update.env`): a system/PATH Node of another major is skipped and
+`mise install node@22` is used, because a receiver refuses a release built for a
+different Node major (`incoming release built for Node 26, receiver has 22`). After
+fixing a builder, run `livesync-update --force` on it to rebuild and re-push.
+
 The receiver activates a pushed release locally through the
 `livesync-incoming.path` unit; only the build step has a hardware guard.
 
