@@ -1,0 +1,35 @@
+name: LiveSync plugin release watch
+
+# Weekly check of the upstream Self-hosted LiveSync PLUGIN releases (stable, not `-cli`;
+# the CLI pin is handled by livesync-bump). A release newer than the last announced one
+# opens ONE issue "LiveSync plugin <version> released"; GitHub notifies the owner. The
+# issues themselves (open or closed, exact title) are the state, so a re-run never
+# duplicates. Logic and tests: scripts/livesync_plugin_watch.py. The token comes from
+# the environment only; no secret is needed.
+
+on:
+  schedule:
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: livesync-plugin-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Announce a new plugin release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/livesync_plugin_watch.py

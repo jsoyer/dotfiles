@@ -1011,6 +1011,12 @@ python3 ~/.local/bin/secret-read --item op://Infra/LiveSync-Noxys \
 
 See [GENERATED_CONFIG.md](../../docs/GENERATED_CONFIG.md#livesync-settings).
 
+**Plugin release watch.** The weekly `livesync-plugin-watch` workflow
+(`scripts/livesync_plugin_watch.py`) opens one issue `LiveSync plugin <version> released`
+when upstream publishes a newer stable plugin release (not `-cli`), as a reminder to update
+the Obsidian plugin on the clients and to check the CLI pin. Existing issues, open or
+closed, are the state: it never opens a duplicate.
+
 **livesync-update.** Builds only the pinned release (a bump is a commit that
 changes `pin.env`; the weekly `livesync-bump` workflow proposes it as one PR,
 merged by hand), `npm ci --omit=dev` from our own lockfile, tests, switches
