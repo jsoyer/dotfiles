@@ -229,9 +229,7 @@ class ConfigTemplate(Render):
 
     def test_every_headless_profile_never_gets_work(self):
         for p in HEADLESS:
-            self.assertNotIn(
-                "work", [n for n, _, _, _ in self.vaults(self.toml(p))], p
-            )
+            self.assertNotIn("work", [n for n, _, _, _ in self.vaults(self.toml(p))], p)
 
     def test_no_prompt_cases_give_an_empty_list(self):
         for label, profile, pp, env in (
@@ -307,8 +305,10 @@ class ConfigTemplate(Render):
         self.assertEqual((ls["deny"], ls["build"], ls["push_to"]), (False, True, []))
         self.assertEqual([x["name"] for x in ls["vaults"]], ["noxys", "jsoyer"])
         self.assertEqual(d["data"]["machine_profile"], "rpi")
-        self.assertEqual(d["age"]["recipient"],  # public default, no prompt
-                         "age1uylugjfzcgzrjdy0znqh7387c74twnkj94heajuunh8hrx3h397svxns73")
+        self.assertEqual(
+            d["age"]["recipient"],  # public default, no prompt
+            "age1uylugjfzcgzrjdy0znqh7387c74twnkj94heajuunh8hrx3h397svxns73",
+        )
         self.assertEqual(d["edit"]["command"], "nvim")
         self.assertEqual(d["merge"]["command"], "nvim")
         self.assertEqual(d["git"]["autoAdd"], False)
@@ -782,7 +782,9 @@ class RunOnchangeExecution(Render):
         self.run_script(sb)
         calls = sb.calls()
         self.assertEqual(
-            len([c for c in calls if c.startswith("livesync-settings render")]), 2, calls
+            len([c for c in calls if c.startswith("livesync-settings render")]),
+            2,
+            calls,
         )
         self.assertFalse([c for c in calls if c.startswith("op")], calls)
 
@@ -1084,6 +1086,14 @@ class BumpWorkflowContract(unittest.TestCase):
             r"uses: actions/checkout@v5\n        with:\n(?:          .*\n)*?          persist-credentials: false\n",
         )
         self.assertEqual(text.count("persist-credentials"), 1)
+
+    def test_runner_node_ships_npm_11_for_the_lockfile_refresh(self):
+        # npm 10 (Node 22) dies with "Cannot read properties of null (reading
+        # 'edgesOut')" on `npm install --package-lock-only` for the pinned
+        # package.json; the committed lockfiles come from npm 11 (Node 24+).
+        m = re.search(r"node-version: '(\d+)'", BUMP.read_text())
+        self.assertIsNotNone(m)
+        self.assertGreaterEqual(int(m.group(1)), 24)
 
     def test_header_warns_that_the_bot_owns_the_branch(self):
         head = BUMP.read_text().split("\non:\n")[0]

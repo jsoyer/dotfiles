@@ -39,7 +39,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          # Node 24 ships npm 11; npm 10 (Node 22) crashes on the lockfile refresh
+          node-version: '24'
 
       - name: Propose the pin bump
         env:
