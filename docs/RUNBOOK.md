@@ -473,6 +473,8 @@ livesync-setup --reset-partial <name> [--dry-run]
 livesync-setup --instance <name> --mode daemon
 ```
 
+A daemon can stall silently (process alive, 0% CPU, no incoming changes, no log). `livesync-mirror@.service` therefore carries `RuntimeMaxSec=6h`: systemd stops the daemon every 6 hours (`SERVICE_RESULT=timeout`) and `Restart=on-failure` starts it again, which re-runs the startup replication (about 4-5 minutes on a Raspberry Pi; the 5 min `StartLimitIntervalSec` window is not affected). `livesync --alert-on-exit` logs this stop in `~/.local/state/livesync-cli/<name>.log` but sends no agent-alert; a stop timeout ended by SIGKILL and any other failure still alert. Alternative, not the default: `LIVESYNC_INTERVAL=<seconds>` in `instance.env` makes the daemon poll instead of using the CouchDB `_changes` feed.
+
 ### Rollback a Bad Update
 
 ```bash

@@ -17,7 +17,8 @@
 #                   the daemon (the lock keeps the daemon pid)
 #   --alert-on-exit ExecStopPost: logs every stop (exit line) in the instance state log, one
 #                   agent-alert per 6 h and instance when $SERVICE_RESULT is not
-#                   "success" (result line only, never agent-alert's stderr); always exit 0
+#                   "success" (a "timeout" not ended by KILL/ABRT is the unit's RuntimeMaxSec
+#                   stall guard: logged, not alerted; result line only, never agent-alert's stderr); always exit 0
 # livesync status  last exit and last alert from ~/.local/state/livesync-cli/<N>.log, unit
 #                   state, journal diagnosis; no database access (exit 2 with arguments)
 #
@@ -170,6 +171,12 @@ alert_on_exit() {
   st="$(printf '%s' "${EXIT_STATUS:-}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)"
   state_log exit "code=${st:--} result=${res:--} unit=livesync-mirror@$INSTANCE.service"
   case "$res" in '' | success) state_log_trim; return 0 ;; esac
+  # RuntimeMaxSec expiry (periodic stall guard) is SERVICE_RESULT=timeout after SIGTERM
+  # (the daemon may exit by signal TERM or with a code); a stop timeout ends in SIGKILL/ABRT
+  # and still alerts.
+  if [ "$res" = timeout ]; then
+    case "$st" in KILL | ABRT) ;; *) state_log_trim; return 0 ;; esac
+  fi
   if ! alert_rate_limited; then
     host="$(hostname 2>/dev/null)"
     [ -n "$host" ] || host="$(uname -n 2>/dev/null)"
