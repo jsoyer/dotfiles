@@ -5,7 +5,7 @@ Looks at the stable (non-draft, non-prerelease, not `-cli`) releases of
 vrtmrz/obsidian-livesync. When the newest one is newer than every release already
 announced, it opens the issue `LiveSync plugin <version> released` in the current
 repository. "Already announced" is read from the issues themselves (open and closed,
-exact title match), so no state file is needed and a re-run never duplicates.
+exact title match, bot-authored only), so no state file is needed and a re-run never duplicates.
 
 Uses the `gh` CLI; the token comes from GH_TOKEN in the environment only.
 Exit 0 on success or nothing to do, 1 when a GitHub call fails.
@@ -21,6 +21,9 @@ from typing import List, Optional, Tuple
 
 UPSTREAM = "vrtmrz/obsidian-livesync"
 TAG_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)$")
+# Login of issues created with GITHUB_TOKEN: gh prints `app/github-actions`, the REST
+# API `github-actions[bot]`. Any other author is untrusted (the repo is public).
+BOT_LOGINS = {"app/github-actions", "github-actions", "github-actions[bot]"}
 TITLE_RE = re.compile(r"^LiveSync plugin ([0-9]+\.[0-9]+\.[0-9]+) released$")
 
 
@@ -75,7 +78,11 @@ def run(gh) -> int:
         print("no stable plugin release found")
         return 0
     key = version_key(rel["tag_name"])
-    titles = gh.issue_titles()
+    titles = [
+        i.get("title", "")
+        for i in gh.issues()
+        if (i.get("author") or {}).get("login") in BOT_LOGINS
+    ]
     if title_for(rel["tag_name"]) in titles:
         print("%s already announced" % rel["tag_name"])
         return 0
@@ -98,7 +105,7 @@ class GhCli:
         out = self._gh("api", "repos/%s/releases?per_page=50" % UPSTREAM)
         return json.loads(out)
 
-    def issue_titles(self) -> List[str]:
+    def issues(self) -> List[dict]:
         out = self._gh(
             "issue",
             "list",
@@ -109,9 +116,9 @@ class GhCli:
             "--limit",
             "200",
             "--json",
-            "title",
+            "title,author",
         )
-        return [i["title"] for i in json.loads(out)]
+        return json.loads(out)
 
     def create_issue(self, title: str, body: str) -> None:
         self._gh("issue", "create", "--title", title, "--body", body)

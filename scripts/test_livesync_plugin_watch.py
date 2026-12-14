@@ -33,8 +33,13 @@ class FakeGh:
     def list_releases(self):
         return self.releases
 
-    def issue_titles(self):
-        return list(self.titles)
+    def issues(self):
+        out = []
+        for t in self.titles:
+            # plain strings are genuine bot issues; tuples carry an explicit author
+            title, author = t if isinstance(t, tuple) else (t, "app/github-actions")
+            out.append({"title": title, "author": {"login": author}})
+        return out
 
     def create_issue(self, title, body):
         self.created.append((title, body))
@@ -80,7 +85,7 @@ class Run(unittest.TestCase):
         self.assertEqual(len(gh.created), 1)
 
     def test_closed_issue_counts_as_announced(self):
-        # issue_titles() covers open and closed issues alike
+        # issues() covers open and closed issues alike
         gh = FakeGh([rel("1.0.55")], ["LiveSync plugin 1.0.55 released"])
         w.run(gh)
         self.assertEqual(gh.created, [])
@@ -96,6 +101,23 @@ class Run(unittest.TestCase):
         self.assertEqual(
             [t for t, _ in gh.created], ["LiveSync plugin 1.0.55 released"]
         )
+
+    def test_forged_issue_by_another_user_does_not_suppress(self):
+        forged = ("LiveSync plugin 99.0.0 released", "mallory")
+        gh = FakeGh([rel("1.0.55")], [forged])
+        w.run(gh)
+        self.assertEqual([t for t, _ in gh.created], ["LiveSync plugin 1.0.55 released"])
+
+    def test_forged_same_title_does_not_block_real_announcement(self):
+        gh = FakeGh([rel("1.0.55")], [("LiveSync plugin 1.0.55 released", "mallory")])
+        w.run(gh)
+        self.assertEqual(len(gh.created), 1)
+
+    def test_bot_login_spellings_are_accepted(self):
+        for login in ("app/github-actions", "github-actions", "github-actions[bot]"):
+            gh = FakeGh([rel("1.0.55")], [("LiveSync plugin 1.0.55 released", login)])
+            w.run(gh)
+            self.assertEqual(gh.created, [], login)
 
     def test_unrelated_titles_do_not_block(self):
         gh = FakeGh([rel("1.0.55")], ["LiveSync plugin 1.0.55 released?", "other"])
