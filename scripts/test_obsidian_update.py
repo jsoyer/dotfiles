@@ -88,7 +88,7 @@ class Wiring(unittest.TestCase):
             self.assertIn('/.npm-global/bin" /home/linuxbrew/.linuxbrew/bin; do', text)
 
     def test_paseo_exec_goes_through_env_for_selinux(self):
-        self.assertIn("ExecStart=/usr/bin/env ${SHIM} daemon run --home", SETUP)
+        self.assertIn("ExecStart=/usr/bin/env ${PASEO_BIN} daemon run --home", SETUP)
 
     def test_devin_acp_provider(self):
         self.assertIn('devin={"extends":"acp","label":"Devin","command":["devin","acp"]}', SETUP)

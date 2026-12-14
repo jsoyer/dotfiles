@@ -441,6 +441,16 @@ class PaseoHelpers(SandboxCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("0.17.4", r.stdout)
         self.assertIn("0.18.0", r.stdout)
+        self.assertIn("npm -g", r.stdout)  # the stub npm lists the package
+
+    def test_version_flags_a_copy_that_is_not_an_npm_global(self):
+        sb = self.sandbox()
+        (sb.stubs / "npm").write_text(
+            LOGGER + 'case "$*" in "ls -g"*) exit 1 ;; "view"*) echo 0.18.0 ;; esac\n'
+        )
+        r = sb.run("paseo-version")
+        self.assertIn("not an npm -g install", r.stdout)
+        self.assertIn("agent-host-setup --paseo", r.stdout)
 
     def test_uninstall_runs_paseo_setup_and_keeps_data_unless_purge(self):
         sb = self.sandbox()

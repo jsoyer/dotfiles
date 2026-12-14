@@ -5,9 +5,9 @@
 #
 # Paseo (https://paseo.sh) is a daemon that drives coding agents (Claude Code,
 # Codex, OpenCode...) for desktop, mobile and web clients. Install it per user
-# with mise first, e.g. in ~/.config/mise/config.toml:
-#   "npm:@getpaseo/cli" = { version = "latest", npm_args = "--ignore-scripts=false" }
-# (node-pty ships prebuilds; the flag keeps its install script when one is needed.)
+# as a REAL npm global (not mise: the daemon's UI "Update" button refuses
+# anything `npm -g ls` does not list): `agent-host-setup --paseo`, or
+#   npm install -g @getpaseo/cli@latest
 #
 # What it sets up (root, systemd):
 #   1. ~/.paseo/config.json   listen 0.0.0.0:<port>, relay OFF, web UI ON,
@@ -117,8 +117,6 @@ command -v nft >/dev/null || die "nftables is required (apt-get install nftables
 # sudo's secure_path skips ~/.local/bin: keep a copy where `sudo paseo-setup` finds it.
 SELF_BIN="/usr/local/bin/paseo-setup"
 [[ "$(readlink -f -- "$0")" -ef "$SELF_BIN" ]] || install -m 0755 "$(readlink -f -- "$0")" "$SELF_BIN"
-SHIM="${SVC_HOME}/.local/share/mise/shims/paseo"
-[[ -x "$SHIM" ]] || die "No mise shim at $SHIM: add npm:@getpaseo/cli to ${SVC_USER}'s mise config, then mise install."
 
 # Where the agents live. mise shims, vendor installers (~/.local/bin,
 # ~/.grok/bin), plus the npm global prefix and Linuxbrew when they exist
@@ -136,6 +134,14 @@ as_user() {
     MISE_STATE_DIR="${SVC_HOME}/.local/state/mise" MISE_CACHE_DIR="${SVC_HOME}/.cache/mise" \
     PASEO_HOME="${SVC_HOME}/.paseo" bash -c 'cd "$HOME" && "$@"' _ "$@"
 }
+
+# Paseo is a real `npm -g` install (its daemon's UI "Update" button needs one):
+# the unit runs the npm global binary, found with `npm prefix -g` (the mise
+# shims put node/npm on PATH), else the ~/.npm-global prefix used elsewhere here.
+PASEO_BIN="$({ as_user npm prefix -g 2>/dev/null || true; } | tail -1)/bin/paseo"
+[[ -x "$PASEO_BIN" ]] || PASEO_BIN="${SVC_HOME}/.npm-global/bin/paseo"
+[[ -x "$PASEO_BIN" ]] || die "No npm -g Paseo for ${SVC_USER} (looked at ${PASEO_BIN}): run agent-host-setup --paseo (npm install -g @getpaseo/cli@latest)."
+case ":${AGENT_PATH}:" in *":$(dirname "$PASEO_BIN"):"*) ;; *) AGENT_PATH+=":$(dirname "$PASEO_BIN")" ;; esac
 
 # --- 1. Paseo config -----------------------------------------------------------
 HOST_SHORT="$(hostname -s)"
@@ -238,10 +244,12 @@ Environment="HOME=${SVC_HOME}"
 Environment="PASEO_HOME=${SVC_HOME}/.paseo"
 # Agent tools may isolate XDG_*: pin mise to its real dirs so the shims still work.
 Environment="MISE_DATA_DIR=${SVC_HOME}/.local/share/mise" "MISE_CONFIG_DIR=${SVC_HOME}/.config/mise" "MISE_STATE_DIR=${SVC_HOME}/.local/state/mise" "MISE_CACHE_DIR=${SVC_HOME}/.cache/mise"
-# Through /usr/bin/env: under SELinux (Fedora, Enforcing) init_t may not
-# execute the shim in /home (203/EXEC "Permission denied"); env is bin_t, so the
-# daemon runs as unconfined_service_t, which may. A no-op everywhere else.
-ExecStart=/usr/bin/env ${SHIM} daemon run --home ${SVC_HOME}/.paseo
+# The npm -g binary (see PASEO_BIN), not a mise shim: the daemon's UI updater
+# refuses anything that "npm -g ls" does not list. Through /usr/bin/env: under
+# SELinux (Fedora, Enforcing) init_t may not execute a file in /home (203/EXEC
+# "Permission denied"); env is bin_t, so the daemon runs as unconfined_service_t,
+# which may. A no-op everywhere else.
+ExecStart=/usr/bin/env ${PASEO_BIN} daemon run --home ${SVC_HOME}/.paseo
 Restart=on-failure
 RestartSec=5
 KillMode=mixed

@@ -93,14 +93,14 @@ class AgentHostSetup(unittest.TestCase):
         sb.config.parent.mkdir(parents=True)
         sb.config.write_text('[tools]\nnode = "22"\n"npm:@openai/codex" = "0.1.0"\n\n'
                              '[settings]\nall_compile = false\n')
-        r = sb.run("--no-rtk", "--paseo")
+        r = sb.run("--no-rtk")
         self.assertEqual(r.returncode, 0, r.stderr)
         c = sb.config.read_text()
         self.assertIn('node = "22"', c)                       # kept
         self.assertIn('"npm:@openai/codex" = "0.1.0"', c)     # kept, not bumped
         self.assertEqual(c.count('"npm:@openai/codex"'), 1)
         self.assertIn('"npm:opencode-ai"', c)                 # added
-        self.assertIn('"npm:@getpaseo/cli"', c)               # --paseo
+        self.assertNotIn('getpaseo', c)                       # Paseo is npm -g, never mise
         # Added inside [tools], before [settings].
         self.assertLess(c.index('"npm:opencode-ai"'), c.index("[settings]"))
         self.assertTrue(Path(str(sb.config) + ".bak-agent-host").exists())
@@ -117,26 +117,21 @@ class AgentHostSetup(unittest.TestCase):
         sb.config.parent.mkdir(parents=True)
         base = '[tools]\nnode = "22"\n"npm:@openai/codex" = "0.1.0"\n'
         sb.config.write_text(base)
-        r = sb.run("--no-rtk", "--paseo")
+        r = sb.run("--no-rtk")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sb.config.read_text(), base)          # chezmoi's file untouched
         c = sb.confd.read_text()
         self.assertTrue(c.startswith("[tools]"))
-        self.assertIn('"npm:@getpaseo/cli"', c)
+        self.assertNotIn('getpaseo', c)
         self.assertIn('"npm:opencode-ai"', c)                  # missing template tool
         self.assertNotIn('"npm:@openai/codex"', c)             # already in config.toml
         self.assertIn("mise trust -q %s" % sb.confd, sb.log.read_text())
-        # Idempotent, and the Paseo version migration targets the file in use.
-        r = sb.run("--no-rtk", "--paseo")
+        # Idempotent.
+        r = sb.run("--no-rtk")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sb.confd.read_text(), c)
-        self.assertEqual(c.count('"npm:@getpaseo/cli"'), 1)
-        sb.confd.write_text(c.replace('version = "latest"', 'version = "0.1.0"'))
-        r = sb.run("--no-rtk", "--paseo")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('version = "latest"', sb.confd.read_text())
         self.assertEqual(sb.config.read_text(), base)
-        r = sb.run("--check", "--paseo")
+        r = sb.run("--check")
         self.assertIn("missing tools  none", r.stdout)
 
     def test_unmanaged_config_still_edited_in_place(self):
@@ -144,9 +139,9 @@ class AgentHostSetup(unittest.TestCase):
         chez = sb.bin / "chezmoi"
         chez.write_text("#!/bin/sh\nexit 1\n")
         chez.chmod(0o755)
-        r = sb.run("--no-rtk", "--paseo")
+        r = sb.run("--no-rtk")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('"npm:@getpaseo/cli"', sb.config.read_text())
+        self.assertIn('"npm:opencode-ai"', sb.config.read_text())
         self.assertFalse((sb.home / ".config/mise/conf.d").exists())
 
     def test_check_reports_without_changing(self):

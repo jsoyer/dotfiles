@@ -2,8 +2,10 @@
 #
 # update-paseo — Update the Paseo CLI and restart the server. Thin wrapper over
 # agents-update, which already owns all of it:
-#   - `mise upgrade --bump --no-prune npm:@getpaseo/cli` (the `latest` request
-#     stays in ~/.config/mise/config.toml),
+#   - `npm install -g @getpaseo/cli@latest` (Paseo is a real npm -g install so
+#     the daemon UI "Update" button works; the other CLIs stay on mise), with the
+#     previous version recorded and `npm install -g @getpaseo/cli@<previous>`
+#     printed on failure,
 #   - the smoke test (`paseo --version`),
 #   - the daemon restart (`--restart-on paseo=paseo.service`, via sudo -n),
 #   - alerts through agent-alert.
