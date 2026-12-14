@@ -45,6 +45,11 @@ class OmpIsSeventhCli(unittest.TestCase):
         self.assertNotIn("can1357/tap/omp", text)
 
 
+# Work Mac keeps the Orca GUI: legacy file and, since its package-layer migration
+# (DOT-5), its host overlay. Every other Brewfile must stay free of Orca.
+WORK_MAC_BREWFILES = ("Brewfile_pro", "Brewfile_jsoyer-macOS")
+
+
 class HerdrIsEverywhere(unittest.TestCase):
     def test_ignore_deploys_herdr_scripts_off_linux(self):
         block_start = _read(IGNORE).index("Agent stacks")
@@ -100,7 +105,7 @@ class HerdrIsEverywhere(unittest.TestCase):
                 continue
             text = path.read_text()
             needles = ['cask "cursor-cli"']
-            if path.name != "Brewfile_pro":
+            if path.name not in WORK_MAC_BREWFILES:
                 needles.append("stablyai/orca")
             for needle in needles:
                 if needle in text:
