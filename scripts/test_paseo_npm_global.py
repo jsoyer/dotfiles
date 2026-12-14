@@ -261,8 +261,8 @@ class PaseoMigration(unittest.TestCase):
         sb.env["AGENT_HOST_PASEO_CONFD"] = str(legacy)
         r = sb.run("--no-rtk", "--paseo")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("getpaseo", legacy.read_text())
-        self.assertIn('node = "lts"', legacy.read_text())
+        # Exact content: a bad edit must not leave junk behind (a sed "/" bug did).
+        self.assertEqual(legacy.read_text(), '[tools]\nnode = "lts"\n')
         self.assertIn("getpaseo", Path(str(legacy) + ".bak-agent-host-paseo").read_text())
 
     def test_migration_is_idempotent(self):
