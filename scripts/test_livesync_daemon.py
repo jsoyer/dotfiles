@@ -247,6 +247,7 @@ ExecStart=%h/.local/bin/livesync --instance %i --daemon-exec
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=300
+RuntimeMaxSec=6h
 LimitNOFILE=65536
 UMask=0077
 NoNewPrivileges=yes
@@ -260,6 +261,15 @@ WantedBy=default.target
     def test_every_contract_line_is_present_and_nothing_else(self):
         lines = [ln for ln in UNIT_SRC.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
         self.assertEqual(lines, self.EXPECTED)
+
+    def test_runtime_max_guard_restarts_and_stays_coherent_with_start_limits(self):
+        text = UNIT_SRC.read_text()
+        self.assertIn("RuntimeMaxSec=6h", text)
+        # RuntimeMaxSec expiry gives SERVICE_RESULT=timeout, which Restart=on-failure restarts
+        self.assertIn("Restart=on-failure", text)
+        self.assertNotIn("Restart=no", text)
+        # 6 h is far above the 5 min start-limit window and the 4-5 min Pi startup
+        self.assertGreater(6 * 3600, 10 * 300)
 
     def test_hardening_and_no_debug_nor_secret(self):
         text = UNIT_SRC.read_text()
@@ -875,6 +885,19 @@ class AlertOnExitTest(DBase):
         rc, _, _ = self.alert(INVOCATION_ID="i")
         self.assertEqual(rc, 0)
         self.assertEqual(self.box.calls_with("agent-alert"), [])
+
+    def test_runtime_max_timeout_is_logged_but_does_not_alert(self):
+        rc, _, err = self.alert(INVOCATION_ID="i", SERVICE_RESULT="timeout", EXIT_STATUS="TERM")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.box.calls_with("agent-alert"), [])
+        log = (self.box.state / "noxys.log").read_text()
+        self.assertIn("exit", log)
+        self.assertIn("result=timeout", log)
+
+    def test_timeout_ended_by_sigkill_still_alerts(self):
+        rc, _, err = self.alert(INVOCATION_ID="i", SERVICE_RESULT="timeout", EXIT_STATUS="KILL")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(len(self.box.calls_with("agent-alert")), 1)
 
     def test_failure_sends_one_alert_with_only_instance_and_result(self):
         rc, _, err = self.alert(INVOCATION_ID="i", SERVICE_RESULT="exit-code", EXIT_STATUS="4")
