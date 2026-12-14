@@ -253,6 +253,18 @@ class PaseoMigration(unittest.TestCase):
         # The unit is rewritten (and the daemon restarted) by paseo-setup, as root.
         self.assertIn("sudo -n %s/.local/bin/paseo-setup --user agent" % sb.home, calls)
 
+    def test_legacy_confd_paseo_toml_entry_is_dropped_too(self):
+        sb = self.sandbox(legacy=False)
+        legacy = sb.home / ".config/mise/conf.d/paseo.toml"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text('[tools]\nnode = "lts"\n' + PASEO_LINE + "\n")
+        sb.env["AGENT_HOST_PASEO_CONFD"] = str(legacy)
+        r = sb.run("--no-rtk", "--paseo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("getpaseo", legacy.read_text())
+        self.assertIn('node = "lts"', legacy.read_text())
+        self.assertIn("getpaseo", Path(str(legacy) + ".bak-agent-host-paseo").read_text())
+
     def test_migration_is_idempotent(self):
         sb = self.sandbox()
         self.assertEqual(sb.run("--no-rtk", "--paseo").returncode, 0)
