@@ -141,7 +141,7 @@ You can edit the inventory files in the chezmoi source directly. First use
 `package-plan preview` to see which files are active. For a migrated machine,
 edit its short-hostname file or the base/usage inventory when the package should
 apply to every machine in that layer. Examples include
-`dot_private/Brewfile_Jerome-Soyers-Mac-Mini-M6`, `dot_private/Aptfile_rpi`,
+`dot_private/Brewfile_JeromeSacMiniM6`, `dot_private/Aptfile_rpi`,
 and `dot_private/Scoopfile_personal.json`; use the filename pattern for your
 own machine and keep JSON inventories valid JSON.
 Review and commit manual edits normally. The wrappers update inventories after
