@@ -80,6 +80,11 @@
       "machine_profile": "fedora-desktop",
       "package_profile": "personal",
       "target_kind": "host"
+    },
+    "jsoyer-macOS": {
+      "machine_profile": "mac-pro",
+      "package_profile": "professional",
+      "target_kind": "host"
     }
   }
 }
