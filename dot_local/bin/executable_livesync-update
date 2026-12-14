@@ -11,7 +11,8 @@
 #          release key = <tag>-<first 12 chars of the commit>
 # Layout:  ~/.local/lib/livesync-cli/{src/<tag>,releases/<release>,current,previous}
 #          ~/.config/livesync-cli/update.env   (optional, 0600) LIVESYNC_BUILD,
-#                                              LIVESYNC_PUSH_TO (env wins)
+#                                              LIVESYNC_PUSH_TO,
+#                                              LIVESYNC_BUILD_NODE_MAJOR (env wins)
 #          ~/.local/state/livesync-cli/{update.lock,update.log,update.alerted,pushed/}
 #
 # Usage: livesync-update [--install] [--force] [--dry-run] [--no-node-install]
@@ -34,6 +35,9 @@
 #   write-only into their rrsync-confined incoming/, .ready marker last; no remote
 #   command), LIVESYNC_NODE, LIVESYNC_OFFLINE=1, LIVESYNC_LOCK_WAIT, LIVESYNC_STARTUP_TIMEOUT (s, 120),
 #   LIVESYNC_RESTART_WAIT, LIVESYNC_MEMINFO, LIVESYNC_SHARE.
+#   LIVESYNC_BUILD_NODE_MAJOR (default 22, also in update.env): a builder with
+#   LIVESYNC_PUSH_TO builds with this Node major (system/PATH node only if it
+#   matches, else mise node@<major>) because receivers refuse another major.
 #
 # Hardware guard: nothing on an architecture other than x86_64/aarch64/arm64; no
 # local build under 1 900 000 kB of RAM (set LIVESYNC_BUILD=0 and push from a
@@ -166,6 +170,7 @@ load_conf() {
     case "$line" in
       LIVESYNC_BUILD=*) k=LIVESYNC_BUILD ;;
       LIVESYNC_PUSH_TO=*) k=LIVESYNC_PUSH_TO ;;
+      LIVESYNC_BUILD_NODE_MAJOR=*) k=LIVESYNC_BUILD_NODE_MAJOR ;;
       *) continue ;;
     esac
     v="${line#*=}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
@@ -278,11 +283,21 @@ acquire_lock() {
 # ------------------------------------------------------------------- Node
 shim_path() { case "$1" in */shims/*) return 0 ;; esac; return 1; }
 
-node_ok() { # node_ok <path>: executable, not a shim, >= NODE_MIN
+# Node major a builder must use so that pushed releases are accepted by its
+# receivers (they refuse a release built for another major). Empty = any major
+# >= NODE_MIN: receivers, standalone hosts, or a push-less builder.
+want_major() {
+  local m="${LIVESYNC_BUILD_NODE_MAJOR:-22}"
+  case "$m" in '' | *[!0-9]*) m=22 ;; esac
+  if [ -n "${LIVESYNC_PUSH_TO:-}" ] && [ "${LIVESYNC_BUILD:-1}" != 0 ]; then echo "$m"; fi
+}
+
+node_ok() { # node_ok <path>: executable, not a shim, >= NODE_MIN, major == WANT_MAJOR if set
   local v
   [ -x "$1" ] && ! shim_path "$1" || return 1
   v="$(node_version "$1")"
-  [ -n "$v" ] && ver_ge "$v" "$NODE_MIN"
+  [ -n "$v" ] && ver_ge "$v" "$NODE_MIN" || return 1
+  [ -z "${WANT_MAJOR:-}" ] || [ "${v%%.*}" = "$WANT_MAJOR" ]
 }
 
 # system package manager (sets PM, "" when none) and its candidate nodejs version
@@ -351,6 +366,7 @@ install_mise() {
 resolve_node() {
   local cand n m d
   NODE_BIN=""
+  WANT_MAJOR="$(want_major)"
   # (1) explicit
   if [ -n "${LIVESYNC_NODE:-}" ]; then
     if node_ok "$LIVESYNC_NODE"; then NODE_BIN="$LIVESYNC_NODE"; return 0; fi
@@ -359,7 +375,7 @@ resolve_node() {
   # (2) system package manager, even when mise exists
   PM=""; cand=""
   if [ "${SKIP_PM_QUERY:-0}" != 1 ]; then pm_detect; cand="$(pm_candidate)"; fi
-  if [ -n "$PM" ] && [ -n "$cand" ] && ver_ge "$cand" "$NODE_MIN"; then
+  if [ -n "$PM" ] && [ -n "$cand" ] && ver_ge "$cand" "$NODE_MIN" && { [ -z "$WANT_MAJOR" ] || [ "${cand%%.*}" = "$WANT_MAJOR" ]; }; then
     n="$(command -v node 2>/dev/null)"
     if [ -n "$n" ] && node_ok "$n"; then NODE_BIN="$n"; return 0; fi
     if [ "$NO_NODE_INSTALL" = 0 ] && [ "$CHECK" = 0 ] && pm_install >&2; then
@@ -379,8 +395,8 @@ resolve_node() {
     m="$HOME/.local/bin/mise"
   fi
   [ -n "$m" ] || return 1
-  if [ "$NO_NODE_INSTALL" = 0 ] && [ "$CHECK" = 0 ]; then "$m" install node@22 >&2 || return 1; fi
-  d="$("$m" where node@22 2>/dev/null)" || return 1
+  if [ "$NO_NODE_INSTALL" = 0 ] && [ "$CHECK" = 0 ]; then "$m" install "node@${WANT_MAJOR:-22}" >&2 || return 1; fi
+  d="$("$m" where "node@${WANT_MAJOR:-22}" 2>/dev/null)" || return 1
   [ -n "$d" ] && node_ok "$d/bin/node" || return 1
   NODE_BIN="$d/bin/node"
 }

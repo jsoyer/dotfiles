@@ -1164,6 +1164,80 @@ class NodeChain(Base):
         self.assertNotIn("curl", b.log())
 
 
+class BuilderNodeMajor(Base):
+    """A builder that pushes must build for the receivers' Node major (default 22)."""
+
+    def builder(self, node_major="26.1.0"):
+        b = self.box(fakes=("rsync", "ssh"))
+        b.write_exe(b.tools / "mise", OPTIONAL_FAKES["mise"])
+        b.write_exe(b.tools / "node", FAKES["node"].replace("${FAKE_NODE_VERSION:-22.22.1}", node_major))
+        return b
+
+    def node_path(self, b):
+        return (b.lib / "releases" / REL / "node-path").read_text().strip()
+
+    def test_builder_with_push_to_prefers_node_22_over_path_node_26(self):
+        b = self.builder()
+        self.ok(b.run("--install", LIVESYNC_PUSH_TO="recv1"))
+        self.assertIn("mise install node@22", b.log())
+        self.assertEqual(self.node_path(b), str(b.miseroot / "bin/node"))
+        ready = dict(ln.split("=", 1) for ln in (b.assets / "last.ready").read_text().splitlines())
+        self.assertEqual(ready["NODE_MAJOR"], "22")
+
+    def test_builder_keeps_path_node_of_the_right_major(self):
+        b = self.builder("22.23.5")
+        self.ok(b.run("--install", LIVESYNC_PUSH_TO="recv1"))
+        self.assertNotIn("mise install", b.log())
+        self.assertEqual(self.node_path(b), str(b.tools / "node"))
+
+    def test_build_node_major_is_configurable(self):
+        b = self.builder("26.1.0")
+        self.ok(b.run("--install", LIVESYNC_PUSH_TO="recv1", LIVESYNC_BUILD_NODE_MAJOR="26"))
+        self.assertNotIn("mise install", b.log())
+        self.assertEqual(self.node_path(b), str(b.tools / "node"))
+
+    def test_build_node_major_read_from_update_env(self):
+        b = self.builder("26.1.0")
+        (b.home / ".config/livesync-cli").mkdir(parents=True)
+        (b.home / ".config/livesync-cli/update.env").write_text(
+            'LIVESYNC_BUILD=1\nLIVESYNC_PUSH_TO="recv1"\nLIVESYNC_BUILD_NODE_MAJOR=26\n')
+        self.ok(b.run("--install"))
+        self.assertNotIn("mise install", b.log())
+
+    def test_host_without_push_to_is_unchanged(self):
+        b = self.builder()
+        self.ok(b.run("--install"))
+        self.assertNotIn("mise", b.log())
+        self.assertEqual(self.node_path(b), str(b.tools / "node"))
+
+    def test_receiver_with_build_off_is_unchanged(self):
+        b = self.builder()
+        r = b.run("--check", LIVESYNC_BUILD="0", LIVESYNC_PUSH_TO="recv1")
+        self.ok(r)
+        self.assertNotIn("mise", b.log())
+
+    def test_check_does_not_install(self):
+        b = self.builder()
+        self.ok(b.run("--check", LIVESYNC_PUSH_TO="recv1"))
+        self.assertNotIn("mise install", b.log())
+        self.assertNotIn("curl", b.log())
+
+    def test_no_node_install_does_not_install(self):
+        b = self.builder()
+        self.ok(b.run("--install", "--no-node-install", LIVESYNC_PUSH_TO="recv1"))
+        self.assertNotIn("mise install", b.log())
+        self.assertIn("mise where node@22", b.log())
+
+    def test_invalid_major_is_ignored_safely(self):
+        b = self.builder()
+        self.ok(b.run("--install", LIVESYNC_PUSH_TO="recv1", LIVESYNC_BUILD_NODE_MAJOR="x; rm"))
+        self.assertIn("mise install node@22", b.log())
+
+    def test_receiver_refusal_message_is_unchanged(self):
+        self.assertIn('incoming release built for Node $r_nmaj, receiver has $nmaj; '
+                      'run livesync-update --force on the builder', TEXT)
+
+
 class Refresh(Base):
     def test_refresh_lock_regenerates_without_installing(self):
         b = self.box(fakes=("curl",))
