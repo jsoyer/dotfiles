@@ -858,5 +858,46 @@ class AgentsUpdate(unittest.TestCase):
         self.assertIn('"$ALERT_BIN"', self.AGENTS)
 
 
+GUARD = 'case $- in\n    *i*) ;;\n      *) return;;\nesac\n'
+PRE_MARK = "PATH pour les shells non interactifs"
+
+
+@unittest.skipIf(os.geteuid() == 0, "the script refuses root")
+class BashrcPathPreamble(unittest.TestCase):
+    def setUp(self):
+        self.sb = Sandbox(self)
+
+    def rc(self):
+        return self.sb.bashrc.read_text()
+
+    def test_inserted_before_guard_once_and_idempotent(self):
+        self.sb.bashrc.write_text("# user rc\n" + GUARD + "alias x=y\n")
+        self.assertEqual(self.sb.run().returncode, 0)
+        rc = self.rc()
+        self.assertEqual(rc.count(PRE_MARK), 1)
+        self.assertLess(rc.index(PRE_MARK), rc.index("case $- in"))
+        self.assertIn('.npm-global/bin:$PATH"', rc)
+        self.assertIn(".local/share/mise/shims", rc.split("case $- in")[0])
+        self.sb.run()
+        self.assertEqual(self.rc().count(PRE_MARK), 1)
+
+    def test_marker_already_present_untouched(self):
+        pre = "# user rc\n# " + PRE_MARK + "\nexport PATH=/x:$PATH\n" + GUARD
+        self.sb.bashrc.write_text(pre)
+        self.sb.run()
+        self.assertTrue(self.rc().startswith(pre))
+        self.assertEqual(self.rc().count(PRE_MARK), 1)
+
+    def test_no_guard_no_preamble(self):
+        self.sb.run()
+        self.assertNotIn(PRE_MARK, self.rc())
+
+    def test_dry_run_writes_nothing(self):
+        orig = "# user rc\n" + GUARD
+        self.sb.bashrc.write_text(orig)
+        self.assertEqual(self.sb.run("--dry-run").returncode, 0)
+        self.assertEqual(self.rc(), orig)
+
+
 if __name__ == "__main__":
     unittest.main()

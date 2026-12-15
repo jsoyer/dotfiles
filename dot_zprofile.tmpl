@@ -33,3 +33,13 @@ if [[ -d "$HOME/.local/bin" ]]; then
 fi
 
 {{- end }}
+
+# Non-interactive shells (ssh <command>): append mise shims and npm -g bin at the
+# lowest priority, if present and not already in PATH. Interactive shells are
+# re-ordered later by dot_zsh/01-path.zsh (mise activate keeps precedence).
+for _d in "$HOME/.local/share/mise/shims" "$HOME/.npm-global/bin"; do
+  if [[ -d "$_d" && ":$PATH:" != *":$_d:"* ]]; then
+    export PATH="$PATH:$_d"
+  fi
+done
+unset _d
