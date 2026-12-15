@@ -135,6 +135,14 @@ which rewrites the unit and restarts it. Each step is skipped when already done.
 `~/.npm-global/bin/paseo`) through `/usr/bin/env`; node still comes from the
 mise shims on the unit's `PATH`.
 
+A local systemd drop-in (`/etc/systemd/system/paseo.service.d/*.conf`) that
+resets and redefines `ExecStart=` (e.g. an old SELinux wrapper running a mise
+shim) overrides the unit `paseo-setup` writes, and breaks the service at its next
+restart once the mise copy is gone. `paseo-setup` warns (naming the file and the
+fix: move it to `/root/*.bak`, `daemon-reload`, restart) but never moves it, and
+`paseo-version` flags a service not running the npm binary. After any migration,
+check `systemctl show paseo -p ExecStart --value`.
+
 Updates: `agents-update` (timer) and `update-paseo` run
 `npm install -g @getpaseo/cli@latest` for Paseo and `mise upgrade --bump --pin
 --no-prune` for the rest. The Paseo version before the upgrade is recorded in

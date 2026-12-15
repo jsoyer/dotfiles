@@ -259,6 +259,22 @@ TimeoutStopSec=30
 WantedBy=multi-user.target
 EOF
 
+# A LOCAL drop-in (paseo.service.d/*.conf) redefining ExecStart silently wins
+# over the unit above (e.g. an old SELinux wrapper on a mise shim): warn only.
+warn_unit_dropins() {
+  local dir="${UNIT_DIR}/paseo.service.d" f eff found=()
+  for f in "$dir"/*.conf; do
+    [[ -f "$f" ]] && grep -Eq '^[[:space:]]*ExecStart=[^[:space:]]' "$f" && found+=("$f")
+  done
+  (( ${#found[@]} > 0 )) || return 0
+  eff="$(systemctl show paseo.service -p ExecStart --value 2>/dev/null)" || return 0
+  case "$eff" in ""|*"$PASEO_BIN"*) return 0 ;; esac
+  warn "Drop-in(s) override ExecStart: paseo.service does NOT run ${PASEO_BIN} (the unit already has the SELinux /usr/bin/env wrapper, so this is normally obsolete):"
+  for f in "${found[@]}"; do
+    warn "  ${f}  fix: sudo mv ${f} /root/$(basename "$f").bak; sudo systemctl daemon-reload; sudo systemctl restart paseo.service"
+  done
+}
+
 # --- 4. Health check ------------------------------------------------------------
 # Alerts go through agent-alert (root: /etc/agent-alert.conf; the legacy
 # /etc/orca-alert.conf is no longer read). Same install rule as the former orca-setup: a system
@@ -351,6 +367,7 @@ WantedBy=timers.target
 EOF
 
 systemctl daemon-reload
+warn_unit_dropins
 systemctl enable --now paseo-firewall.service >/dev/null 2>&1
 systemctl restart paseo-firewall.service
 systemctl enable paseo.service paseo-health.timer >/dev/null 2>&1
