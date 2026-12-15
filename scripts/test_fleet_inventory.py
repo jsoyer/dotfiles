@@ -515,10 +515,11 @@ class FleetWrapper(unittest.TestCase):
         self.assertNotIn("agent refused", rows["silent"])
         self.assertEqual(proc.returncode, 1)
 
-    def test_check_host_without_agent_is_unsupported(self):
+    def test_check_host_without_agent_gets_the_probe_not_ssh(self):
+        # Probe outcome depends on the network; fixed: no ssh, no "unsupported", caveat shown.
         proc = self.fleet("check", "nouser")
-        self.assertIn("unsupported", proc.stdout)
-        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("unsupported", proc.stdout)
+        self.assertIn("no update info: agent-less kind", proc.stdout)
         self.assertEqual(self.ssh_log(), "")
 
     def test_unknown_host_is_an_error_not_everything(self):

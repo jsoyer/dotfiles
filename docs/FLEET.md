@@ -132,7 +132,7 @@ unset the temporary `FLEET_SSH_IDENTITY` override to use the default Fleet key.
 | Command | What it does |
 |---------|--------------|
 | `ping [hosts]` | Local to the wrapper, not an agent verb. Tailscale state, then an SSH connection is opened **without authenticating** (host key verified), so the agent is never invoked. Prints `offline`, `unreachable` or `ok`. Exit 1 if any host is unreachable. Takes plain aliases (comma lists), **not** selectors. |
-| `check [hosts]` | Calls the agent verb `check` (read-only: pending packages, health, reboot state). Prints `packages=N reboot=yes/no (reason)`. Hosts without `ssh_user` print `unsupported`. Exit 1 on `failed`, `degraded`, `unreachable`. Plain aliases only. |
+| `check [hosts]` | Calls the agent verb `check` (read-only: pending packages, health, reboot state). Prints `packages=N reboot=yes/no (reason)`. Hosts without `ssh_user` get the agent-less probe below (kinds with no probe port still print `unsupported`). Exit 1 on `failed`, `degraded`, `unreachable`. Plain aliases only. |
 | `up` | Update by phases (below). No target = the whole fleet minus the other master. |
 | `reboot --pending` | Restarts only hosts reporting a pending reboot, **one at a time, one confirmation each**. `--pending` is mandatory (without it: exit 2). Waits 15 min (30 for critical hosts) for the host to come back. Skips the current master (restart it by hand), critical hosts without `--critical`, and API hosts. |
 | `packages [hosts]` | Collects the read-only package-layer report of each target (agent verb `packages`, Unix agents only: `chezmoi-linux`, `chezmoi-macos`, `guardian`, `proxmox` with an `ssh_user` and without the `no-chezmoi` tag; the current master is queried locally). No target = every host. Prints `alias status package_profile legacy managers=N` (`unsupported` for other kinds and for Windows, `unreachable` when there is no answer) and writes `~/.local/state/fleet/packages/<UTC time>/<alias>.json` (directory 0700, files 0600, outside the repository). Never notifies, never holds, takes no run lock. Exit 1 when a host that answered reports `failed`; exit 2 when no target can receive the verb (for example `-l kind=windows`). Windows and the work Mac: run `package-plan report --json` by hand. |
@@ -340,6 +340,24 @@ Used by `-l` and by positional hosts of `up`, `reboot`, `logs`, `hold`, `unhold`
 An unknown term is an error even inside a union; a selector matching nothing is an
 error (exit 2) and never falls back to the whole fleet. `!x` alone is also an error:
 write `site=dijon,!x`. Example: `fleet up -l 'kind=omv,!omv-example' --dry-run`.
+
+## Agent-less probe (`fleet check`)
+
+Hosts with no agent (`omv`, `homeassistant`, `pikvm`, `opnsense` without `ssh_user`)
+get a secret-free, read-only probe instead of `unsupported`: the Tailscale state
+already read by fleet, then for online peers one TCP connect (3 s timeout) to the
+tailnet address on a fixed port (`homeassistant` 8123, `opnsense` 443, `pikvm` 443,
+`omv` 80). No key, token or inventory field is involved.
+
+| Status | Meaning | Exit |
+| --- | --- | --- |
+| `reachable` | the port accepted a connection | 0 |
+| `unreachable` | port closed/timed out, or peer absent from Tailscale | 1 |
+| `offline` | Tailscale reports the peer down (no connect tried) | 0 |
+
+Every detail says `no update info: agent-less kind`: this only proves the service
+answers, never that the host is up to date. A kind with no port in the table keeps
+`unsupported`.
 
 ## Statuses
 
