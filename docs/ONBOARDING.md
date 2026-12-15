@@ -194,20 +194,7 @@ What tools it has access to.
 
 ### Adding a skill
 
-Shared skills live in the external repository [`jsoyer/aictx`](https://github.com/jsoyer/aictx), pulled opt-in to `~/.aictx/` as a pinned archive external (`v1.0.0`, SHA-256 `836121c6a0938e1a6bff6433b5aa7036c5742da5803c81140cc9cf55e48de27c` in `.chezmoiexternal.toml.tmpl`; `install_aictx = false` by default). Add a directory under `skills/` in `jsoyer/aictx`:
-
-```bash
-mkdir -p skills/my-skill
-vim skills/my-skill/SKILL.md
-```
-
-Tag a release in `jsoyer/aictx`, bump the version tag and SHA-256 checksum in `.chezmoiexternal.toml.tmpl`, then apply dotfiles (with `install_aictx = true` in `chezmoi.toml`) to update `~/.aictx/` and refresh CLI symlinks:
-
-```bash
-chezmoi apply
-```
-
-> On hosts with `install_aictx = true`, `run_after_sync-aictx.sh` runs after `chezmoi apply` (`aictx apply` manages symlinks).
+Shared cross-CLI AI skills live in the standalone [`jsoyer/aictx`](https://github.com/jsoyer/aictx) repository (no longer managed by `dotfiles`). Claude-specific workflow resources live under `dot_claude/`.
 
 ### Installing and updating AI CLIs (`install-ai` & `agent-host-setup`)
 

@@ -115,24 +115,6 @@ _chezmoi_bg_update() {
 (( $+commands[eza] )) && (( $+functions[compdef] )) && compdef _eza ls
 
 # ============================================================================
-# ai-context auto-apply on cd (checks project-map.yaml)
-# ============================================================================
-if (( $+commands[aictx] )); then
-  _aictx_auto_apply() {
-    local project_map="${HOME}/.config/aictx/project-map.yaml"
-    [[ -f "$project_map" ]] || return
-    # Only apply if .claude/skills/ doesn't exist yet
-    [[ -d ".claude/skills" ]] && return
-    # Check if current dir is in project-map
-    if grep -q "$(pwd)" "$project_map" 2>/dev/null; then
-      aictx apply --auto --yes 2>/dev/null &!
-    fi
-  }
-  autoload -Uz add-zsh-hook
-  add-zsh-hook chpwd _aictx_auto_apply
-fi
-
-# ============================================================================
 # Zoxide - Smarter cd command (cached init)
 # Must be initialized LAST — after all other cd-hooking tools and integrations
 # ============================================================================

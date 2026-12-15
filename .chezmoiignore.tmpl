@@ -107,7 +107,7 @@ Library/
 .codex/vendor_imports/**
 .codex/skills/**
 
-{{/* Other CLI skills — managed by aictx, not chezmoi */}}
+{{/* Other CLI skills — managed outside chezmoi */}}
 .qwen/skills/
 .kimi/skills/
 
@@ -263,28 +263,9 @@ Library/
 .claude/evolution/workflow-changelog.md
 .claude/evolution/session-postmortems/*.md
 
-# ── media_automation : NAS uniquement (flag media_automation) ──
-# These scripts and their encrypted config only make sense on the two NAS hosts,
-# which opt in with `media_automation = true` under [data] in their local chezmoi
-# config (see docs/CHEZMOISCRIPTS.md, "Per-machine data flags").
-# bin/** covers future siblings. Explicit filenames remain so the regression test
-# sees every file.
-# Ignore = do not re-apply (chezmoiremove would prompt on every `ca` until
-# any leftover is gone; cleanup migration already ran fleet-wide).
-{{ if not (index . "media_automation" | default false) }}
+# ── media_automation : extracted to jsoyer/media-automation ──
+# Keep bin/** ignored so existing NAS hosts do not lose their ~/bin/ scripts on apply.
 bin/**
-bin/media_automation.py
-bin/audit_seasonless.sh
-bin/test_media_automation.py
-bin/anime_absolute_plan.py
-bin/anime_folder_plan.py
-bin/infuse_rename_plan.py
-bin/media_absolute_shows.py
-bin/media_absolute_refresh.py
-bin/media_extract_archives.py
-bin/serie_renommer.py
-bin/media_automation
-{{ end }}
 
 # ── Agent stacks (moshi / t3 / paseo) : Linux only ──
 # herdr is the exception: scripts deploy on every Unix host (binary via
@@ -333,13 +314,12 @@ Library/LaunchAgents/com.jsoyer.fleet-pull.plist
 .agents
 .skills
 
-# ── ~/.aictx : extracted to jsoyer/aictx (opt-in via install_aictx) ──
-# dot_aictx/ was removed from dotfiles. When install_aictx is false (default),
-# ignore .aictx so existing hosts do not have their existing ~/.aictx deleted.
-{{- if or (eq .chezmoi.os "windows") (not (index . "install_aictx" | default false)) }}
+# ── ~/.aictx & ~/.config/aictx : extracted to jsoyer/aictx ──
+# Ignore so existing hosts keep any local ~/.aictx or ~/.config/aictx untouched.
 .aictx
 .aictx/**
-{{- end }}
+.config/aictx
+.config/aictx/**
 
 {{/* Uninstalled agent stacks stay gone: their user units are only managed
      while the binary exists. moshi-uninstall removes the binary, so the next

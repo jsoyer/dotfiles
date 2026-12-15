@@ -33,7 +33,7 @@ Extended reference material moved out of the top-level [README](../README.md): t
 - **macOS Desktop**: Aerospace (tiling WM), Sketchybar (Catppuccin Mocha status bar)
 - **Email**: NeoMutt, mbsync (`isync`), msmtp, notmuch
 - **AI Tools**:
-  - **Claude Code** — Vendored workflow system (`dot_claude/`) plus opt-in shared resources ([`jsoyer/aictx`](https://github.com/jsoyer/aictx) pulled to `~/.aictx/` when `install_aictx = true`, managed by `aictx` in `tools/aictx/`)
+  - **Claude Code** — Vendored workflow system (`dot_claude/`)
   - **CLI AI Tools** — `claude`, `copilot`, `codex`, `grok`, `pi`, `omp`, `agy` managed by `install-ai` (`install-ai --list-owned`)
   - **OpenCode** — Optional desktop profile installation (`install_ocx`)
   - **RTK** — Token optimization proxy (`rtk hook claude`)
@@ -46,7 +46,7 @@ Extended reference material moved out of the top-level [README](../README.md): t
 ├── .chezmoiscripts/          # 4-phase lifecycle scripts
 │   ├── 01-setup/             # Prerequisites (sudo preflight, OS setup)
 │   ├── 02-install/           # Package managers, layered packages
-│   ├── 03-configure/         # Post-install (SSH, secrets, mise, aictx, fleet, autoupdate)
+│   ├── 03-configure/         # Post-install (SSH, secrets, mise, fleet, autoupdate)
 │   ├── 04-update/            # Package updates
 │   └── 99-retry/             # Deferred retry runner for guarded scripts
 ├── .chezmoitemplates/        # Shared Go template helpers & script-guard.sh
@@ -60,9 +60,8 @@ Extended reference material moved out of the top-level [README](../README.md): t
 ├── dot_ssh/                  # SSH config templates
 ├── dot_zsh/                  # Modular Zsh configuration (00-env through 99-integrations)
 ├── scripts/                  # Bootstrap scripts & repository tests
-├── tools/aictx/              # Rust CLI managing cross-CLI AI resource symlinks
 ├── .chezmoi.toml.tmpl        # Config template (profiles, 1Password backend, age)
-├── .chezmoiexternal.toml.tmpl# External repos (Oh-My-Zsh, TPM, wallpapers, opt-in aictx)
+├── .chezmoiexternal.toml.tmpl# External repos (Oh-My-Zsh, TPM, wallpapers)
 └── .chezmoiignore.tmpl       # Platform & conditional file exclusions
 ```
 

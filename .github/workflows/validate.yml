@@ -29,9 +29,6 @@ jobs:
       - name: Install chezmoi
         run: sh -c "$(curl -fsLS get.chezmoi.io)" -- -b /usr/local/bin
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Whitespace check
         run: git diff --check
 
@@ -43,13 +40,8 @@ jobs:
       - name: No history-purge redaction marker in tracked files
         run: python3 scripts/test_no_redaction_marker.py
 
-      - name: NAS-only media scripts stay ignored
-        run: python3 scripts/test_nas_media_scope.py
-
       - name: Chezmoi consistency guards
-        run: |
-          python3 scripts/test_chezmoi_consistency.py
-          python3 scripts/test_aictx_external.py
+        run: python3 scripts/test_chezmoi_consistency.py
 
       - name: Chezmoi scripts never block an apply
         run: python3 scripts/test_chezmoi_scripts_nonblocking.py
@@ -152,7 +144,6 @@ jobs:
             machine_profile = "ubuntu-server"
             install_ocx   = false
             install_mas   = false
-            install_aictx = false
           [data.omarchy]
             override_shell = false
             override_nvim  = false
@@ -314,13 +305,6 @@ jobs:
             echo "Scoopfile schema: SKIP (no Scoopfile.json)"
           fi
 
-      - name: aictx tests
-        working-directory: tools/aictx
-        run: |
-          cargo fmt --check
-          cargo check --locked
-          cargo test --locked
-
       - name: ShellCheck
         run: |
           sudo apt-get install -y shellcheck
@@ -429,11 +413,6 @@ jobs:
       - name: Test generated SSH configuration and shell secrets
         if: runner.os != 'Windows'
         run: python3 scripts/test_generated_config.py
-      - name: Setup Rust for settings preservation tests
-        uses: dtolnay/rust-toolchain@stable
-      - name: Test aictx settings preservation
-        working-directory: tools/aictx
-        run: "cargo test --locked --bin aictx settings::"
       - name: Test Windows PowerShell 5.1 compatibility
         if: runner.os == 'Windows'
         env:

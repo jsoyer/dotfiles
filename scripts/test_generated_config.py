@@ -991,54 +991,6 @@ class AlertConfig(FakeSecretRead, unittest.TestCase):
         self.assertTrue(self.conf.exists())
 
 
-@unittest.skipUnless(shutil.which("chezmoi"), "chezmoi required")
-class RenderedGenerators(unittest.TestCase):
-    def render(self, text, source, extra=""):
-        config = source / "empty.toml"
-        config.write_text("")
-        preamble = '{{ $_ := set . "machine_profile" "mac-personal" }}{{ $_ := set . "package_profile" "personal" }}{{ $_ := set .chezmoi "os" "darwin" }}' + extra
-        result = subprocess.run(
-            [
-                "chezmoi",
-                "--config",
-                str(config),
-                "--source",
-                str(source),
-                "execute-template",
-            ],
-            input=preamble + text,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
-
-    def test_aictx_source_contents_trigger_rebuild_including_root_and_nested_files(
-        self,
-    ):
-        with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp)
-            main = source / "tools/aictx/src/main.rs"
-            nested = source / "tools/aictx/src/tui/app.rs"
-            nested.parent.mkdir(parents=True)
-            main.write_text("before")
-            nested.write_text("nested")
-            text = (
-                ROOT / ".chezmoiscripts/03-configure/run_onchange_build-aictx.sh.tmpl"
-            ).read_text()
-            enable = '{{ $_ := set . "install_aictx" true }}'
-            first = self.render(text, source, extra=enable)
-            main.write_text("after")
-            second = self.render(text, source, extra=enable)
-            self.assertNotEqual(first, second)
-            nested.write_text("nested changed")
-            self.assertNotEqual(second, self.render(text, source, extra=enable))
-            self.assertIn("--locked", first)
-            self.assertIn("exit 1", first)
-
-
 STUB_GENERATOR = """#!{python}
 import os, sys
 with open(os.path.join(os.environ["STUB_LOG"], "generator.log"), "a") as log:

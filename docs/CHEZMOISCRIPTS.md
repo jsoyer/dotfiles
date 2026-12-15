@@ -51,19 +51,18 @@ Handles manifests-based package installation and CLI tool setup, runs on manifes
 
 Some behaviour is opt-in per machine through plain booleans under `[data]` in the
 local chezmoi config (`~/.config/chezmoi/chezmoi.toml`, rendered from
-`.chezmoi.toml.tmpl`). `.chezmoi.toml.tmpl` re-emits `fleet_controller`,
-`media_automation` and `pi_minimal` from the existing config on every `chezmoi init`
+`.chezmoi.toml.tmpl`). `.chezmoi.toml.tmpl` re-emits `fleet_controller`
+and `pi_minimal` from the existing config on every `chezmoi init`
 (default `false` when absent), so a value set by hand in the generated file under
 `[data]` survives re-initialisation. Editing only the generated file is safe; there is
 no prompt for these flags.
 
 | Flag | Effect when `true` |
 |------|--------------------|
-| `media_automation` | Deploys `bin/` media_automation scripts (`.chezmoiignore.tmpl`); set it on the two NAS machines only |
 | `pi_minimal` | No Linuxbrew (`run_once_02-install-linuxbrew.sh`) and, on the legacy package profile, `Brewfile_brew_only` + `Brewfile_rpi` (`legacy_brew_flags` in `dot_private/package-layers.json`); for a Pi that keeps the minimal set (the `omv-` prefix keeps doing the same by name) |
 
-To set one: add `media_automation = true` (or `pi_minimal = true`) under `[data]` in
-`~/.config/chezmoi/chezmoi.toml`, then check with `chezmoi data | grep media_automation`
+To set one: add `pi_minimal = true` under `[data]` in
+`~/.config/chezmoi/chezmoi.toml`, then check with `chezmoi data | grep pi_minimal`
 and run `chezmoi apply`.
 
 Order for `pi_minimal`: (1) set the flag on the Pi, (2) merge the change that reads it,
@@ -141,9 +140,6 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 | `run_onchange_after_install-fleet-console-keys.sh.tmpl` | Key list or lib change | Linux, masters only (runtime hostname check) | Add the console public keys of `dot_local/share/fleet/console-keys` to `~/.ssh/authorized_keys` (additive, `from=` Tailscale ranges, no forced command); see FLEET.md "Console keys" |
 | `run_always_install-sudoers-sysup.sh.tmpl` | Every apply | Linux | Install `/etc/sudoers.d/sysup` (exact `sysup` commands + `systemctl reboot` used by the fleet agent); validated with `visudo -cf`, retried every apply |
 | `run_onchange_after_install-mise-tools.sh.tmpl` | Config change (hash of `dot_config/mise/config.toml.tmpl`) | All Linux and macOS | `mise install`. Global languages (node, python, go, rust, ruby, java) only on `mac-pro` and Intel Macs; personal Apple Silicon Macs (Homebrew) and Linux desktops (dnf/pacman/apt) get an empty `[tools]`, as do Debian / RPi, which receive mise itself only (no languages; standalone sha256-verified binary for `uname -m` when mise is absent), and the script runs `mise prune --yes` (non-fatal) to drop leftover toolchains |
-| `run_once_before_backup-aictx.sh` | Once before | Non-Windows (`install_aictx = true`) | Back up existing pre-external `~/.aictx` once to `~/.aictx.pre-external.<date>` before extracting the archive external |
-| `run_onchange_build-aictx.sh` | Source change | Non-Windows, non-base (`install_aictx = true`) | Build `tools/aictx` release binary and shell completions when `tools/aictx` sources change |
-| `run_after_sync-aictx.sh` | Every apply | Non-Windows (`install_aictx = true`) | Sync `~/.claude/settings.json` into `~/.aictx/` cache populated from `jsoyer/aictx` |
 
 **Key functionality:**
 
@@ -154,12 +150,6 @@ Runs once or on manifest changes to configure services, generate configs, and sy
 - **Reruns**: `run_after_` (every apply, after the targets, so the secret-read config is already written), self-healing. Fast path first, with no sudo and no secret read: if the installed agent is `root:root 0755` and identical to the embedded copy, and `authorized_keys` already has the forced-command line of every master (and none for a removed master), it exits silently. Otherwise it retries only what is missing
 - **Deferral**: if sudo needs a password and there is no terminal, `secret-read`/`python3` is missing or a key cannot be read (each `secret-read` call is bounded by `timeout 20`), it prints one short line on stderr and exits 0 (never fails or blocks `chezmoi apply`/`update`/autoupdate). The next apply retries; no state to reset
 - **Not covered**: OMV and PiKVM use `fleet bootstrap`. See [FLEET.md](FLEET.md)
-
-**AICTX Cache + Symlink Sync:**
-- **Source**: `~/.aictx/` pulled opt-in (`install_aictx = true`, non-Windows) as a pinned release tarball from [`jsoyer/aictx`](https://github.com/jsoyer/aictx) via `.chezmoiexternal.toml.tmpl`
-- **Consumers**: .claude, .qwen, .vibe, .codex, .opencode, .gemini (linked via `aictx apply`)
-- **Mechanism**: Before the first archive extraction, `run_once_before_backup-aictx.sh` copies any existing `~/.aictx` to `~/.aictx.pre-external.<date>`; `run_after_sync-aictx.sh` syncs `settings.json` and reports cache readiness
-- **Opt-out default**: `install_aictx` defaults to `false` everywhere, so hosts that have not opted in keep any existing `~/.aictx` untouched (ignored via `.chezmoiignore.tmpl`)
 
 **SSH Config Generation:**
 - Triggered on script/template change by `run_onchange_generate-ssh-config.sh` during `chezmoi apply`, and also checked on every `sysup` and `chezmoi-autoupdate` (phase B2.5) run via `dotfiles-generated-config ssh --if-changed` so 1Password `Infra/SSH Hosts` / `Private/.ssh/config` edits propagate without requiring a chezmoi template change
