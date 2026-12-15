@@ -42,6 +42,25 @@ if grep -qE '^"npm:@getpaseo/cli"' "$MISE_CONF" 2>/dev/null; then
   printf '  Legacy    : %sstill declared in mise%s (%s): agent-host-setup --paseo removes it\n' "$c_y" "$c_0" "$MISE_CONF"
 fi
 
+# A local drop-in or a stale unit can keep the daemon on a mise shim (or any
+# non-npm launcher): flag it. Silent without systemd or without the unit.
+if command -v systemctl >/dev/null 2>&1 && systemctl cat paseo.service >/dev/null 2>&1; then
+  eff="$(systemctl show paseo.service -p ExecStart --value 2>/dev/null | head -1)"
+  npm_bin="$(npm prefix -g 2>/dev/null | head -1)"
+  stale=0
+  case "$eff" in
+    "") ;;
+    *"/mise/shims/"*) stale=1 ;;
+    *npm*) ;;
+    *) [[ -n "$npm_bin" && "$eff" == *"$npm_bin"* ]] || stale=1 ;;
+  esac
+  if (( stale )); then
+    launcher="$(printf '%s' "$eff" | sed -n 's/.*argv\[\]=\([^;}]*\).*/\1/p' | sed 's/ *$//')"
+    printf '  Service   : %spaseo.service ExecStart still runs %s: run paseo-setup (see drop-ins in /etc/systemd/system/paseo.service.d)%s\n' \
+      "$c_y" "${launcher:-$eff}" "$c_0"
+  fi
+fi
+
 latest=""
 if command -v npm >/dev/null 2>&1; then
   latest="$(npm view @getpaseo/cli version 2>/dev/null | head -1)"

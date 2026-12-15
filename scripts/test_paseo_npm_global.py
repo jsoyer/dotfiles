@@ -300,5 +300,66 @@ class PaseoMigration(unittest.TestCase):
         self.assertNotIn("npm install", sb.log.read_text())
 
 
+class VersionServiceWarning(unittest.TestCase):
+    """paseo-version flags a paseo.service that does not run the npm -g binary."""
+
+    def run_version(self, effective, with_unit=True, with_systemctl=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            for tool in TOOLS:
+                found = shutil.which(tool)
+                if found:
+                    (bindir / tool).symlink_to(found)
+            stub(bindir / "paseo", "echo 1.2.3\n")
+            stub(
+                bindir / "npm",
+                'case "$1" in prefix) echo /home/u/.npm-global;; ls) exit 0;; '
+                "view) echo 1.2.3;; esac\n",
+            )
+            if with_systemctl:
+                stub(
+                    bindir / "systemctl",
+                    'case "$1" in cat) exit %d;; show) echo "$FAKE_EXEC";; esac\n'
+                    % (0 if with_unit else 1),
+                )
+            env = {"PATH": str(bindir), "HOME": str(tmp), "FAKE_EXEC": effective}
+            r = subprocess.run(
+                ["bash", str(BIN / "executable_paseo-version")],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+
+    def test_mise_shim_execstart_warns(self):
+        out = self.run_version(
+            "{ path=/usr/bin/env ; argv[]=/usr/bin/env /h/.local/share/mise/shims/paseo daemon run }"
+        )
+        self.assertIn("paseo.service ExecStart still runs", out)
+        self.assertIn("/mise/shims/paseo", out)
+        self.assertIn("run paseo-setup", out)
+        self.assertIn("/etc/systemd/system/paseo.service.d", out)
+
+    def test_npm_global_execstart_is_silent(self):
+        out = self.run_version(
+            "{ path=/usr/bin/env ; argv[]=/usr/bin/env /home/u/.npm-global/bin/paseo daemon run }"
+        )
+        self.assertNotIn("ExecStart still runs", out)
+
+    def test_other_launcher_warns(self):
+        out = self.run_version("{ path=/opt/x/paseo ; argv[]=/opt/x/paseo daemon run }")
+        self.assertIn("ExecStart still runs /opt/x/paseo", out)
+
+    def test_no_unit_or_no_systemctl_is_silent(self):
+        mise = "{ argv[]=/h/mise/shims/paseo daemon run }"
+        self.assertNotIn("ExecStart still runs", self.run_version(mise, with_unit=False))
+        self.assertNotIn(
+            "ExecStart still runs", self.run_version(mise, with_systemctl=False)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

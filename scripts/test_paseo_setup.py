@@ -3,6 +3,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -226,6 +227,85 @@ class PaseoProviders(unittest.TestCase):
 
     def test_self_installs_where_sudo_finds_it(self):
         self.assertIn('SELF_BIN="/usr/local/bin/paseo-setup"', SETUP)
+
+
+def run_dropin_check(script_text, files, effective, with_systemctl=True):
+    """Extract warn_unit_dropins() and run it against a temp UNIT_DIR.
+
+    `files` maps drop-in names to content (None: no drop-in dir); `effective` is
+    what the fake `systemctl show -p ExecStart --value` prints.
+    """
+    import os
+    import subprocess
+    import tempfile
+
+    start = script_text.index("warn_unit_dropins() {")
+    func = script_text[start:script_text.index("\n}\n", start) + 3]
+    with tempfile.TemporaryDirectory() as tmp:
+        unit_dir = os.path.join(tmp, "units")
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(unit_dir)
+        os.makedirs(bindir)
+        if files is not None:
+            dd = os.path.join(unit_dir, "paseo.service.d")
+            os.mkdir(dd)
+            for name, body in files.items():
+                with open(os.path.join(dd, name), "w") as fh:
+                    fh.write(body)
+        if with_systemctl:
+            sc = os.path.join(bindir, "systemctl")
+            with open(sc, "w") as fh:
+                fh.write("#!/bin/sh\nprintf '%s\\n' \"$FAKE_EXEC\"\n")
+            os.chmod(sc, 0o755)
+        script = ('warn() { printf "WARN %s\\n" "$*" >&2; }\n'
+                  'UNIT_DIR="$1"; PASEO_BIN=/home/u/.npm-global/bin/paseo\n'
+                  + func + "\nwarn_unit_dropins")
+        if with_systemctl:
+            path = bindir + ":/usr/bin:/bin"
+        else:  # grep only: systemctl really absent
+            os.symlink(shutil.which("grep"), os.path.join(bindir, "grep"))
+            path = bindir
+        r = subprocess.run(["/bin/bash", "-c", script, "_", unit_dir],
+                           env={"PATH": path, "FAKE_EXEC": effective},
+                           capture_output=True, text=True)
+        left = sorted(os.listdir(os.path.join(unit_dir, "paseo.service.d"))) \
+            if files is not None else None
+        return r, left
+
+
+class DropinWarning(unittest.TestCase):
+    MISE = "{ path=/usr/bin/env ; argv[]=/usr/bin/env /home/u/.local/share/mise/shims/paseo daemon run }"
+    NPM = "{ path=/usr/bin/env ; argv[]=/usr/bin/env /home/u/.npm-global/bin/paseo daemon run }"
+    OVERRIDE = "[Service]\nExecStart=\nExecStart=/usr/bin/env /x/mise/shims/paseo daemon run\n"
+
+    def test_overriding_dropin_warns_with_fix_and_moves_nothing(self):
+        r, left = run_dropin_check(SETUP, {"selinux-exec.conf": self.OVERRIDE}, self.MISE)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("selinux-exec.conf", r.stderr)
+        self.assertIn("sudo mv ", r.stderr)
+        self.assertIn(".bak", r.stderr)
+        self.assertIn("systemctl daemon-reload", r.stderr)
+        self.assertIn("systemctl restart paseo.service", r.stderr)
+        self.assertEqual(left, ["selinux-exec.conf"])
+
+    def test_dropin_without_execstart_is_silent(self):
+        r, _ = run_dropin_check(SETUP, {"env.conf": "[Service]\nEnvironment=A=B\nExecStart=\n"}, self.NPM)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_no_dropin_dir_is_silent(self):
+        r, _ = run_dropin_check(SETUP, None, self.MISE)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_effective_execstart_on_npm_binary_is_silent(self):
+        r, _ = run_dropin_check(SETUP, {"o.conf": self.OVERRIDE}, self.NPM)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_missing_systemctl_is_silent(self):
+        r, _ = run_dropin_check(SETUP, {"o.conf": self.OVERRIDE}, self.MISE, with_systemctl=False)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_called_right_after_daemon_reload(self):
+        self.assertIn("\nsystemctl daemon-reload\nwarn_unit_dropins\nsystemctl enable --now", SETUP)
 
 
 if __name__ == "__main__":
