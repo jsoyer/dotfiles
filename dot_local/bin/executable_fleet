@@ -180,7 +180,11 @@ cmd_check() {
         continue ;;
     esac
     if [ "$user" = "-" ]; then
-      print_row "$alias" unsupported "no agent for kind $kind yet"
+      # Agent-less kind: secret-free probe (Tailscale state + one TCP connect).
+      line="$("$FLEET_PYTHON" -I "$INVENTORY" kind-probe "$kind" "$tn")"
+      status="$(printf '%s' "$line" | cut -f1)"
+      print_row "$alias" "${status:-unsupported}" "$(clean "$(printf '%s' "$line" | cut -f2)")"
+      [ "$status" = "unreachable" ] && rc=1
       continue
     fi
     target="$(target_of "$user" "$tn")"

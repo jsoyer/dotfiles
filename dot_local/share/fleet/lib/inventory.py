@@ -31,6 +31,7 @@ CLI (used by dot_local/bin/executable_fleet):
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -401,6 +402,7 @@ def parse_tailscale(status: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             "last_seen": last_seen,
             "os": peer.get("OS"),
             "tags": list(peer.get("Tags") or []),
+            "ips": [str(a) for a in (peer.get("TailscaleIPs") or [])],
         }
     return peers
 
@@ -455,6 +457,49 @@ def online_state(
     if ssh_probe is not None and not ssh_probe():
         return "unreachable", last_seen
     return "online", last_seen
+
+
+# ------------------------------------------------- agent-less kind probe
+# Secret-free, read-only: Tailscale state + one short TCP connect to the kind's
+# well-known service port. It says nothing about pending updates.
+KIND_PROBE_PORTS = {"homeassistant": 8123, "opnsense": 443, "pikvm": 443, "omv": 80}
+PROBE_TIMEOUT = 3
+PROBE_NOTE = "no update info: agent-less kind"
+
+
+def tcp_connect(addr: str, port: int, timeout: float) -> bool:
+    try:
+        with socket.create_connection((addr, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _probe_addr(tailnet_name: str, peers: Dict[str, Dict[str, Any]]) -> str:
+    ips = (peers.get(tailnet_name.lower()) or {}).get("ips") or []
+    v4 = [a for a in ips if ":" not in a]
+    return (v4 or ips or [tailnet_name])[0]
+
+
+def kind_probe(
+    kind: str,
+    tailnet_name: str,
+    peers: Optional[Dict[str, Dict[str, Any]]],
+    connect: Any = tcp_connect,
+) -> Tuple[str, str]:
+    """-> (status, detail) for a host whose kind has no agent."""
+    port = KIND_PROBE_PORTS.get(kind)
+    if port is None:
+        return "unsupported", "no agent for kind %s yet" % kind
+    state, seen = peer_state(tailnet_name, peers)
+    if state == "offline":
+        return "offline", "last seen %s (%s)" % (seen or "-", PROBE_NOTE)
+    if state == "absent":
+        return "unreachable", "not in tailscale status (%s)" % PROBE_NOTE
+    addr = tailnet_name if state == "unknown" else _probe_addr(tailnet_name, peers or {})
+    if connect(addr, port, PROBE_TIMEOUT):
+        return "reachable", "tcp %d open (%s)" % (port, PROBE_NOTE)
+    return "unreachable", "tcp %d closed or timed out (%s)" % (port, PROBE_NOTE)
 
 
 # ---------------------------------------------------------------- agent output
@@ -538,6 +583,10 @@ def main(argv: List[str]) -> int:
             s.get("history_epoch", ""),
         ]))
         return 0
+    if cmd == "kind-probe" and len(rest) == 2:
+        status, detail = kind_probe(rest[0], rest[1], read_tailscale())
+        print("%s\t%s" % (status, detail))
+        return 0
     try:
         data = load_inventory(path)
         if cmd == "validate":
@@ -555,7 +604,7 @@ def main(argv: List[str]) -> int:
     except InventoryError as exc:
         sys.stderr.write("fleet: %s\n" % exc)
         return 2
-    sys.stderr.write("usage: inventory.py validate|plan|agent-line [--file F] [alias ...]\n")
+    sys.stderr.write("usage: inventory.py validate|plan|agent-line|kind-probe KIND NAME [--file F] [alias ...]\n")
     return 2
 
 
