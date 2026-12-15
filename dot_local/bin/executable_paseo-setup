@@ -19,11 +19,9 @@
 #   4. paseo-health.timer     every 10 min: /api/health must answer; two misses
 #                             in a row restart the daemon (journal + agent-alert:
 #                             Telegram, see `agent-alert --help`)
-#   5. agent providers        agents Paseo has no built-in entry for are added
-#                             as ACP providers when installed
-#                             (gemini --acp, grok agent stdio, devin acp); omp is enabled
-#                             (off by default), muse disabled when absent.
-#                             Only keys not set yet are written: edits survive.
+#   5. agent providers       missing ACP ones (gemini, grok, devin) added when installed,
+#                             omp enabled, muse off when absent; only unset keys are
+#                             written. --provider <id>: ONLY <id> enabled (one agent per CT).
 #   6. /usr/local/bin/paseo-setup  a copy of this script, because sudo's
 #                             secure_path does not search ~/.local/bin.
 #
@@ -43,6 +41,7 @@
 #
 # Usage (root):
 #   paseo-setup --user <name> [--port 6767] [--no-start] [--allow-no-password]
+#               [--provider <id>]   one agent per CT: only <id> enabled
 #   paseo-setup --status
 #   paseo-setup --uninstall           (units + firewall; ~/.paseo is kept)
 #
@@ -53,6 +52,7 @@ SVC_USER=""
 NO_START=0
 ALLOW_NO_PASSWORD=0
 MODE="install"
+PROVIDER=""
 UNIT_DIR="/etc/systemd/system"
 GUARD_DIR="/etc/paseo"
 GUARD_FILE="${GUARD_DIR}/paseo-guard.nft"
@@ -71,6 +71,7 @@ while [[ $# -gt 0 ]]; do
     --user)              SVC_USER="${2:?--user needs a name}"; shift ;;
     --port)              PORT="${2:?--port needs a value}"; shift ;;
     --no-start)          NO_START=1 ;;
+    --provider)          PROVIDER="${2:?--provider needs an id}"; shift ;;
     --allow-no-password) ALLOW_NO_PASSWORD=1 ;;
     --status)            MODE="status" ;;
     --uninstall)         MODE="uninstall" ;;
@@ -79,6 +80,8 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+[[ -z "$PROVIDER" || " claude codex copilot opencode pi omp antigravity grok muse gemini devin " == *" $PROVIDER "* ]] \
+  || die "--provider: unknown id '${PROVIDER}' (claude codex copilot opencode pi omp antigravity grok muse gemini devin)"
 [[ "$PORT" =~ ^[0-9]{2,5}$ ]] && (( PORT >= 1024 && PORT <= 65535 )) || die "--port: 1024-65535"
 
 if [[ "$MODE" == "status" ]]; then
@@ -158,37 +161,34 @@ as_user paseo daemon config set daemon.hostnames "$hostnames" >/dev/null
 ok "Config: listen 0.0.0.0:${PORT}, relay off, web UI on, hostnames ${hostnames}"
 [[ -n "$TS_NAME" ]] || warn "Tailscale name unknown (not logged in?): web UI by IP only. Re-run after 'tailscale up'."
 
-# Agent providers (agents.providers in config.json). Built in: claude, codex,
-# copilot, opencode, pi, omp, antigravity, muse. The others speak ACP over stdio.
-# Written with python (not `daemon config set`) to add only the missing keys.
+# Agent providers (agents.providers): built in claude codex copilot opencode pi omp antigravity muse.
 have_cli() { as_user bash -c 'command -v "$1"' _ "$1" >/dev/null 2>&1; }
-prov_add=()
-have_cli gemini       && prov_add+=('gemini={"extends":"acp","label":"Gemini","command":["gemini","--acp"]}')
-have_cli grok         && prov_add+=('grok={"extends":"acp","label":"Grok","command":["grok","agent","stdio"]}')
-have_cli devin        && prov_add+=('devin={"extends":"acp","label":"Devin","command":["devin","acp"]}')
-have_cli omp          && prov_add+=('omp={"enabled":true}')
-have_cli muse         || prov_add+=('muse={"enabled":false}')
-if (( ${#prov_add[@]} > 0 )); then
-  added="$(as_user python3 - "${prov_add[@]}" <<'PY'
+present=(); for id in gemini grok devin omp muse; do have_cli "$id" && present+=("$id"); done
+# --provider ID: only ID enabled (one agent per CT); other keys untouched.
+added="$(as_user python3 - "$PROVIDER" "${present[@]}" <<'PY'
 import json, os, sys
 p = os.path.join(os.environ["PASEO_HOME"], "config.json")
 c = json.load(open(p)) if os.path.exists(p) else {}
 prov = c.setdefault("agents", {}).setdefault("providers", {})
-added = []
-for arg in sys.argv[1:]:
-    k, v = arg.split("=", 1)
-    if k not in prov:
-        prov[k] = json.loads(v); added.append(k)
-if added:
+old = json.dumps(c)
+sel, here = sys.argv[1], sys.argv[2:]
+acp = {"gemini": ("Gemini", ["gemini", "--acp"]), "grok": ("Grok", ["grok", "agent", "stdio"]), "devin": ("Devin", ["devin", "acp"])}
+add = {k: {"extends": "acp", "label": v[0], "command": v[1]} for k, v in acp.items() if k in here or k == sel}
+if "omp" in here: add["omp"] = {"enabled": True}
+if "muse" not in here: add["muse"] = {"enabled": False}
+added = [k for k in add if k not in prov]
+prov.update({k: add[k] for k in added})
+for k in ("claude codex copilot opencode pi omp antigravity muse gemini grok devin".split() if sel else []):
+    if k in prov or k not in acp:
+        prov.setdefault(k, {})["enabled"] = (k == sel)
+if json.dumps(c) != old:
     tmp = p + ".tmp"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        json.dump(c, f, indent=2)
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(c, f, indent=2)
     os.replace(tmp, p)
 print(" ".join(added))
 PY
 )" || die "Could not update the agent providers in ${SVC_HOME}/.paseo/config.json"
-  ok "Providers: ${added:-already configured}"
-fi
+ok "Providers: ${added:-already configured}${PROVIDER:+ (only ${PROVIDER} enabled)}"
 
 # --- 2. Firewall ----------------------------------------------------------------
 install -d -m 0755 "$GUARD_DIR"
