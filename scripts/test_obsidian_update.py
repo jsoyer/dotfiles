@@ -91,7 +91,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/env ${PASEO_BIN} daemon run --home", SETUP)
 
     def test_devin_acp_provider(self):
-        self.assertIn('devin={"extends":"acp","label":"Devin","command":["devin","acp"]}', SETUP)
+        self.assertIn('"devin": ("Devin", ["devin", "acp"])', SETUP)
 
     def test_agent_host_setup_adds_the_skills(self):
         self.assertIn("npx --yes skills add obsidianmd/obsidian-skills -g -y", HOST_SETUP)

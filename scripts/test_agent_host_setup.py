@@ -48,7 +48,9 @@ class Sandbox:
             "MISE_GLOBAL_CONFIG_FILE": str(self.config),
             "AGENT_HOST_BASHRC": str(self.bashrc),
             "AGENT_HOST_NO_PREREQS": "1",
+            "AGENT_HOST_AGENT_FILE": str(self.home / ".config/agent-host/agent"),
         }
+        self.agent_file = self.home / ".config/agent-host/agent"
 
     def run(self, *args):
         return subprocess.run(["bash", str(SCRIPT), *args], env=self.env,
@@ -897,6 +899,119 @@ class BashrcPathPreamble(unittest.TestCase):
         self.sb.bashrc.write_text(orig)
         self.assertEqual(self.sb.run("--dry-run").returncode, 0)
         self.assertEqual(self.rc(), orig)
+
+
+@unittest.skipIf(os.geteuid() == 0, "the script refuses root")
+class SingleAgent(unittest.TestCase):
+    """--agent NAME: the common base plus only that CLI (one agent per CT)."""
+
+    BASE = ('node = "lts"', 'bun = "', 'uv = "', '"aqua:rtk-ai/rtk"')
+
+    def test_owned_agent_calls_install_ai_once_for_it_only(self):
+        sb = Sandbox(self)
+        r = sb.run("--no-rtk", "--agent", "claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = [l for l in sb.log.read_text().splitlines() if l.startswith("install-ai")]
+        self.assertEqual(calls, ["install-ai --only claude"])
+        c = sb.config.read_text()
+        for b in self.BASE:
+            self.assertIn(b, c)
+        for other in ("opencode", "cline", "gemini", "mistral-vibe", "obsidian"):
+            self.assertNotIn(other, c)
+        self.assertIn("[settings]", c)
+        self.assertEqual(sb.agent_file.read_text(), "claude\n")
+
+    def test_mise_agent_merges_only_its_tool(self):
+        for agent, key in (("cline", "npm:cline"), ("gemini", "npm:@google/gemini-cli"),
+                           ("vibe", "pipx:mistral-vibe"), ("opencode", "npm:opencode-ai")):
+            with self.subTest(agent=agent):
+                sb = Sandbox(self)
+                r = sb.run("--no-rtk", "--agent", agent)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                c = sb.config.read_text()
+                self.assertIn('"%s"' % key, c)
+                tools = [l.split("=")[0].strip().strip('"') for l in c.split("[settings]")[0].splitlines()
+                         if "=" in l and not l.startswith("#")]
+                self.assertEqual(sorted(tools), sorted(["node", "bun", "uv", "aqua:rtk-ai/rtk", key]))
+                self.assertNotIn("install-ai", sb.log.read_text())    # no owned CLI installed
+                self.assertEqual(sb.agent_file.read_text(), agent + "\n")
+
+    def test_mise_agent_on_existing_config_merges_only_missing_wanted_tools(self):
+        sb = Sandbox(self)
+        sb.config.parent.mkdir(parents=True)
+        sb.config.write_text('[tools]\nnode = "22"\n')
+        r = sb.run("--no-rtk", "--agent", "cline")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = sb.config.read_text()
+        self.assertIn('node = "22"', c)
+        self.assertIn('"npm:cline"', c)
+        self.assertNotIn("opencode", c)
+        self.assertNotIn("gemini", c)
+
+    def test_unknown_and_muse_refused_before_anything(self):
+        for agent, msg in (("nope", "unknown agent"), ("muse", "not supported yet")):
+            with self.subTest(agent=agent):
+                sb = Sandbox(self)
+                r = sb.run("--no-rtk", "--agent", agent)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(msg, r.stderr)
+                self.assertFalse(sb.config.exists())
+                self.assertFalse(sb.agent_file.exists())
+                self.assertEqual(sb.bashrc.read_text(), "# user rc\n")
+
+    def test_dry_run_writes_nothing(self):
+        sb = Sandbox(self)
+        r = sb.run("--no-rtk", "--agent", "cline", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(sb.config.exists())
+        self.assertFalse(sb.agent_file.exists())
+        self.assertEqual(sb.bashrc.read_text(), "# user rc\n")
+
+    def test_idempotent_and_persisted_agent_reused(self):
+        sb = Sandbox(self)
+        sb.run("--no-rtk", "--agent", "gemini")
+        first = (sb.config.read_text(), sb.bashrc.read_text())
+        r = sb.run("--no-rtk")                        # no flag: the persisted agent applies
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((sb.config.read_text(), sb.bashrc.read_text()), first)
+        self.assertEqual(sb.agent_file.read_text(), "gemini\n")
+        self.assertNotIn("opencode", sb.config.read_text())
+
+    def test_check_reports_only_the_selected_agent(self):
+        sb = Sandbox(self)
+        r = sb.run("--check", "--agent", "grok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("grok", r.stdout)
+        self.assertNotIn("agy ", r.stdout)
+        self.assertIn("agent          grok: MISSING", r.stdout)
+        self.assertFalse(sb.agent_file.exists())      # --check changes nothing
+        self.assertFalse(sb.config.exists())
+
+    def test_vendor_flag_only_for_the_selected_vendor_cli(self):
+        sb = Sandbox(self)
+        r = sb.run("--no-rtk", "--agent", "agy", "--vendor", "--dry-run")
+        self.assertIn("antigravity.google/cli/install.sh", r.stdout)
+        self.assertNotIn("x.ai/cli/install.sh", r.stdout)
+
+    def test_paseo_and_livesync_combine(self):
+        sb = Sandbox(self)
+        (sb.bin / "npm").write_text("#!/bin/sh\nexit 0\n")
+        (sb.bin / "npm").chmod(0o755)
+        r = sb.run("--no-rtk", "--agent", "pi", "--paseo", "--dry-run", "--livesync", "noxys")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("install-ai --only pi", sb.log.read_text() + r.stdout)
+        self.assertIn("livesync-setup --mode daemon --instance noxys", r.stdout)
+
+    def test_owned_names_match_install_ai(self):
+        out = subprocess.run(["bash", str(ROOT / "dot_local/bin/executable_install-ai"), "--list-owned"],
+                             capture_output=True, text=True, timeout=30).stdout.split()
+        m = [l for l in SCRIPT.read_text().splitlines() if l.startswith("AGENT_OWNED=")][0]
+        self.assertEqual(sorted(m.split('"')[1].split()), sorted(out))
+
+    def test_agents_update_needs_no_agent_filter(self):
+        # It upgrades only the tools of the mise config and skips absent CLIs.
+        u = (ROOT / "dot_local/bin/executable_agents-update").read_text()
+        self.assertIn("command -v \"$bin\" >/dev/null 2>&1 || continue", u)
 
 
 if __name__ == "__main__":

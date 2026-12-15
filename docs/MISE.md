@@ -169,6 +169,27 @@ group. `AGENTS_UPDATE_HOLD` can hold tool names from automatic upgrades; the
 default holds `aqua:rtk-ai/rtk` on CPUs without AVX2. A weekly prune removes
 old versions only after the rollback window.
 
+## One agent per CT
+
+A Paseo container carries a single agent ("flavor"). `agent-host-setup --agent NAME`
+installs the common base (prerequisites, mise, node/bun/uv, rtk, PATH blocks) and only
+that CLI, then `sudo paseo-setup --user <name> --provider <id>` enables only that
+provider in `~/.paseo/config.json` (every other known provider gets `enabled=false`;
+other keys are untouched; without `--provider` nothing changes).
+
+| `--agent` | channel | `--provider` id |
+|-----------|---------|-----------------|
+| claude, codex, copilot, pi, omp | `install-ai --only NAME` | same name |
+| agy | `install-ai --only agy` | `antigravity` |
+| grok | `install-ai --only grok` | `grok` |
+| opencode (v1), cline, gemini, vibe | only that tool merged into the mise config | `opencode`, -, `gemini`, - |
+| muse | not supported yet (exit 2) | `muse` |
+
+The choice is stored in `~/.config/agent-host/agent` and reused by later runs without
+`--agent`; `--check` then reports only that agent. `agents-update` needs no filter: it
+upgrades the tools of the mise config (only the base and the chosen tool) and skips
+CLIs that are not installed.
+
 ## Editing and removing tools
 
 - Shared fleet tool: edit `dot_config/mise/config.toml.tmpl` with its

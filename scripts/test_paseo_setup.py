@@ -199,31 +199,91 @@ class PaseoProviders(unittest.TestCase):
         start = SETUP.index("<<'PY'\n") + len("<<'PY'\n")
         return SETUP[start:SETUP.index("\nPY\n", start)]
 
-    def run_block(self, home, *args):
-        return subprocess.run(["python3", "-c", self.py_block(), *args], capture_output=True,
+    def run_block(self, home, sel, *present):
+        """The python writer: argv = <selected provider or ''> <installed CLIs...>."""
+        return subprocess.run(["python3", "-c", self.py_block(), sel, *present], capture_output=True,
                               text=True, env=dict(os.environ, PASEO_HOME=home), check=True).stdout.strip()
 
+    def cfg(self, home, data=None):
+        import json
+        f = Path(home, "config.json")
+        if data is not None:
+            f.write_text(json.dumps(data))
+        return json.loads(f.read_text()) if f.exists() else None
+
     def test_acp_commands(self):
-        for cmd in ('["gemini","--acp"]', '["grok","agent","stdio"]'):
+        for cmd in ('["gemini", "--acp"]', '["grok", "agent", "stdio"]', '["devin", "acp"]'):
             self.assertIn(cmd, SETUP)
         # cursor-agent is retired (2026-12-02): no Cursor provider any more.
-        self.assertNotIn('["cursor-agent","acp"]', SETUP)
-        self.assertIn('"extends":"acp"', SETUP)
+        self.assertNotIn('"cursor-agent"', SETUP)
+        self.assertIn('"extends": "acp"', SETUP)
 
     def test_only_missing_keys_written_and_mode_600(self):
-        import json, tempfile
+        import tempfile
         with tempfile.TemporaryDirectory() as home:
-            cfg = Path(home, "config.json")
-            cfg.write_text(json.dumps({"daemon": {"password": "h"},
-                                       "agents": {"providers": {"grok": {"label": "Mine"}}}}))
-            out = self.run_block(home, 'grok={"label":"Grok"}', 'omp={"enabled":true}')
+            self.cfg(home, {"daemon": {"password": "h"},
+                            "agents": {"providers": {"grok": {"label": "Mine"}}}})
+            out = self.run_block(home, "", "grok", "omp", "muse")
             self.assertEqual(out, "omp")
-            c = json.loads(cfg.read_text())
+            c = self.cfg(home)
             self.assertEqual(c["agents"]["providers"]["grok"], {"label": "Mine"})
             self.assertEqual(c["agents"]["providers"]["omp"], {"enabled": True})
             self.assertEqual(c["daemon"]["password"], "h")
-            self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(self.run_block(home, 'omp={"enabled":false}'), "")  # idempotent
+            self.assertEqual(Path(home, "config.json").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.run_block(home, "", "grok", "omp", "muse"), "")  # idempotent
+
+    def test_no_option_writes_nothing_when_nothing_to_add(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            self.run_block(home, "", "muse")
+            self.assertFalse(Path(home, "config.json").exists())
+
+    def test_provider_enables_exactly_one_and_leaves_other_keys(self):
+        import tempfile
+        everything = "claude codex copilot opencode pi omp antigravity muse gemini grok devin".split()
+        with tempfile.TemporaryDirectory() as home:
+            self.cfg(home, {"daemon": {"password": "h", "listen": "x"},
+                            "agents": {"providers": {"gemini": {"extends": "acp", "label": "Mine",
+                                                                "command": ["gemini", "--acp"]}},
+                                       "other": 1}})
+            self.run_block(home, "codex", "gemini")
+            prov = self.cfg(home)["agents"]["providers"]
+            self.assertEqual([k for k in everything if prov.get(k, {}).get("enabled")], ["codex"])
+            self.assertIs(prov["gemini"]["enabled"], False)
+            self.assertEqual(prov["gemini"]["label"], "Mine")          # ACP definition kept
+            self.assertNotIn("grok", prov)                              # undefined ACP: not invented
+            c = self.cfg(home)
+            self.assertEqual((c["daemon"], c["agents"]["other"]), ({"password": "h", "listen": "x"}, 1))
+            before = Path(home, "config.json").read_text()
+            self.run_block(home, "codex", "gemini")
+            self.assertEqual(Path(home, "config.json").read_text(), before)   # idempotent
+
+    def test_provider_acp_gets_its_definition_even_when_cli_absent(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            self.run_block(home, "grok")
+            g = self.cfg(home)["agents"]["providers"]["grok"]
+            self.assertEqual((g["extends"], g["command"], g["enabled"]), ("acp", ["grok", "agent", "stdio"], True))
+
+    def test_provider_switch_flips_the_previous_one(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            self.run_block(home, "claude")
+            self.run_block(home, "pi")
+            prov = self.cfg(home)["agents"]["providers"]
+            self.assertEqual((prov["claude"]["enabled"], prov["pi"]["enabled"]), (False, True))
+
+    def test_unknown_provider_refused_before_root_check(self):
+        r = subprocess.run(["bash", str(SETUP_PATH), "--provider", "nope", "--user", "x"],
+                           capture_output=True, text=True, env=dict(os.environ, PATH="/usr/bin:/bin"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unknown id 'nope'", r.stderr)
+
+    def test_provider_ids_documented_in_script_are_accepted(self):
+        for pid in "claude codex copilot opencode pi omp antigravity grok muse gemini devin".split():
+            r = subprocess.run(["bash", str(SETUP_PATH), "--provider", pid],
+                               capture_output=True, text=True, env=dict(os.environ, PATH="/usr/bin:/bin"))
+            self.assertNotIn("unknown id", r.stderr, pid)
 
     def test_self_installs_where_sudo_finds_it(self):
         self.assertIn('SELF_BIN="/usr/local/bin/paseo-setup"', SETUP)
