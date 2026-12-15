@@ -15,6 +15,8 @@ runs `mise self-update`; package-manager installations are updated by their
 package manager. Shell activation is configured for zsh, bash, and nushell.
 Shims also support non-interactive shells and services.
 
+`ssh host <command>` (non-interactive) finds mise shims and `~/.npm-global/bin` through two paths. zsh hosts: `dot_zprofile.tmpl` appends both dirs (only if present, no duplicates) via `~/.zshenv` -> `~/.zprofile`. bash hosts: `agent-host-setup` inserts a one-line PATH preamble before the Ubuntu `case $- in ... return` guard of `~/.bashrc` (marker: "PATH pour les shells non interactifs"). Interactive order is unchanged (`01-path.zsh`, `mise activate`).
+
 The global chezmoi config is [dot_config/mise/config.toml.tmpl](../dot_config/mise/config.toml.tmpl):
 
 | Host type | Global mise tools | Main source |

@@ -17,7 +17,10 @@
 #                      otherwise only the template's MISSING tools are merged in
 #                      (backup first, existing versions never changed)
 #   4. ~/.bashrc       managed block: mise shims, ~/.local/bin, ~/.grok/bin on
-#                      PATH + pinned MISE_*_DIR (agent tools isolate XDG_*)
+#                      PATH + pinned MISE_*_DIR (agent tools isolate XDG_*);
+#                      plus a one-line PATH preamble inserted BEFORE the Ubuntu
+#                      `case $- in ... return` guard so `ssh host <cmd>` finds
+#                      mise shims and ~/.npm-global/bin (skipped if already there)
 #   5. install-ai      the CLIs it owns (`install-ai --list-owned`), then
 #      mise install    every tool of the config; a mise copy of an owned CLI
 #                      (old template) is uninstalled only once the native one
@@ -333,6 +336,28 @@ elif grep -q 'mise/shims' "$BASHRC" 2>/dev/null && grep -q 'MISE_DATA_DIR=' "$BA
 else
   log "Adding the agent-host block to ${BASHRC}..."
   (( DRY_RUN )) || { printf '\n'; bashrc_block; } >> "$BASHRC"
+fi
+
+# --- 4b. PATH for non-interactive shells (ssh <command>, cron) --------------------
+# Ubuntu's ~/.bashrc returns early for non-interactive shells, before the block
+# above is reached. Insert a one-line PATH preamble ahead of that guard.
+PATH_MARKER="PATH pour les shells non interactifs"
+if [[ -f "$BASHRC" ]] && ! grep -qF "$PATH_MARKER" "$BASHRC" \
+   && grep -q '^case \$- in' "$BASHRC" \
+   && awk '/^case \$- in/{g=1} g && /return/{f=1} END{exit !f}' "$BASHRC"; then
+  log "Adding the non-interactive PATH preamble before the guard of ${BASHRC}..."
+  if (( ! DRY_RUN )); then
+    _rc_tmp="$(mktemp "${BASHRC}.XXXXXX")"
+    awk '
+      !done && /^case \$- in/ {
+        print "# PATH pour les shells non interactifs (ssh <commande>, cron, scripts)"
+        print "export PATH=\"$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH\""
+        print ""
+        done=1
+      }
+      { print }' "$BASHRC" > "$_rc_tmp" && cat "$_rc_tmp" > "$BASHRC"
+    rm -f "$_rc_tmp"
+  fi
 fi
 
 # --- 5. mise install ------------------------------------------------------------
