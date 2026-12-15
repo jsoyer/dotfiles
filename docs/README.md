@@ -21,6 +21,7 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 - **[MCP_SERVERS.md](MCP_SERVERS.md)** — Tailnet MCP servers registered across agents via `mcp-add`
 - **[FLEET.md](FLEET.md)** — `fleet` tailnet updater (Linux hosts, appliances, workstations, pull mode, invariants in [`../INVARIANTS.md`](../INVARIANTS.md))
 - **[PROXMOX_MCP.md](PROXMOX_MCP.md)** — Tailnet Proxmox MCP server: add it to every agent of a host with `proxmox-mcp-add`
+- **[PASEO_CT_BOOTSTRAP.md](PASEO_CT_BOOTSTRAP.md)** — Day-1 bootstrap of a Paseo LXC container (`bootstrap-paseo-ct.sh` one-liner, orchestrator contract, pinning, Tailscale/LXC requirements)
 
 ## Operations & Maintenance
 

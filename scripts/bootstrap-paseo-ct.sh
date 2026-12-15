@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+#
+# bootstrap-paseo-ct.sh — Day-1 bootstrap of a Paseo container (Proxmox LXC,
+# Debian or Ubuntu), run as the admin user created by `pct-bootstrap`.
+# Idempotent, resumable, never interactive.
+#
+#   curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<ref>/scripts/bootstrap-paseo-ct.sh \
+#     | bash -s -- --flavor claude
+#
+# Options:
+#   --flavor NAME      agent CLI: claude codex copilot grok pi omp agy opencode
+#                      cline gemini vibe (required; muse is unsupported)
+#   --ref REF          tag | sha | branch of the dotfiles repo (default main,
+#                      NOT pinned: pin a tag or a sha for curl | bash)
+#   --repo OWNER/NAME  dotfiles repo (default jsoyer/dotfiles)
+#   --connect-url URL  1Password Connect URL (default https://satanas.tail79ff1.ts.net:8443)
+#   --no-tailscale     do not install / join Tailscale
+#   --ts-authkey-stdin read the Tailscale auth key from the first stdin line
+#                      (needs a real pipe: not with `curl | bash`; use the env var then)
+#   --yes              accepted for orchestrators; the script never prompts anyway
+#   --dry-run          print what would run, change nothing
+#   --check            print the state and the result line, change nothing
+#
+# Environment: TS_AUTHKEY (Tailscale auth key; never an argument, never printed).
+#
+# Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host,
+# paseo, timer. Logs go to stderr; stdout carries ONE final line:
+#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing>
+# Exit codes: 0 ok, 2 bad usage, 3 prerequisite missing (root, sudo, apt,
+# /dev/net/tun), 4 a step failed. Re-running resumes: every step is idempotent.
+#
+set -euo pipefail
+
+REPO="jsoyer/dotfiles"; REF="main"; FLAVOR=""
+CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
+WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
+STEP="usage"; TS_STATE="skipped"; HELP=0
+OS_RELEASE="${BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
+TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
+SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chezmoi"
+KEYFILE=""
+FLAVORS="claude codex copilot grok pi omp agy opencode cline gemini vibe"
+
+log()  { printf '[bootstrap-paseo-ct] %s\n' "$*" >&2; }
+warn() { printf '[bootstrap-paseo-ct] WARNING: %s\n' "$*" >&2; }
+fail() { local code="$1"; shift; printf '[bootstrap-paseo-ct] ERROR: %s\n' "$*" >&2; exit "$code"; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//; $d' >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+run() {
+  if (( DRY_RUN )); then printf '  + %s\n' "$*" >&2; return 0; fi
+  "$@" </dev/null
+}
+
+mark() { (( DRY_RUN )) || { mkdir -p "$STATE_DIR"; : > "$STATE_DIR/$1.done"; }; }
+op_state() { if have op; then echo ok; else echo missing; fi; }
+
+# One machine-readable line on stdout, always last. Unexpected failures are
+# normalised to exit 4.
+finish() {
+  local rc=$?
+  [[ -z "$KEYFILE" ]] || rm -f -- "$KEYFILE"
+  unset TS_AUTHKEY
+  (( HELP )) && exit "$rc"
+  case "$rc" in 0|2|3|4) ;; *) rc=4 ;; esac
+  local status=ok; (( rc == 0 )) || status=failed
+  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s\n' \
+    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)"
+  exit "$rc"
+}
+trap finish EXIT
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --flavor)      [[ $# -ge 2 ]] || fail 2 "--flavor needs a value"; FLAVOR="$2"; shift ;;
+    --ref)         [[ $# -ge 2 ]] || fail 2 "--ref needs a value"; REF="$2"; shift ;;
+    --repo)        [[ $# -ge 2 ]] || fail 2 "--repo needs a value"; REPO="$2"; shift ;;
+    --connect-url) [[ $# -ge 2 ]] || fail 2 "--connect-url needs a value"; CONNECT_URL="$2"; shift ;;
+    --no-tailscale) WITH_TAILSCALE=0 ;;
+    --ts-authkey-stdin) KEY_STDIN=1 ;;
+    --yes|-y)      ;;
+    --dry-run)     DRY_RUN=1 ;;
+    --check)       CHECK=1 ;;
+    -h|--help)     HELP=1; usage; exit 0 ;;
+    *)             fail 2 "Unknown option: $1 (see --help)" ;;
+  esac
+  shift
+done
+
+[[ -n "$FLAVOR" ]] || fail 2 "--flavor is required (one of: $FLAVORS)"
+[[ "$FLAVOR" != muse ]] || fail 2 "flavor muse is unsupported on a Paseo container"
+case " $FLAVORS " in *" $FLAVOR "*) ;; *) fail 2 "invalid flavor '$FLAVOR' (one of: $FLAVORS)" ;; esac
+[[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail 2 "invalid --repo"
+[[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || fail 2 "invalid --ref"
+[[ "$CONNECT_URL" =~ ^https://[A-Za-z0-9._:-]+(/[A-Za-z0-9._/-]*)?$ ]] || fail 2 "--connect-url must be an https URL"
+if (( KEY_STDIN )); then
+  [[ ! -t 0 ]] || fail 2 "--ts-authkey-stdin needs the key on a pipe, not a terminal"
+  (( WITH_TAILSCALE )) || fail 2 "--ts-authkey-stdin conflicts with --no-tailscale"
+fi
+
+PROVIDER="$FLAVOR"; [[ "$FLAVOR" != agy ]] || PROVIDER="antigravity"
+ADMIN="${USER:-$(id -un)}"
+BIN="$HOME/.local/bin"
+export PATH="$BIN:$PATH"
+export DEBIAN_FRONTEND=noninteractive
+
+# --- prerequisites --------------------------------------------------------------
+STEP="prereq"
+[[ "$REF" != main ]] || warn "ref 'main' is not pinned: use a tag or a sha for curl | bash"
+[[ "$(id -u)" -ne 0 ]] || fail 3 "run as the admin user created by pct-bootstrap, not root"
+[[ -r "$OS_RELEASE" ]] || fail 3 "cannot read $OS_RELEASE"
+# shellcheck disable=SC1090 # os-release path is overridable for tests
+OS_ID="$(. "$OS_RELEASE"; echo "${ID:-}")"
+case "$OS_ID" in
+  ubuntu) PROFILE="ubuntu-server" ;;
+  debian) PROFILE="debian" ;;
+  *) fail 3 "unsupported OS '$OS_ID' (Debian or Ubuntu only)" ;;
+esac
+have apt-get || fail 3 "apt-get not found (Debian or Ubuntu only)"
+
+ts_up() { have tailscale && tailscale ip -4 >/dev/null 2>&1; }
+refresh_ts_state() {
+  if (( ! WITH_TAILSCALE )); then TS_STATE=skipped
+  elif ts_up; then TS_STATE=up
+  else TS_STATE=login-needed; fi
+}
+
+if (( CHECK )); then
+  refresh_ts_state
+  missing=""
+  note() { [[ -n "$missing" ]] || missing="$1"; log "missing: $1"; }
+  have curl && have git && have gpg || note prereq
+  (( ! WITH_TAILSCALE )) || ts_up || note tailscale
+  have op || note op
+  have chezmoi || note chezmoi
+  [[ -f "$HOME/.config/chezmoi/chezmoi.toml" ]] || note config
+  [[ -d "$SRC_DIR" ]] || note init
+  [[ -x "$BIN/agent-host-setup" && -x "$BIN/paseo-setup" ]] || note apply
+  for s in agent-host paseo timer; do [[ -f "$STATE_DIR/$s.done" ]] || note "$s"; done
+  [[ -z "$missing" ]] || { STEP="$missing"; exit 4; }
+  STEP="check"; exit 0
+fi
+
+sudo -n true 2>/dev/null || fail 3 "passwordless sudo is required (pct-bootstrap sets it up)"
+
+if (( WITH_TAILSCALE )) && ! ts_up && [[ ! -e "$TUN_PATH" ]]; then
+  STEP="tailscale"
+  {
+    echo "$TUN_PATH is missing: Tailscale needs the TUN device in the container."
+    echo "On the Proxmox host, add to /etc/pve/lxc/<ctid>.conf, then restart the CT:"
+    echo "  lxc.cgroup2.devices.allow: c 10:200 rwm"
+    echo "  lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"
+  } >&2
+  exit 3
+fi
+
+# --- 1. apt prerequisites -------------------------------------------------------
+STEP="prereq"
+log "1/7 apt prerequisites"
+run sudo -n apt-get update -qq
+run sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl git ca-certificates gnupg sudo
+
+# --- 2. Tailscale ---------------------------------------------------------------
+STEP="tailscale"
+if (( KEY_STDIN )); then IFS= read -r TS_AUTHKEY || true; fi
+if (( ! WITH_TAILSCALE )); then
+  log "2/7 tailscale: skipped (--no-tailscale)"
+else
+  if ! have tailscale; then
+    log "2/7 installing Tailscale (official installer)"
+    if (( DRY_RUN )); then echo "  + curl -fsSL https://tailscale.com/install.sh | sh" >&2
+    else curl -fsSL https://tailscale.com/install.sh | sh; fi
+  fi
+  if ts_up; then
+    log "tailscale already joined"
+  elif (( DRY_RUN )); then
+    echo "  + sudo tailscale up (auth key from the environment/stdin: not shown)" >&2
+  elif [[ -n "${TS_AUTHKEY:-}" ]]; then
+    rc=0
+    if tailscale up --help 2>&1 | grep -q 'file:'; then
+      KEYFILE="$(umask 077; mktemp)"
+      printf '%s' "$TS_AUTHKEY" > "$KEYFILE"
+      sudo -n tailscale up --auth-key="file:$KEYFILE" </dev/null >/dev/null || rc=$?
+      rm -f -- "$KEYFILE"; KEYFILE=""
+    else
+      # Older tailscale: no file: support, the key has to travel in argv
+      # (visible in ps for the duration of this single command).
+      sudo -n tailscale up --auth-key="$TS_AUTHKEY" </dev/null >/dev/null || rc=$?
+    fi
+    unset TS_AUTHKEY
+    (( rc == 0 )) || fail 4 "tailscale up failed (exit $rc); check the auth key"
+  else
+    out="$(sudo -n tailscale up --timeout=20s </dev/null 2>&1)" || true
+    url="$(printf '%s\n' "$out" | grep -Eo 'https://[^ ]+' | head -1 || true)"
+    log "no TS_AUTHKEY: open this URL to log the container in: ${url:-<run 'sudo tailscale up'>}"
+  fi
+  unset TS_AUTHKEY
+  (( DRY_RUN )) || refresh_ts_state
+fi
+
+# --- 3. 1Password CLI -----------------------------------------------------------
+STEP="op"
+if have op; then
+  log "3/7 op already installed"
+else
+  log "3/7 installing the 1Password CLI (apt repo)"
+  arch="$(dpkg --print-architecture)"
+  if (( DRY_RUN )); then echo "  + 1password apt repo + apt-get install 1password-cli" >&2
+  else
+    curl -fsSL https://downloads.1password.com/linux/keys/1password.asc \
+      | sudo -n gpg --dearmor --yes --output /usr/share/keyrings/1password-archive-keyring.gpg
+    echo "deb [arch=$arch signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] https://downloads.1password.com/linux/debian/$arch stable main" \
+      | sudo -n tee /etc/apt/sources.list.d/1password.list >/dev/null
+    sudo -n apt-get update -qq
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 1password-cli
+  fi
+fi
+
+# --- 4. chezmoi + seed config ---------------------------------------------------
+STEP="chezmoi"
+if have chezmoi; then log "4/7 chezmoi already installed"
+else
+  log "4/7 installing chezmoi into $BIN"
+  if (( DRY_RUN )); then echo "  + curl -fsLS https://get.chezmoi.io | sh -s -- -b $BIN" >&2
+  else mkdir -p "$BIN"; curl -fsLS https://get.chezmoi.io | sh -s -- -b "$BIN"; fi
+fi
+
+STEP="config"
+CFG="$HOME/.config/chezmoi/chezmoi.toml"
+if [[ -f "$CFG" ]]; then
+  log "chezmoi.toml exists: left untouched"
+elif (( DRY_RUN )); then
+  echo "  + write $CFG (every key the template would prompt for)" >&2
+else
+  mkdir -p "$(dirname "$CFG")"
+  tmp="$(mktemp "$CFG.XXXXXX")"
+  # Every key .chezmoi.toml.tmpl would prompt for, so `init --no-tty` never blocks.
+  cat > "$tmp" <<EOF
+[data]
+    machine_profile = "$PROFILE"
+    package_profile = "base"
+    op_backend = "connect"
+    op_connect_host = "$CONNECT_URL"
+    op_service_account = false
+    fleet_controller = false
+    media_automation = false
+    pi_minimal = false
+    install_ocx = false
+    install_mas = false
+    install_docker = false
+    install_aictx = false
+    reuse_host_packages = false
+    livesync_enable = false
+    paseo_flavor = "$FLAVOR"
+EOF
+  mv -f "$tmp" "$CFG"
+fi
+
+# --- 5. init (no apply) + selective apply ---------------------------------------
+STEP="init"
+log "5/7 chezmoi init (no full apply) at ref $REF"
+sha_like=0; [[ "$REF" =~ ^[0-9a-f]{7,40}$ ]] && sha_like=1
+if [[ -d "$SRC_DIR/.git" ]]; then
+  run git -C "$SRC_DIR" fetch --depth 1 origin "$REF"
+  run git -C "$SRC_DIR" checkout --force --detach FETCH_HEAD
+elif (( sha_like )); then
+  run git clone --depth 1 "https://github.com/$REPO.git" "$SRC_DIR"
+  run git -C "$SRC_DIR" fetch --depth 1 origin "$REF"
+  run git -C "$SRC_DIR" checkout --force --detach FETCH_HEAD
+else
+  run git clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$SRC_DIR"
+fi
+run chezmoi init --no-tty
+
+STEP="apply"
+# Verified in a sandbox HOME: a targeted apply writes only these 9 files and
+# runs no run_* script. Parent directories must be listed (non-recursive) or
+# chezmoi refuses a target whose parent does not exist.
+TARGETS=()
+for d in .local .local/bin .local/share .local/share/agent-host .config .config/secret-read; do
+  TARGETS+=("$HOME/$d")
+done
+for f in .local/bin/secret-read .local/bin/agent-host-setup .local/bin/paseo-setup \
+         .local/bin/paseo-version .local/bin/agents-update .local/bin/agent-alert \
+         .local/bin/install-ai .config/secret-read/config \
+         .local/share/agent-host/mise-agents.toml; do
+  TARGETS+=("$HOME/$f")
+done
+log "selective chezmoi apply (9 files)"
+run chezmoi apply --no-tty --force --recursive=false "${TARGETS[@]}"
+
+# --- 6. Paseo -------------------------------------------------------------------
+STEP="agent-host"
+log "6/7 agent-host-setup --paseo --agent $FLAVOR"
+run "$BIN/agent-host-setup" --paseo --agent "$FLAVOR"
+mark agent-host
+
+STEP="paseo"
+log "paseo-setup --provider $PROVIDER"
+run sudo -n "$BIN/paseo-setup" --user "$ADMIN" --provider "$PROVIDER"
+mark paseo
+
+STEP="timer"
+log "agents-update timer"
+run sudo -n "$BIN/agents-update" --install-timer --at 05:00 --user "$ADMIN" --restart-on paseo=paseo.service
+mark timer
+
+# --- 7. next steps --------------------------------------------------------------
+STEP="done"
+refresh_ts_state
+{
+  echo
+  echo "Next steps:"
+  [[ "$TS_STATE" != login-needed ]] || echo "  - tailscale: finish the login with 'sudo tailscale up' (or re-run with TS_AUTHKEY)"
+  echo "  - from a workstation: connect-enroll <this CT> (it must be in the fleet inventory)"
+  echo "  - log the agent in on this CT ($FLAVOR), then register it on the dispatcher"
+} >&2
+exit 0
