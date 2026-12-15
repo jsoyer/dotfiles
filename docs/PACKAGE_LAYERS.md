@@ -37,6 +37,15 @@ aliases) use `nvim` when present and fall back to `vim`, then `vi`. chezmoi
 templates test `lookPath "nvim"` at render time: re-run `chezmoi init` after
 installing neovim on an existing host to switch them back.
 
+## fontconfig: desktops and workstations only
+
+`fontconfig` (`fc-cache`, `fc-list`) is no longer in the apt/dnf/pacman base. It
+lives in the `personal` and `professional` usage files, so servers, Raspberry
+Pis and containers (usage `server`) do not get it. `Brewfile_*` and the legacy
+per-type files are unchanged. The Nerd Font install in
+`run_once_configure-linux.sh.tmpl` only calls `fc-cache` when present, and
+`cmhealth` skips the Nerd Font check on headless hosts without `fc-list`.
+
 ## New MacBook Neo
 
 Choose a unique hostname for a new machine. If a package file already exists for

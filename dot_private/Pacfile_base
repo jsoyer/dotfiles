@@ -10,7 +10,6 @@ ripgrep
 jq
 unzip
 bat
-fontconfig
 python
 starship
 zoxide
