@@ -15,7 +15,7 @@ Complete reference of all aliases and functions across Zsh, Bash, Fish, and Nush
 | **Config** | `zshconfig` | `nvim ~/.zshrc` | Z/B | Edit shell config |
 | **Config** | `bashconfig` | `nvim ~/.bashrc` | B | Edit bash config |
 | **Config** | `ohmyzsh` | `nvim ~/.oh-my-zsh` | Z | Edit Oh-My-Zsh |
-| **Editor** | `v` / `vim` | `nvim` | All | Neovim (raises fd limit to 4096) |
+| **Editor** | `v` / `vim` | `nvim` | All | Neovim (raises fd limit to 4096); `v` falls back to `vim` without neovim |
 | **Editor** | `cat` | `bat` | All | Syntax-highlighted cat |
 | **HTTP** | `http` | `xh` | All | Modern curl replacement |
 | **Fleet** | `fup` | `fleet up` | Z/B | Update the whole fleet (extra flags pass through: `fup --dry-run`, `fup -l site=dijon`) |

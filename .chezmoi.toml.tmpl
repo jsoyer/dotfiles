@@ -218,7 +218,7 @@ umask = 0o022
     recipient = "{{ index . "age_recipient" | default "age1uylugjfzcgzrjdy0znqh7387c74twnkj94heajuunh8hrx3h397svxns73" }}"
 
 [edit]
-    command = "nvim"
+    command = "{{ if lookPath "nvim" }}nvim{{ else if lookPath "vim" }}vim{{ else }}vi{{ end }}"
 
 {{- if lookPath "delta" }}
 [diff]
@@ -227,7 +227,7 @@ umask = 0o022
 {{- end }}
 
 [merge]
-    command = "nvim"
+    command = "{{ if lookPath "nvim" }}nvim{{ else if lookPath "vim" }}vim{{ else }}vi{{ end }}"
     args = [
       "{{ `{{ .Destination }}` }}",
       "{{ `{{ .Source }}` }}",

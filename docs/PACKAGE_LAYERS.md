@@ -25,6 +25,18 @@ small and uses `apk` or `pacman`; FreeBSD uses `pkg`. The machine registry also
 records whether a Linux selection is a host or container. Alpine is detected
 from `/etc/os-release`; Arch initialization offers a container profile.
 
+## Editor: vim by default, Neovim on personal and professional
+
+On the Linux, FreeBSD and Windows package layers the base installs plain `vim`
+(apt/pacman/apk/pkg/scoop `vim`, dnf `vim-enhanced`). `neovim` lives in the
+`personal` and `professional` usage files, so servers and Raspberry Pis (usage
+`server`) do not get it. Homebrew (`Brewfile_macos`) is unchanged for now.
+The LazyVim config in `dot_config/nvim` is still deployed everywhere; editor
+settings (`EDITOR`, git `core.editor`, chezmoi `[edit]`/`[merge]`, the `v`/`vim`
+aliases) use `nvim` when present and fall back to `vim`, then `vi`. chezmoi
+templates test `lookPath "nvim"` at render time: re-run `chezmoi init` after
+installing neovim on an existing host to switch them back.
+
 ## New MacBook Neo
 
 Choose a unique hostname for a new machine. If a package file already exists for

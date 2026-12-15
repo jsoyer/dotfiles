@@ -4,7 +4,7 @@ curl
 wget
 tmux
 fzf
-neovim
+vim
 fd-find
 ripgrep
 jq

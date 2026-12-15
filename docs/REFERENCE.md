@@ -25,7 +25,7 @@ Extended reference material moved out of the top-level [README](../README.md): t
 | `cd` | `zoxide` | Smart directory jumping |
 | `find` | `fd` | Fast file search |
 | `grep` | `ripgrep` | Fast regex search |
-| `vim` | `neovim` | Primary editor (LazyVim) |
+| `vim` | `neovim` | Primary editor (LazyVim); plain `vim` on servers |
 | `diff` | `delta` | Syntax-highlighted git diffs |
 
 ### Desktop, Email & AI

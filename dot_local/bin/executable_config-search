@@ -37,5 +37,5 @@ SELECTED=$(
 )
 
 if [[ -n "${SELECTED}" ]]; then
-    "${EDITOR:-nvim}" "${SELECTED}"
+    "${EDITOR:-$(command -v nvim || command -v vim || echo vi)}" "${SELECTED}"
 fi

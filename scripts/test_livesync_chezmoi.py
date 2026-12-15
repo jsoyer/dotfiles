@@ -309,8 +309,10 @@ class ConfigTemplate(Render):
             d["age"]["recipient"],  # public default, no prompt
             "age1uylugjfzcgzrjdy0znqh7387c74twnkj94heajuunh8hrx3h397svxns73",
         )
-        self.assertEqual(d["edit"]["command"], "nvim")
-        self.assertEqual(d["merge"]["command"], "nvim")
+        # The editor is chosen when the template renders: nvim, else vim, else vi.
+        editor = next((e for e in ("nvim", "vim") if shutil.which(e)), "vi")
+        self.assertEqual(d["edit"]["command"], editor)
+        self.assertEqual(d["merge"]["command"], editor)
         self.assertEqual(d["git"]["autoAdd"], False)
 
     def test_existing_values_survive_a_toml_round_trip(self):

@@ -39,12 +39,12 @@ f() {
   fi
 }
 
-# Open file in nvim via FZF
+# Open file in $EDITOR via FZF
 fv() {
   local file
   file=$(fd --type f --hidden --exclude .git | fzf)
   if [[ -n "${file}" ]]; then
-    nvim "${file}"
+    "${EDITOR:-vi}" "${file}"
   fi
 }
 

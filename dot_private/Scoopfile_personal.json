@@ -24,6 +24,10 @@
     {
       "name": "direnv",
       "bucket": "main"
+    },
+    {
+      "name": "neovim",
+      "bucket": "main"
     }
   ]
 }
