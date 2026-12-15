@@ -171,6 +171,60 @@ class Selection(Fixture):
         aliases = (ROOT / "dot_shell_common/aliases.sh").read_text(encoding="utf-8")
         self.assertIn("if command -v nvim", aliases)
 
+    FONTCONFIG_MANAGERS = ("apt", "dnf", "pacman")
+
+    def _linux_names(self, mp, usage, manager):
+        context = layers.Context(self.source, mp, usage, "LayerTest")
+        if manager not in context.managers:
+            return None
+        return {k.split(":", 1)[-1] for k in context.entries(manager)}
+
+    def test_fontconfig_is_absent_from_base_and_server_usage(self):
+        seen = 0
+        for mp, profile in CATALOG["profiles"].items():
+            if profile["os"] == "darwin":
+                continue
+            for usage in ("base", "server"):
+                for manager in self.FONTCONFIG_MANAGERS:
+                    names = self._linux_names(mp, usage, manager)
+                    if names is None:
+                        continue
+                    with self.subTest(profile=mp, usage=usage, manager=manager):
+                        self.assertNotIn("fontconfig", names)
+                        seen += 1
+        self.assertGreater(seen, 3)
+
+    def test_fontconfig_is_on_personal_and_professional_linux(self):
+        seen = 0
+        for usage in ("personal", "professional"):
+            for mp, profile in CATALOG["profiles"].items():
+                if profile["os"] == "darwin":
+                    continue
+                for manager in self.FONTCONFIG_MANAGERS:
+                    names = self._linux_names(mp, usage, manager)
+                    if names is None:
+                        continue
+                    with self.subTest(usage=usage, profile=mp, manager=manager):
+                        self.assertIn("fontconfig", names)
+                        seen += 1
+        self.assertGreater(seen, 5)
+
+    def test_mac_brew_set_keeps_fontconfig_until_its_layer_rollout(self):
+        context = layers.Context(self.source, "mac-pro", "professional", "Neo")
+        self.assertTrue(
+            any(k.endswith(":fontconfig") or k == "fontconfig" for k in context.entries("brew"))
+        )
+
+    def test_font_consumers_tolerate_a_missing_fontconfig(self):
+        script = (
+            ROOT / ".chezmoiscripts/03-configure/run_once_configure-linux.sh.tmpl"
+        ).read_text(encoding="utf-8")
+        self.assertIn("command -v fc-cache", script)
+        self.assertIn("fc-cache -f > /dev/null 2>&1 || true", script)
+        health = (ROOT / "dot_local/bin/executable_cmhealth").read_text(encoding="utf-8")
+        self.assertIn('elif [[ -n "${DISPLAY:-}"', health)
+        self.assertIn("WAYLAND_DISPLAY", health)
+
     def test_usage_is_optional_and_small(self):
         context = layers.Context(self.source, "mac-personal", "personal", "Neo")
         self.assertIn("brew:lazygit", context.entries("brew"))

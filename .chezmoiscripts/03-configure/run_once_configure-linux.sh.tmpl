@@ -29,7 +29,10 @@ if [[ ! -d "$HOME/.local/share/fonts/JetBrainsMonoNerdFont" ]]; then
     curl -fsSL "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz" -o JetBrainsMono.tar.xz
     tar -xf JetBrainsMono.tar.xz
     rm JetBrainsMono.tar.xz
-    fc-cache -f > /dev/null 2>&1
+    # fontconfig is not installed on servers/containers: its absence must not abort set -e
+    if command -v fc-cache &>/dev/null; then
+        fc-cache -f > /dev/null 2>&1 || true
+    fi
     echo "Nerd Font installed"
 fi
 

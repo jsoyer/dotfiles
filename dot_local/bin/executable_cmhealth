@@ -227,9 +227,10 @@ else
         else
             warn "No Nerd Font found — icons may display incorrectly"
         fi
-    else
+    elif [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
         warn "fc-list not available — cannot check Nerd Fonts"
     fi
+    # Headless (server, Pi, container): fontconfig is intentionally not installed, nothing to check.
 fi
 
 # ============================================================================
