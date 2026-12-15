@@ -8,6 +8,10 @@ These scripts automate the bootstrap process across multiple platforms. They han
 
 ## Scripts
 
+### bootstrap-paseo-ct.sh
+
+Day-1 bootstrap of a Paseo LXC container (Debian/Ubuntu), non-interactive, with a machine-readable `BOOTSTRAP_RESULT` line. See [`docs/PASEO_CT_BOOTSTRAP.md`](../docs/PASEO_CT_BOOTSTRAP.md).
+
 ### bootstrap.sh
 
 **Usage:**
