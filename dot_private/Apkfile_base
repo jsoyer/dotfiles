@@ -4,8 +4,8 @@ curl
 fzf
 git
 jq
-neovim
 python3
 ripgrep
 tmux
+vim
 zsh

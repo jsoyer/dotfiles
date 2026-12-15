@@ -6,12 +6,17 @@
 # Modern CLI tool replacements
 # ============================================================================
 # Neovim with raised file descriptor limit
-nvim() {
-  ulimit -n 4096
-  command nvim "$@"
-}
-alias vim='nvim'
-alias v='nvim'
+# Hosts without neovim (servers, Raspberry Pis) keep the plain vim package.
+if command -v nvim >/dev/null 2>&1; then
+  nvim() {
+    ulimit -n 4096
+    command nvim "$@"
+  }
+  alias vim='nvim'
+  alias v='nvim'
+else
+  alias v='vim'
+fi
 alias la='tree'
 alias cat='bat'
 alias catp='bat --plain'

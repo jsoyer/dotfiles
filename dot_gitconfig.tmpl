@@ -16,7 +16,7 @@
 	rebase = true
 
 [core]
-  editor = nvim
+  editor = {{ if lookPath "nvim" }}nvim{{ else if lookPath "vim" }}vim{{ else }}vi{{ end }}
   autocrlf = input
   excludesfile = {{ .chezmoi.homeDir }}/.gitignore_global
 {{- if lookPath "delta" }}

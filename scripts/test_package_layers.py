@@ -106,6 +106,71 @@ class Selection(Fixture):
                     )
                     self.assertEqual(saved.entries(manager), canonical.entries(manager))
 
+    VIM_PACKAGE = {
+        "apt": "vim",
+        "dnf": "vim-enhanced",
+        "pacman": "vim",
+        "apk": "vim",
+        "pkg": "vim",
+        "scoop": "vim",
+    }
+
+    def _editor_matrix(self, usage):
+        for mp, profile in CATALOG["profiles"].items():
+            if profile["os"] == "darwin":
+                continue
+            context = layers.Context(self.source, mp, usage, "LayerTest")
+            for manager, vim in self.VIM_PACKAGE.items():
+                if manager not in context.managers:
+                    continue
+                names = {k.split(":", 1)[-1] for k in context.entries(manager)}
+                yield mp, manager, vim, names
+
+    def test_server_usage_gets_vim_and_not_neovim(self):
+        seen = 0
+        for mp, manager, vim, names in self._editor_matrix("server"):
+            with self.subTest(profile=mp, manager=manager):
+                self.assertIn(vim, names)
+                self.assertNotIn("neovim", names)
+                seen += 1
+        self.assertGreater(seen, 5)
+
+    def test_personal_and_professional_usage_get_neovim_and_vim(self):
+        for usage in ("personal", "professional"):
+            for mp, manager, vim, names in self._editor_matrix(usage):
+                with self.subTest(usage=usage, profile=mp, manager=manager):
+                    self.assertIn("neovim", names)
+                    self.assertIn(vim, names)
+
+    def test_base_alone_has_no_neovim_on_any_platform(self):
+        for mp in CATALOG["profiles"]:
+            if CATALOG["profiles"][mp]["os"] == "darwin":
+                continue
+            context = layers.Context(self.source, mp, "base", "LayerTest")
+            for manager in self.VIM_PACKAGE:
+                if manager in context.managers:
+                    with self.subTest(profile=mp, manager=manager):
+                        names = {k.split(":", 1)[-1] for k in context.entries(manager)}
+                        self.assertNotIn("neovim", names)
+
+    def test_mac_base_keeps_neovim_until_its_layer_rollout(self):
+        context = layers.Context(self.source, "mac-pro", "professional", "Neo")
+        self.assertTrue(
+            any(k.endswith(":neovim") or k == "neovim" for k in context.entries("brew"))
+        )
+
+    def test_editor_settings_fall_back_when_nvim_is_missing(self):
+        for name in (".chezmoi.toml.tmpl", "dot_gitconfig.tmpl"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn('lookPath "nvim"', text, name)
+        for name in ("dot_zsh/00-env.zsh.tmpl", "dot_bash/00-env.bash.tmpl"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn("command -v nvim", text, name)
+        script = (ROOT / "dot_local/bin/executable_config-search").read_text(encoding="utf-8")
+        self.assertNotIn("EDITOR:-nvim", script)
+        aliases = (ROOT / "dot_shell_common/aliases.sh").read_text(encoding="utf-8")
+        self.assertIn("if command -v nvim", aliases)
+
     def test_usage_is_optional_and_small(self):
         context = layers.Context(self.source, "mac-personal", "personal", "Neo")
         self.assertIn("brew:lazygit", context.entries("brew"))

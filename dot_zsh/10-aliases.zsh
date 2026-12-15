@@ -10,5 +10,5 @@ source "${HOME}/.shell_common/aliases.sh"
 # ============================================================================
 # Zsh-specific aliases
 # ============================================================================
-alias zshconfig='nvim ~/.zshrc'
-alias ohmyzsh='nvim ~/.oh-my-zsh'
+alias zshconfig='${EDITOR:-vi} ~/.zshrc'
+alias ohmyzsh='${EDITOR:-vi} ~/.oh-my-zsh'
