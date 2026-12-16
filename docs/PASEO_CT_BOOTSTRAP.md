@@ -41,7 +41,7 @@ script warns. The URL fetches the script, `--ref` selects the dotfiles checkout 
 
 The Tailscale auth key comes from `TS_AUTHKEY` or stdin only, never from an argument. It is never
 printed and is unset afterwards. With a recent `tailscale` it goes through a 0600 temp file
-(`--auth-key=file:`); an older client gets it in argv for the single `tailscale up` call.
+(`--auth-key=file:`); an older client without `file:` support makes the script stop (exit 3) rather than put the key in argv, where `ps` would show it.
 Without a key the script runs `tailscale up --timeout=20s`, prints the login URL and carries on
 (`tailscale=login-needed`).
 

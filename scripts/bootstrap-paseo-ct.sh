@@ -177,15 +177,16 @@ else
     echo "  + sudo tailscale up (auth key from the environment/stdin: not shown)" >&2
   elif [[ -n "${TS_AUTHKEY:-}" ]]; then
     rc=0
-    if tailscale up --help 2>&1 | grep -q 'file:'; then
+    ts_help="$(tailscale up --help 2>&1 || true)"   # not a pipe into grep -q: SIGPIPE race under pipefail
+    if [[ "$ts_help" == *'file:'* ]]; then
       KEYFILE="$(umask 077; mktemp)"
       printf '%s' "$TS_AUTHKEY" > "$KEYFILE"
       sudo -n tailscale up --auth-key="file:$KEYFILE" </dev/null >/dev/null || rc=$?
       rm -f -- "$KEYFILE"; KEYFILE=""
     else
-      # Older tailscale: no file: support, the key has to travel in argv
-      # (visible in ps for the duration of this single command).
-      sudo -n tailscale up --auth-key="$TS_AUTHKEY" </dev/null >/dev/null || rc=$?
+      # Never put the key in argv (visible in `ps`): refuse instead.
+      unset TS_AUTHKEY
+      fail 3 "this tailscale has no --auth-key=file: support: upgrade it (re-run after 'sudo tailscale update' or the official installer), or run 'sudo tailscale up' by hand"
     fi
     unset TS_AUTHKEY
     (( rc == 0 )) || fail 4 "tailscale up failed (exit $rc); check the auth key"
