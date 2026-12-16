@@ -1142,6 +1142,13 @@ class MacBookProRegistration(unittest.TestCase):
     # Registering the host as personal switched it away from legacy without the
     # migrate() step, so every legacy-only entry must live in the overlay.
     LEGACY_EXCLUSIONS = {"cask:ngrok"}  # PackageExcludes_MacBookPro.json
+    # Homebrew renamed these casks. The legacy Brewfile_personal is byte-preserved
+    # (test_legacy_manifests_are_byte_for_byte_preserved) and keeps the old tokens;
+    # the overlay declares the new ones, so legacy is compared through this map.
+    RENAMED_CASKS = {
+        "cask:balenaetcher": "cask:etcher",
+        "cask:cursor": "cask:grok-build-app",
+    }
 
     def test_personal_set_keeps_every_legacy_declaration(self):
         directory = ROOT / "dot_private"
@@ -1150,6 +1157,10 @@ class MacBookProRegistration(unittest.TestCase):
             legacy.update(layers.parse_entries(directory / name, "brew"))
         for identity in self.LEGACY_EXCLUSIONS:
             legacy.pop(identity, None)
+        for old, new in self.RENAMED_CASKS.items():
+            if old in legacy:
+                line = legacy.pop(old)
+                legacy[new] = line.replace(old.split(":", 1)[1], new.split(":", 1)[1])
         personal = layers.Context(
             ROOT, "mac-personal", "personal", "MacBookPro", True, "host"
         ).entries("brew")
@@ -1164,7 +1175,9 @@ class MacBookProRegistration(unittest.TestCase):
         brew = report["managers"]["brew"]
         self.assertEqual(brew["removed"], [])
         host = layers.parse_entries(legacy.directory / "Brewfile_MacBookPro", "brew")
-        self.assertEqual(brew["preserved"], len(host))
+        # Legacy shared files still declare the old (renamed) cask tokens.
+        stale = [old for old in self.RENAMED_CASKS if old in legacy.entries("brew")]
+        self.assertEqual(brew["preserved"], len(host) + len(stale))
 
     def test_retired_agent_stacks_stay_out_of_the_overlay(self):
         host = layers.parse_entries(ROOT / "dot_private/Brewfile_MacBookPro", "brew")
