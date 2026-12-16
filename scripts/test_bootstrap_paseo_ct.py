@@ -3,8 +3,8 @@
 chezmoi, op, agent-host-setup, paseo-setup, agents-update) in a temp HOME.
 
 Every stub call is appended to one log (argv only). The Tailscale auth key must
-never show in stdout/stderr nor in the log (except the documented argv fallback
-for a tailscale without `file:` support).
+never show in stdout/stderr nor in the log; with a tailscale without `file:` support
+the script stops (exit 3) instead of using argv.
 
 Python 3.9 compatible, stdlib only.
 """
@@ -244,14 +244,15 @@ class Bootstrap(unittest.TestCase):
         self.assertFalse(os.path.exists(keyfile), "temp key file must be removed")
         self.assertEqual(self.result(r)["tailscale"], "up")
 
-    def test_authkey_argv_fallback_when_no_file_support(self):
+    def test_authkey_refused_when_tailscale_has_no_file_support(self):
+        # An old tailscale would need the key in argv (visible in `ps`): the script stops instead.
         (self.tmp / "ts-nofile").write_text("")
-        r = self.ok(env={"TS_AUTHKEY": KEY})
+        r = self.run_script("--flavor", "claude", env={"TS_AUTHKEY": KEY})
+        self.assertEqual(r.returncode, 3, r.stderr)
         self.assertNotIn(KEY, r.stdout + r.stderr)
-        leaks = [c for c in self.calls() if KEY in c]
-        self.assertEqual(len(leaks), 2)  # the sudo call and the tailscale it execs
-        for leak in leaks:
-            self.assertRegex(leak, r"^(sudo )?tailscale up --auth-key=")
+        self.assertEqual([c for c in self.calls() if KEY in c], [], "key must never reach any argv")
+        self.assertEqual([c for c in self.calls() if c.startswith("sudo tailscale up")], [])
+        self.assertIn("status=failed", r.stdout)
 
     def test_authkey_from_stdin(self):
         r = self.ok("--ts-authkey-stdin", stdin=KEY + "\n")
