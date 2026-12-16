@@ -50,9 +50,17 @@
 #   agents-update --check         smoke test only (no update)
 #   agents-update --dry-run       show what mise would upgrade
 #   agents-update --install-timer [--at 05:00] [--user <name>]
-#                 [--restart-on <cli>=<unit>]...
+#                 [--restart-on <cli>=<unit>]... [--dry-run]
 #                                 install agents-update.{service,timer} (system
 #                                 scope, User=<name>, boots without a session)
+#                                 and a tiny root launcher (SELinux forbids
+#                                 systemd to run a script under /home) that
+#                                 execs ~<name>/.local/bin/agents-update: a new
+#                                 script version (chezmoi update) is picked up
+#                                 without re-running this; hosts without
+#                                 chezmoi copy the script there themselves.
+#                                 An old full root copy is saved as
+#                                 agents-update.bak-<date> (rollback: mv it back).
 #   agents-update --uninstall-timer
 #
 # GRAB-BAG WARNING: never probe a bare `agent` on PATH — Grok and (the retired)
@@ -125,8 +133,41 @@ notify() {  # notify <urgent|default|low> <title> <body>
 }
 
 # --- Timer installation (needs root) ------------------------------------------
+# SYSTEM_BIN / UNIT_DIR are overridable for the tests only.
+SYSTEM_BIN="${AGENTS_UPDATE_SYSTEM_BIN:-/usr/local/bin}"
+UNIT_DIR="${AGENTS_UPDATE_UNIT_DIR:-/etc/systemd/system}"
+
+# The root-owned launcher: POSIX sh, no logic beyond "run the user's script".
+launcher_content() {  # launcher_content <absolute path of the user's script>
+  [[ "$1" != *"'"* ]] || die "Refusing a script path containing a quote: $1"
+  printf '%s\n' \
+    '#!/bin/sh' \
+    '# agents-update launcher, managed by `agents-update --install-timer`.' \
+    "t='$1'" \
+    '[ -x "$t" ] || { echo "agents-update: $t is missing or not executable" >&2; exit 127; }' \
+    'exec /usr/bin/env bash "$t" "$@"'
+}
+
+# Write the launcher only when it differs; keep the first previous copy once.
+install_launcher() {  # install_launcher <target script>
+  local dest="${SYSTEM_BIN}/agents-update" tmp bak
+  tmp="$(mktemp)"; launcher_content "$1" > "$tmp"
+  if [[ -f "$dest" ]] && cmp -s "$tmp" "$dest"; then
+    log "Launcher ${dest} already up to date (runs $1)."
+  else
+    bak="${dest}.bak-$(date +%F)"
+    if [[ -f "$dest" ]]; then
+      if [[ -e "$bak" ]]; then log "Keeping existing backup ${bak}."
+      else cp -p -- "$dest" "$bak"; log "Previous ${dest} saved as ${bak}."; fi
+    fi
+    install -m 0755 "$tmp" "$dest"
+    log "Launcher ${dest} written (runs $1)."
+  fi
+  rm -f "$tmp"
+}
+
 install_timer() {
-  local at="05:00" user="${SUDO_USER:-$(id -un)}" self home restart_on=() r
+  local at="05:00" user="${SUDO_USER:-$(id -un)}" self home restart_on=() r dry=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --at)   at="${2:?time missing}"; shift ;;
@@ -135,11 +176,19 @@ install_timer() {
         r="${2:?--restart-on needs <cli>=<unit>}"; shift
         [[ "$r" =~ ^[a-z0-9_-]+=[A-Za-z0-9@_.-]+\.service$ ]] || die "--restart-on expects <cli>=<unit>.service"
         restart_on+=("$r") ;;
+      --dry-run) dry=1 ;;
       *) die "Unknown option: $1" ;;
     esac
     shift
   done
   [[ "$at" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "--at expects HH:MM"
+  if [[ "$dry" == 1 ]]; then
+    home="$(getent passwd "$user" | cut -d: -f6)"
+    [[ -n "$home" ]] || die "Unknown user: $user"
+    log "Dry run: would write ${SYSTEM_BIN}/agents-update (launcher for ${home}/.local/bin/agents-update):"
+    launcher_content "${home}/.local/bin/agents-update"
+    exit 0
+  fi
   if [[ "$(id -u)" -ne 0 ]]; then
     self="$(readlink -f -- "$0")"
     local fwd=(); for r in "${restart_on[@]}"; do fwd+=(--restart-on "$r"); done
@@ -149,7 +198,9 @@ install_timer() {
   home="$(getent passwd "$user" | cut -d: -f6)"
   [[ -n "$home" ]] || die "Unknown user: $user"
   # System location: systemd refuses to execute a home_t script under SELinux.
-  install -m 0755 "$(readlink -f -- "$0")" /usr/local/bin/agents-update
+  # Only a tiny launcher lives there; it runs the user's current script.
+  local target="${home}/.local/bin/agents-update"
+  install_launcher "$target"
   # Same agent locations as paseo-setup: npm global prefix and Linuxbrew too.
   local agent_path="${home}/.local/share/mise/shims:${home}/.local/bin:${home}/.grok/bin" d post=""
   for d in "${home}/.npm-global/bin" /home/linuxbrew/.linuxbrew/bin; do
@@ -158,19 +209,19 @@ install_timer() {
   # obsidian-update (Obsidian CLI + skills) and livesync-update (Self-hosted
   # LiveSync CLI) run after every update when they are shipped next to this
   # script. ExecStopPost: also after a failed run.
-  local src_dir hook; src_dir="$(dirname "$(readlink -f -- "$0")")"
+  local src_dir hook; src_dir="$(dirname "$target")"
   for hook in obsidian-update livesync-update; do
-    if [[ -f "${src_dir}/${hook}" && ! "${src_dir}/${hook}" -ef "/usr/local/bin/${hook}" ]]; then
-      install -m 0755 "${src_dir}/${hook}" "/usr/local/bin/${hook}"
+    if [[ -f "${src_dir}/${hook}" && ! "${src_dir}/${hook}" -ef "${SYSTEM_BIN}/${hook}" ]]; then
+      install -m 0755 "${src_dir}/${hook}" "${SYSTEM_BIN}/${hook}"
     fi
-    [[ -x "/usr/local/bin/${hook}" ]] && post+="ExecStopPost=-/usr/local/bin/${hook}"$'\n'
+    [[ -x "${SYSTEM_BIN}/${hook}" ]] && post+="ExecStopPost=-${SYSTEM_BIN}/${hook}"$'\n'
   done
   # The unit now carries the obsidian hook: drop the hand-made drop-in
   # (2026-11-27), but only when its replacement is really written.
-  if [[ "$post" == *"/usr/local/bin/obsidian-update"* ]]; then
-    rm -f "/etc/systemd/system/${SERVICE_NAME}.service.d/obsidian.conf"
+  if [[ "$post" == *"${SYSTEM_BIN}/obsidian-update"* ]]; then
+    rm -f "${UNIT_DIR}/${SERVICE_NAME}.service.d/obsidian.conf"
   fi
-  cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
+  cat > "${UNIT_DIR}/${SERVICE_NAME}.service" <<EOF
 [Unit]
 Description=Update the agent CLIs (mise + vendor updaters), smoke test, rollback
 Wants=network-online.target
@@ -180,9 +231,9 @@ After=network-online.target
 Type=oneshot
 User=${user}
 Environment="HOME=${home}"
-Environment="PATH=${agent_path}:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH=${agent_path}:${SYSTEM_BIN}:/usr/bin:/bin"
 Environment="AGENTS_UPDATE_RESTART_ON=${restart_on[*]}"
-ExecStart=/usr/local/bin/agents-update
+ExecStart=${SYSTEM_BIN}/agents-update
 ${post}
 TimeoutStartSec=45min
 # ExecStopPost hooks run under the STOP timeout (90 s by default): a LiveSync
@@ -191,7 +242,7 @@ TimeoutStopSec=30min
 Nice=10
 PrivateTmp=yes
 EOF
-  cat > "/etc/systemd/system/${SERVICE_NAME}.timer" <<EOF
+  cat > "${UNIT_DIR}/${SERVICE_NAME}.timer" <<EOF
 [Unit]
 Description=Daily agent CLI update (${at})
 
@@ -213,7 +264,7 @@ EOF
 uninstall_timer() {
   if [[ "$(id -u)" -ne 0 ]]; then exec sudo -- "$(readlink -f -- "$0")" --uninstall-timer; fi
   systemctl disable --now "${SERVICE_NAME}.timer" 2>/dev/null || true
-  rm -f "/etc/systemd/system/${SERVICE_NAME}".{service,timer} /usr/local/bin/agents-update
+  rm -f "${UNIT_DIR}/${SERVICE_NAME}".{service,timer} "${SYSTEM_BIN}/agents-update"
   systemctl daemon-reload
   log "Timer removed (the CLIs themselves are left installed)."
   exit 0
