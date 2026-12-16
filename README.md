@@ -48,7 +48,7 @@ Unblock-File .\bootstrap.ps1
 ## Profiles and secrets
 
 - **Machine configuration** — `machine_profile` selects templates for the operating system and machine role. On an unfamiliar host, init can ask you to choose a role.
-- **Package selection** — `package_profile` selects `base`, `personal`, `professional` or `server`. Shared AI skills are opt-in. The default is `install_aictx = false`, and the base profile keeps them off. [Profile guide](docs/ONBOARDING.md) · [Package layers](docs/PACKAGE_LAYERS.md)
+- **Package selection** — `package_profile` selects `base`, `personal`, `professional` or `server`. [Profile guide](docs/ONBOARDING.md) · [Package layers](docs/PACKAGE_LAYERS.md)
 - **Secrets** — 1Password is optional for base setup. Without credentials, SSH uses a minimal configuration and GPG key import is skipped. Secret-dependent generators preserve existing files or skip writing them when inputs are unavailable. [Secrets guide](docs/SECRETS.md)
 
 ## Updates and fleet

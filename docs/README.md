@@ -4,7 +4,7 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 
 ## Getting Started
 
-- **[ONBOARDING.md](ONBOARDING.md)** — Post-bootstrap setup, templates, profiles, AI skills (`jsoyer/aictx`), and secrets
+- **[ONBOARDING.md](ONBOARDING.md)** — Post-bootstrap setup, templates, profiles, and secrets
 - **[QUICKREF.md](QUICKREF.md)** — Compact daily command cheat sheet
 - **[ALIASES.md](ALIASES.md)** — Full command aliases reference across shells
 - **[REFERENCE.md](REFERENCE.md)** — Extended reference: tool inventory, repository layout, manual install, shell parity, Catppuccin palette, and `chezmoi` commands
@@ -33,10 +33,9 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 - **[PROVENANCE.md](PROVENANCE.md)** — Provenance of vendored components
 - **[CLAUDE_LOCAL_PATCHES.md](CLAUDE_LOCAL_PATCHES.md)** — Local patches applied on top of vendored `dot_claude/`
 
-## Work-in-Progress & Archive
+## Work-in-Progress
 
 - **Task specs** — Active multi-sprint PRDs and task plans live in the private `dotfiles-notes` repository
-- **[archive/](archive/)** — Completed audits, historical migration plans, and merged handoffs
 
 ## Related Guides Outside `docs/`
 
@@ -57,7 +56,7 @@ Scripts in `.chezmoiscripts/` run in numbered order:
 
 1. **01-setup** — Prerequisites (sudo preflight, OS setup)
 2. **02-install** — Package managers, layered packages, one-time cleanup migrations
-3. **03-configure** — Post-install configuration (SSH, 1Password secrets, `aictx`, `mise`, `fleet-agent`, autoupdate)
+3. **03-configure** — Post-install configuration (SSH, 1Password secrets, `mise`, `fleet-agent`, autoupdate)
 4. **04-update** — Package updates
 
 See [CHEZMOISCRIPTS.md](CHEZMOISCRIPTS.md) and [ARCHITECTURE.md#4-phase-lifecycle](ARCHITECTURE.md#4-phase-lifecycle).
@@ -66,6 +65,6 @@ See [CHEZMOISCRIPTS.md](CHEZMOISCRIPTS.md) and [ARCHITECTURE.md#4-phase-lifecycl
 
 Package scope (`package_profile`) is independent of `machine_profile`. Shell aliases route package commands (`brew`, `apt`, `dnf`, `pacman`, `yay`, `rpm-ostree`, `flatpak`, `snap`, `apk`, `pkg`, `scoop`, `mise`) through wrappers in `dot_local/bin/` that update the host overlay manifest. See [PACKAGE_LAYERS.md](PACKAGE_LAYERS.md).
 
-### AI Resources (`jsoyer/aictx` & `dot_claude/`)
+### AI Resources (`dot_claude/`)
 
-Shared skills, agents, commands, rules, and hooks live in the external repo [`jsoyer/aictx`](https://github.com/jsoyer/aictx) (pulled opt-in to `~/.aictx/` via `.chezmoiexternal.toml.tmpl` when `install_aictx = true`) alongside Claude-specific files in `dot_claude/`. The Rust CLI `aictx` (`tools/aictx/`) manages per-CLI symlinks and runs after `chezmoi apply` via `run_after_sync-aictx.sh` when `install_aictx = true`.
+Claude Code configuration, commands, rules, and hooks live in `dot_claude/`. Shared cross-CLI AI resources and the `aictx` CLI live in the standalone [`jsoyer/aictx`](https://github.com/jsoyer/aictx) repository.

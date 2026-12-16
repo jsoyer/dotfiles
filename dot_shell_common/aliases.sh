@@ -320,12 +320,6 @@ alias cco='claude --model opus'
 alias ccs='claude --model sonnet'
 alias cch='claude --model haiku'
 
-# AI Context Manager
-if command -v aictx &>/dev/null; then
-  # aictx is the binary name now
-  alias cctx='aictx'  # compat alias
-fi
-
 # ============================================================================
 # fdupes (duplicate file finder)
 # ============================================================================

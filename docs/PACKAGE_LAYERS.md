@@ -1,8 +1,5 @@
 # Package layers
 
-For current implementation status and continuation notes, see
-[PACKAGE_LAYERS_HANDOFF.md](archive/PACKAGE_LAYERS_HANDOFF.md).
-
 Package selection follows the three-part hierarchy you described:
 
 1. **System**: macOS, Linux, Windows or BSD.

@@ -119,7 +119,6 @@ Then restart Claude Code to pick up the hook (verify with `jq '.hooks.PreToolUse
 ### Refresh Claude workflow after pulling upstream
 
 ```bash
-aictx apply --auto --yes   # relink agents/skills + apply profile overrides
 sync-mcp-servers           # render ~/.config/opencode/opencode.json from chezmoi
 chezmoi apply ~/.claude    # ensure the vendored snapshot is on disk
 ```
@@ -176,17 +175,6 @@ chezmoi data | grep machine_profile
 - Missing cask tap: `brew tap homebrew/cask`
 - Rosetta not installed (Apple Silicon): `softwareupdate --install-rosetta`
 - Stale formula: `brew update` then retry
-
-### Skill symlinks broken
-
-**Symptom**: `~/.claude/skills/` or other AI CLI skill directories have dangling symlinks (on hosts with `install_aictx = true`).
-
-**Fix**: Refresh the `~/.aictx/` archive external (if needed) and re-run `aictx apply`:
-
-```bash
-chezmoi apply -v
-aictx apply --yes
-```
 
 ### SSH config not generated
 

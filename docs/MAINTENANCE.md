@@ -31,8 +31,8 @@ credentials and are kept out of logs. Run `agent-alert --test` to check delivery
 
 - Dotfiles: shell, terminal, editor, tmux, zellij, OS-specific config.
 - Automation: `.chezmoiscripts`, package manifests, wrappers, autoupdate.
-- AI context: `~/.aictx` (opt-in from [`jsoyer/aictx`](https://github.com/jsoyer/aictx) via `install_aictx = true`), `dot_claude`, `dot_config/aictx`, and related symlink management.
-- Source tools: `tools/aictx` and any other maintained helper source.
+- AI context: `dot_claude` and related symlink management (the `aictx` CLI lives in [`jsoyer/aictx`](https://github.com/jsoyer/aictx)).
+- Source tools: maintained helper source.
 - Generated state: build outputs, caches, runtime databases, downloaded artifacts.
 
 ## Rules
@@ -48,7 +48,6 @@ credentials and are kept out of logs. Run `agent-alert --test` to check delivery
 - Audit tracked file size with `docs/LARGE_FILES.md` before adding new binaries or large vendored assets.
 - Use `cmupgrade` (a thin wrapper around `sysup` accepting `--dry-run`/`-n`, `--yes`/`-y`, and `sysup` options such as `--reboot`; not called by `chezmoi-autoupdate`) for manual package upgrades; unattended autoupdate must stay lightweight.
 - Use `chezmoi-test-scripts` before changing `.chezmoiscripts/` behavior.
-- Use `ai-resource-dedup-report` before removing duplicated `dot_claude` or `~/.aictx` (`jsoyer/aictx`) resources.
 - Review `.chezmoi.toml.tmpl` auto-commit behavior with `docs/CHEZMOI_AUTOCOMMIT_PLAN.md` before changing defaults.
 - Keep broad chezmoi Git automation opt-in via `CHEZMOI_AUTO_GIT=1`; wrappers should commit only their owned manifests explicitly.
 - Update vendored `dot_claude/` only through `update-claude-upstream` so upstream provenance and local patches remain tracked.
@@ -70,13 +69,10 @@ credentials and are kept out of logs. Run `agent-alert --test` to check delivery
 3. Package automation cleanup
    Keep evolving package lists in manifests or `run_onchange` scripts. Windows consumes `dot_private/Scoopfile.json`.
 
-4. aictx correctness
-   Align docs, CLI, and config. Either implement or remove documented commands like `enable` and `disable`. Make `--auto` meaningful or remove it. Only remove symlinks owned by `aictx`.
+4. Vendor provenance
+    Keep `docs/PROVENANCE.md` current for `dot_claude` and binary zellij plugins.
 
-5. Vendor provenance
-    Keep `docs/PROVENANCE.md` current for `jsoyer/aictx`, `dot_claude`, and binary zellij plugins.
-
-6. Zellij plugin updates
+5. Zellij plugin updates
    Use the pinned Zellij plugin manifest and `update-zellij-plugins` command so WASM upgrades download to a temporary file, verify SHA-256, then replace tracked binaries only on checksum match.
 
 
@@ -126,7 +122,6 @@ and one local-secrets file.
 
 ## Follow-up Work Items
 
-- Add tests around `aictx apply` symlink behavior and cleanup ownership.
 - Add a safe mode to `chezmoi-autoupdate` and make it the default.
 - Keep `.chezmoi.toml.tmpl` Git automation opt-in and wrapper-owned manifest sync explicit.
 - For Zellij WASM upgrades, run `update-zellij-plugins --check`, then bump individual plugins intentionally.
