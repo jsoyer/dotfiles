@@ -79,9 +79,10 @@ class ObsidianUpdate(unittest.TestCase):
 class Wiring(unittest.TestCase):
     def test_agents_update_runs_it_after_each_update(self):
         self.assertIn("for hook in obsidian-update livesync-update; do", UPDATE)
-        self.assertIn('post+="ExecStopPost=-/usr/local/bin/${hook}"', UPDATE)
+        self.assertIn('SYSTEM_BIN="${AGENTS_UPDATE_SYSTEM_BIN:-/usr/local/bin}"', UPDATE)
+        self.assertIn('post+="ExecStopPost=-${SYSTEM_BIN}/${hook}"', UPDATE)
         self.assertIn("${post}", UPDATE)
-        self.assertIn('install -m 0755 "${src_dir}/${hook}" "/usr/local/bin/${hook}"', UPDATE)
+        self.assertIn('install -m 0755 "${src_dir}/${hook}" "${SYSTEM_BIN}/${hook}"', UPDATE)
 
     def test_agent_path_covers_npm_global_and_linuxbrew(self):
         for text in (UPDATE, SETUP):
