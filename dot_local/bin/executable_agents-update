@@ -67,6 +67,7 @@ ALERT_BIN="$(dirname "$(readlink -f "$0")")/agent-alert"
 [[ -x "$ALERT_BIN" ]] || ALERT_BIN="agent-alert"
 LOCK="${STATE_DIR}/lock"
 PASEO_PREV_FILE="${STATE_DIR}/paseo-previous-version"
+SMOKE_DETAIL="${STATE_DIR}/smoke-detail"
 SERVICE_NAME="agents-update"
 
 # name : command used for the smoke test (first word must be on PATH or absolute)
@@ -254,21 +255,61 @@ paseo_held() {
 }
 
 # --- Smoke test ---------------------------------------------------------------
+# One probe: echo "ok <version>" or "fail <reason>" ("timeout after Ns",
+# "exit N", "no version in output"). Always returns 0.
+probe_once() {  # probe_once <command> <timeout seconds>
+  local raw rc=0 out
+  raw="$(timeout "$2" bash -c "$1" </dev/null 2>&1)" || rc=$?
+  out="$(grep -m1 -oE '[0-9]+(\.[0-9]+)+([-+][0-9A-Za-z.]*[0-9A-Za-z])?' <<<"$raw")" || true
+  if [[ -n "$out" ]]; then echo "ok $out"
+  elif (( rc == 124 )); then echo "fail timeout after ${2}s"
+  elif (( rc != 0 )); then echo "fail exit ${rc}"
+  else echo "fail no version in output"; fi
+}
+
 # Echo "name version" for each CLI; return the number of failures. A CLI that is
-# not installed is skipped, not failed.
+# not installed is skipped, not failed. A failed probe is retried with a longer
+# timeout (a Pi busy right after installs, first-run warmup): BROKEN only when
+# every attempt failed. The reason goes to stderr and to $SMOKE_DETAIL.
+# AGENTS_UPDATE_SMOKE_TIMEOUTS: one timeout per attempt (default "60 120 180").
 smoke() {
-  local list=("$@") entry name cmd bin out fails=0
+  local list=("$@") entry name cmd bin out fails=0 tmo i n why res
+  read -ra tmo <<<"${AGENTS_UPDATE_SMOKE_TIMEOUTS:-60 120 180}"
+  n=${#tmo[@]}
   for entry in "${list[@]}"; do
     name="${entry%%:*}"; cmd="${entry##*:}"; bin="${cmd%% *}"
     command -v "$bin" >/dev/null 2>&1 || continue
-    if out="$(timeout 60 bash -c "$cmd" </dev/null 2>&1 | grep -m1 -oE '[0-9]+(\.[0-9]+)+([-+][0-9A-Za-z.]*[0-9A-Za-z])?')" && [[ -n "$out" ]]; then
+    out=""; why=""
+    for ((i = 0; i < n; i++)); do
+      res="$(probe_once "$cmd" "${tmo[i]}")"
+      if [[ "$res" == "ok "* ]]; then out="${res#ok }"; break; fi
+      why="${res#fail }"
+      warn "smoke ${name}: attempt $((i + 1))/${n} failed (${why})" >&2
+      (( i + 1 < n )) && sleep "${AGENTS_UPDATE_SMOKE_PAUSE:-5}"
+    done
+    if [[ -n "$out" ]]; then
       printf '%s %s\n' "$name" "$out"
     else
       printf '%s BROKEN\n' "$name"
+      printf '%s\t%s (%s attempts, last: %s)\n' "$name" "${why%% *}" "$n" "$why" >> "$SMOKE_DETAIL" 2>/dev/null || true
       fails=$((fails + 1))
     fi
   done
   return "$fails"
+}
+# Why $1 was last declared BROKEN: "timeout (3 attempts, last: timeout after 180s)".
+smoke_detail() {
+  [[ -f "$SMOKE_DETAIL" ]] || return 0
+  awk -F'\t' -v n="$1" '$1 == n {d = $2} END {print d}' "$SMOKE_DETAIL"
+}
+# "gemini: timeout (…), vibe: exit 3 (…)" for the names listed in $1.
+describe_broken() {
+  local n d out=""
+  for n in $1; do
+    d="$(smoke_detail "$n")"
+    out+="${out:+, }${n}${d:+: $d}"
+  done
+  printf '%s' "$out"
 }
 
 MODE="update"
@@ -285,6 +326,7 @@ esac
 [[ "$(id -u)" -ne 0 ]] || die "Run as the agents' user, not root (mise installs are per user)."
 command -v mise >/dev/null 2>&1 || die "mise not found on PATH."
 mkdir -p "$STATE_DIR"
+: > "$SMOKE_DETAIL"
 
 if [[ "$MODE" == "check" ]]; then
   rc=0
@@ -333,23 +375,26 @@ changes="$(version_moves "$before" "$after")"
 # Only what the upgrade broke: a CLI already broken before is not our doing.
 broken="$(comm -13 <(broken_in "$before") <(broken_in "$after") | tr '\n' ' ')"
 
-rolled_back=0
+rolled_back=0; mise_failed=0
 if [[ -n "${broken// /}" ]]; then
-  err "mise: smoke test FAILED after the upgrade (${broken}) — rolling back the whole set."
+  broken_why="$(describe_broken "$broken")"
+  err "mise: smoke test FAILED after the upgrade (${broken_why}) — rolling back the whole set."
   cp -f "$backup" "$MISE_CONFIG"
   mise install --yes >/dev/null 2>&1 || true   # no-op: previous versions were kept
   restored="$(smoke "${MISE_CLIS[@]}")"
+  changes=""   # the set is back to its previous versions (or unknown): nothing "updated"
+  mise_failed=1
   if [[ -z "$(comm -13 <(broken_in "$before") <(broken_in "$restored"))" ]]; then
     rolled_back=1
     notify urgent "Agents: mise update rolled back on $(hostname)" \
-      "Broken after upgrade: ${broken}
-Rolled back to the previous versions (still installed). The next run retries.
+      "Broken after upgrade: ${broken_why}
+The whole mise set was rolled back to the previous versions (still installed). The next run retries.
 Diagnose: mise upgrade --bump --pin --dry-run ; journalctl -u ${SERVICE_NAME}"
   else
     notify urgent "Agents: rollback FAILED on $(hostname)" \
-      "Broken after upgrade: ${broken}
+      "Broken after upgrade: ${broken_why}
 The rollback did not restore them. Manual fix: cp ${backup} ${MISE_CONFIG} && mise install"
-    die "Rollback did not restore the previous state."
+    err "Rollback did not restore the previous state."
   fi
 elif (( mise_rc != 0 )); then
   warn "mise upgrade reported errors but every CLI still answers — kept."
@@ -358,9 +403,9 @@ fi
 # Paseo is a real `npm -g` install (its daemon's UI "Update" button runs
 # `npm install -g @getpaseo/cli@latest` and refuses a mise/symlinked copy), so
 # it is upgraded the same way here, outside the mise set: its failure never
-# rolls back the other, already smoke-tested agent tools.
+# rolls back the other agent tools, and a mise rollback never skips it.
 paseo_failed=0
-if (( rolled_back == 0 )) && ! paseo_held && command -v paseo >/dev/null 2>&1; then
+if ! paseo_held && command -v paseo >/dev/null 2>&1; then
   if paseo_npm_managed; then
     paseo_before="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
     if [[ "$paseo_before" == BROKEN ]]; then
@@ -374,10 +419,10 @@ if (( rolled_back == 0 )) && ! paseo_held && command -v paseo >/dev/null 2>&1; t
       paseo_after="$(smoke 'paseo:paseo --version' | cut -d' ' -f2)"
       if [[ "$paseo_after" == BROKEN ]]; then
         paseo_failed=1
-        err "Paseo failed its smoke test after the update; the other CLIs remain updated."
+        err "Paseo failed its smoke test after the update ($(describe_broken paseo)); the other CLIs are unaffected."
         err "Roll Paseo back with: npm install -g @getpaseo/cli@${paseo_before}"
         notify urgent "Agents: Paseo update failed on $(hostname)" \
-          "Paseo did not answer --version after npm install -g @getpaseo/cli@latest. Other agent CLIs were not rolled back.
+          "Paseo did not answer --version after npm install -g @getpaseo/cli@latest ($(describe_broken paseo)). Other agent CLIs were not rolled back.
 Roll back: npm install -g @getpaseo/cli@${paseo_before}  (then: sudo systemctl restart paseo.service)"
       elif [[ "$paseo_before" != "$paseo_after" ]]; then
         changes+=$'\n'"paseo ${paseo_before} → ${paseo_after}"
@@ -390,10 +435,12 @@ Roll back: npm install -g @getpaseo/cli@${paseo_before}  (then: sudo systemctl r
 fi
 
 # --- 1b. restart the daemons whose CLI moved -----------------------------------
-if (( rolled_back == 0 )) && [[ -n "$RESTART_ON" ]]; then
+if [[ -n "$RESTART_ON" ]]; then
   for pair in $RESTART_ON; do
     cli="${pair%%=*}"; unit="${pair#*=}"
     grep -q "^${cli} " <<<"$changes" || continue
+    # After a mise rollback only Paseo (npm -g, outside the set) may have moved.
+    (( rolled_back == 0 )) || [[ "$cli" == paseo ]] || continue
     if sudo -n systemctl restart "$unit" 2>/dev/null; then
       log "${cli} updated: ${unit} restarted."
     else
@@ -433,12 +480,12 @@ fi
 
 # --- Report -------------------------------------------------------------------
 changes="$(printf '%s\n' "$changes" | sed '/^$/d')"
-if [[ -n "$changes" && "$rolled_back" -eq 0 ]]; then
+if [[ -n "$changes" ]]; then
   log "Updated:"; printf '%s\n' "$changes" | sed 's/^/  /'
   notify low "Agents updated on $(hostname)" "$changes"
 else
   log "Nothing changed."
 fi
 
-(( rolled_back == 0 && ${#self_broken[@]} == 0 && paseo_failed == 0 )) || exit 1
+(( mise_failed == 0 && ${#self_broken[@]} == 0 && paseo_failed == 0 )) || exit 1
 exit 0
