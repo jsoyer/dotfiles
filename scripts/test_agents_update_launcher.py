@@ -66,6 +66,8 @@ class Launcher(unittest.TestCase):
         self.assertTrue(text.startswith("#!/bin/sh\n"))
         self.assertIn("t='%s'" % self.target, text)
         self.assertIn('exec /usr/bin/env bash "$t" "$@"', text)
+        self.assertIn("exit 126", text)
+        self.assertIn('stat -c %u "$t"', text)
         self.assertLess(len(text), 500)
         self.assertTrue(os.access(str(self.dest), os.X_OK))
 
@@ -86,6 +88,44 @@ class Launcher(unittest.TestCase):
         r = subprocess.run([str(self.dest)], capture_output=True, text=True,
                            env={"PATH": "/usr/bin:/bin"})
         self.assertNotEqual(r.returncode, 0)
+
+    def fake_id(self, uid):
+        d = self.tmp / ("fakeid%s" % uid)
+        d.mkdir(exist_ok=True)
+        stub(d / "id", "echo %s\n" % uid)
+        return {"PATH": "%s:/usr/bin:/bin" % d}
+
+    def test_root_refuses_a_user_owned_target(self):
+        self.install()
+        stub(self.target, "echo ran\n")
+        r = subprocess.run([str(self.dest)], capture_output=True, text=True,
+                           env=self.fake_id(0))
+        self.assertEqual(r.returncode, 126, r.stdout + r.stderr)
+        self.assertIn("refusing to run the user-owned", r.stderr)
+        self.assertNotIn("ran", r.stdout)
+
+    def test_non_root_uid_runs_normally(self):
+        self.install()
+        stub(self.target, "echo ran\n")
+        r = subprocess.run([str(self.dest)], capture_output=True, text=True,
+                           env=self.fake_id(1000))
+        self.assertEqual(r.stdout.strip(), "ran")
+
+    def test_symlinked_hook_is_not_copied_regular_one_is(self):
+        stub(self.target, "exit 0\n")
+        secret = self.tmp / "outside"
+        secret.write_text("#!/bin/sh\n")
+        secret.chmod(0o755)
+        os.symlink(str(secret), str(self.home / ".local/bin/obsidian-update"))
+        stub(self.home / ".local/bin/livesync-update", "exit 0\n")
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((self.sysbin / "obsidian-update").exists())
+        self.assertTrue((self.sysbin / "livesync-update").is_file())
+        self.assertIn("Skipping", r.stdout + r.stderr)
+        svc = (self.units / "agents-update.service").read_text()
+        self.assertNotIn("obsidian-update", svc)
+        self.assertIn("ExecStopPost=-%s/livesync-update" % self.sysbin, svc)
 
     def test_idempotent_second_run_changes_nothing(self):
         self.install()

@@ -55,7 +55,10 @@
 #                                 scope, User=<name>, boots without a session)
 #                                 and a tiny root launcher (SELinux forbids
 #                                 systemd to run a script under /home) that
-#                                 execs ~<name>/.local/bin/agents-update: a new
+#                                 execs ~<name>/.local/bin/agents-update (and
+#                                 refuses to run a user-owned script as root:
+#                                 root maintenance = run that script directly,
+#                                 e.g. sudo ~/.local/bin/agents-update ...): a new
 #                                 script version (chezmoi update) is picked up
 #                                 without re-running this; hosts without
 #                                 chezmoi copy the script there themselves.
@@ -145,6 +148,7 @@ launcher_content() {  # launcher_content <absolute path of the user's script>
     '# agents-update launcher, managed by `agents-update --install-timer`.' \
     "t='$1'" \
     '[ -x "$t" ] || { echo "agents-update: $t is missing or not executable" >&2; exit 127; }' \
+    '[ "$(id -u)" -eq 0 ] && [ "$(stat -c %u "$t" 2>/dev/null)" != 0 ] && { echo "agents-update: refusing to run the user-owned $t as root; run it as its owner" >&2; exit 126; }' \
     'exec /usr/bin/env bash "$t" "$@"'
 }
 
@@ -211,8 +215,15 @@ install_timer() {
   # script. ExecStopPost: also after a failed run.
   local src_dir hook; src_dir="$(dirname "$target")"
   for hook in obsidian-update livesync-update; do
-    if [[ -f "${src_dir}/${hook}" && ! "${src_dir}/${hook}" -ef "${SYSTEM_BIN}/${hook}" ]]; then
-      install -m 0755 "${src_dir}/${hook}" "${SYSTEM_BIN}/${hook}"
+    # Root copies only a plain file that really lives in the user's bin dir.
+    if [[ -e "${src_dir}/${hook}" || -L "${src_dir}/${hook}" ]]; then
+      if [[ -f "${src_dir}/${hook}" && ! -L "${src_dir}/${hook}" \
+            && "$(readlink -f -- "${src_dir}/${hook}")" == "${home}/.local/bin/"* ]]; then
+        [[ "${src_dir}/${hook}" -ef "${SYSTEM_BIN}/${hook}" ]] \
+          || install -m 0755 "${src_dir}/${hook}" "${SYSTEM_BIN}/${hook}"
+      else
+        warn "Skipping ${src_dir}/${hook}: not a regular file inside ${home}/.local/bin (symlink?)."
+      fi
     fi
     [[ -x "${SYSTEM_BIN}/${hook}" ]] && post+="ExecStopPost=-${SYSTEM_BIN}/${hook}"$'\n'
   done
