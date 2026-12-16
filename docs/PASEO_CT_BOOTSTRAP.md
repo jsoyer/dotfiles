@@ -14,7 +14,7 @@ Statements marked "not verified on a real host" come from reading the code and f
 | Situation | Use |
 | --- | --- |
 | The container does not exist | `paseo-ct-new <name> --flavor <agent>`, anywhere on the tailnet: local if `pct` exists, else `--pve <host>` |
-| The container ALREADY exists (hand-made, Proxmox UI, old `paseo-*` CT) | The same command with its hostname: `paseo-ct-new <existing-hostname> --flavor <agent> [--pve HOST] [--user <existing admin>]` |
+| The container ALREADY exists (hand-made, Proxmox UI, old `paseo-*` CT) | The same command with its hostname: `paseo-ct-new <existing-hostname> --flavor <agent> --adopt [--pve HOST] [--user <existing admin>]` |
 | No Proxmox access, or you are already inside the CT | As the admin user in the CT: `curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<tag>/scripts/bootstrap-paseo-ct.sh \| bash -s -- --flavor <agent> --ref <tag>` (key: env `TS_AUTHKEY=...` before `bash`, since `--ts-authkey-stdin` needs a real pipe) |
 
 Flavors: claude codex copilot grok pi omp agy opencode cline gemini vibe (`muse` is unsupported; `agy` maps to the `antigravity` Paseo provider).
@@ -32,21 +32,22 @@ paseo-ct-new paseo-claude-1 --flavor claude --pve pve1 --ssh-key ~/.ssh/id_ed255
 
 ### 1b. Container that already exists
 
-Run the same command with the CT hostname (the Name column of `pct list`). What it re-does and skips:
+Run the same command with `--adopt` and the CT hostname (the Name column of `pct list`). What it re-does and skips:
 
 | Step | On an existing CT |
 | --- | --- |
-| id lookup | by hostname: first row of `pct list` whose name equals `<name>`. `--ctid` must then be absent or equal to it (else exit 3) |
+| id lookup | by hostname: the row of `pct list` whose name equals `<name>`. `--ctid` must then be absent or equal to it (else exit 3). Two or more CTs with that name: always exit 3 listing the ids, pass `--ctid <id>` to pick one |
 | create | skipped. `--template --cores --memory --disk --storage --bridge` are ignored: nothing of the CT config is changed except the two tun lines |
 | `/dev/net/tun` lines | appended to `/etc/pve/lxc/<id>.conf` only when absent. If something was added and the CT is running, it is rebooted (`pct reboot`) |
-| `nesting=1` | NOT touched on an existing CT (only set at creation). Set it yourself: `pct set <id> --features nesting=1`, then reboot |
+| `nesting=1` | when `features` in `pct config <id>` lacks it, set with `pct set <id> --features <existing flags>,nesting=1` (other flags such as `keyctl`/`fuse` are kept). Together with the tun lines, at most ONE reboot, only if the CT is running and something changed |
 | start / wait | started when stopped (all your CTs are off: they get powered on), then waits up to 60 s for `pct exec <id> -- true` |
-| day 0 | `pct-bootstrap <id> --user <--user, default agent> --no-postfix [--ssh-key ...]`: creates the user if missing, passwordless sudo, SSH keys, root SSH login disabled, DNS repair only if names do not resolve, postfix disabled. Pass `--user <your existing admin>` or a second user `agent` is created. Safe to repeat |
+| admin user | with `--adopt` and no `--user`: detected in the running CT (`getent passwd`: uid >= 1000, real shell, and in group `sudo`/`wheel` or with NOPASSWD per `sudo -l -U`). Exactly one: used and logged. None or several: exit 2 listing the candidates, pass `--user <name>`. Without `--adopt` the default stays `agent` |
+| day 0 | `pct-bootstrap <id> --user <admin> --no-postfix [--ssh-key ...]`: creates the user if missing, passwordless sudo, SSH keys, root SSH login disabled, DNS repair only if names do not resolve, postfix disabled. Safe to repeat |
 | Tailscale key | resolved as usual (section 4 of the contract below). A CT already on the tailnet keeps its login: the bootstrap skips `tailscale up` (`tailscale=up`) and the key is simply unused |
 | day 1 | full bootstrap, step by step in section 3 |
 
-- **Hostname matches nothing**: a NEW container is created (with a next free id). A typo in the name creates a CT: run with `--dry-run` first, it prints the plan (`ctid=...`, `+ pct create ...`) and changes nothing.
-- **Two CTs with the same name**: the first one listed wins; there is no ambiguity check (not verified on a real host). Pass distinct names, or fix the duplicate first.
+- **Hostname matches nothing**: with `--adopt`, exit 3 listing the closest hostnames from `pct list` (use without `--adopt` to create it). Without `--adopt` a NEW container is created, with a loud `no CT named X: creating a NEW one (id N)` log. So always pass `--adopt` for CTs that must already exist, and `--dry-run` first to see the plan.
+- **Two CTs with the same name**: exit 3 whatever the flags, with the ids; `--ctid` picks one of them.
 
 ### 1c. Inside the CT, no Proxmox access
 
@@ -142,8 +143,8 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 | Exit | Meaning | Typical `step=` and fix |
 | --- | --- | --- |
 | 0 | ok | `alerts=pending` is normal before the Connect token is enrolled; `tailscale=login-needed`: run `sudo tailscale up` in the CT and open the URL |
-| 2 | usage | bad flavor (`muse`), invalid name/option, `--ts-authkey-stdin` on a terminal |
-| 3 | prerequisite | `step=prereq`: run as root or no passwordless sudo (`pct-bootstrap`), not Debian/Ubuntu. `step=tailscale`: `/dev/net/tun` missing (section 2), or a Tailscale client too old for `--auth-key=file:` (`sudo tailscale update`). `paseo-ct-new` `step=1`: no local `pct` and no `--pve`, no template (`pveam update && pveam download local <template>`), CT id conflict. `step=5` with exit 3: the CT-side prerequisite above |
+| 2 | usage | `--adopt` without `--user` and zero or several admin candidates in the CT (pass `--user`), bad flavor (`muse`), invalid name/option, `--ts-authkey-stdin` on a terminal |
+| 3 | prerequisite | `paseo-ct-new`: `--adopt` and no CT of that name (closest names listed), or several CTs with that name (pass `--ctid`). `step=prereq`: run as root or no passwordless sudo (`pct-bootstrap`), not Debian/Ubuntu. `step=tailscale`: `/dev/net/tun` missing (section 2), or a Tailscale client too old for `--auth-key=file:` (`sudo tailscale update`). `paseo-ct-new` `step=1`: no local `pct` and no `--pve`, no template (`pveam update && pveam download local <template>`), CT id conflict. `step=5` with exit 3: the CT-side prerequisite above |
 | 4 | a step failed | re-run the SAME command: every step is idempotent. `step=prereq`: apt lock held (`fuser /var/lib/dpkg/lock-frontend`, wait, re-run). `step=op`: the 1Password apt repo or key is unreachable (DNS/egress to `downloads.1password.com`). `step=tailscale`: `tailscale up` rejected the key (expired after 1 h, already used: one-time keys, tag not allowed). `step=init`: GitHub unreachable or bad `--ref`. `step=agent-host` or `paseo`: read the log above the result line (`journalctl -u paseo -e`). `paseo-ct-new` `step=2`/`3`: Proxmox error from `pct create` (storage, template) or `pct-bootstrap` |
 
 `BOOTSTRAP_RESULT` is the last stdout line of the bootstrap; `paseo-ct-new` relays it on stderr and ends with its own `PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..>`. `--dry-run` on either prints the plan and changes nothing.
