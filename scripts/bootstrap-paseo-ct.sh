@@ -24,8 +24,11 @@
 # Environment: TS_AUTHKEY (Tailscale auth key; never an argument, never printed).
 #
 # Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host,
-# paseo, timer. Logs go to stderr; stdout carries ONE final line:
-#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing>
+# paseo, timer, alerts (non-fatal). Logs go to stderr; stdout carries ONE final line:
+#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending>
+#   alerts=pending: no ~/.config/agent-alert.conf yet (the 1Password Connect token is
+#   enrolled AFTER bootstrap), so /etc/agent-alert.conf (read by paseo-health) is not
+#   installed; after connect-enroll run: dotfiles-generated-config alert && agent-alert --install-system
 # Exit codes: 0 ok, 2 bad usage, 3 prerequisite missing (root, sudo, apt,
 # /dev/net/tun), 4 a step failed. Re-running resumes: every step is idempotent.
 #
@@ -34,7 +37,7 @@ set -euo pipefail
 REPO="jsoyer/dotfiles"; REF="main"; FLAVOR=""
 CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
 WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
-STEP="usage"; TS_STATE="skipped"; HELP=0
+STEP="usage"; TS_STATE="skipped"; HELP=0; ALERTS="pending"
 OS_RELEASE="${BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
@@ -64,8 +67,8 @@ finish() {
   (( HELP )) && exit "$rc"
   case "$rc" in 0|2|3|4) ;; *) rc=4 ;; esac
   local status=ok; (( rc == 0 )) || status=failed
-  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s\n' \
-    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)"
+  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s alerts=%s\n' \
+    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)" "$ALERTS"
   exit "$rc"
 }
 trap finish EXIT
@@ -127,6 +130,7 @@ refresh_ts_state() {
 
 if (( CHECK )); then
   refresh_ts_state
+  [[ ! -f "$STATE_DIR/alerts.done" ]] || ALERTS=ok
   missing=""
   note() { [[ -n "$missing" ]] || missing="$1"; log "missing: $1"; }
   have curl && have git && have gpg || note prereq
@@ -305,6 +309,15 @@ log "agents-update timer"
 run sudo -n "$BIN/agents-update" --install-timer --at 05:00 --user "$ADMIN" --restart-on paseo=paseo.service
 mark timer
 
+# Non-fatal: the user conf only exists once the Connect token is enrolled, which
+# happens after bootstrap. Until then paseo-health (root) cannot alert.
+STEP="alerts"
+if [[ -f "$HOME/.config/agent-alert.conf" ]] && run "$BIN/agent-alert" --install-system; then
+  ALERTS=ok; mark alerts
+else
+  warn "root alerts not set up (alerts=pending); after connect-enroll: dotfiles-generated-config alert && agent-alert --install-system"
+fi
+
 # --- 7. next steps --------------------------------------------------------------
 STEP="done"
 refresh_ts_state
@@ -313,6 +326,7 @@ refresh_ts_state
   echo "Next steps:"
   [[ "$TS_STATE" != login-needed ]] || echo "  - tailscale: finish the login with 'sudo tailscale up' (or re-run with TS_AUTHKEY)"
   echo "  - from a workstation: connect-enroll <this CT> (it must be in the fleet inventory)"
+  [[ "$ALERTS" == ok ]] || echo "  - then, on this CT: dotfiles-generated-config alert && agent-alert --install-system  (root alerts: paseo-health)"
   echo "  - log the agent in on this CT ($FLAVOR), then register it on the dispatcher"
 } >&2
 exit 0

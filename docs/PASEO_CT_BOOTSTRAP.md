@@ -20,6 +20,9 @@ It depends on `agent-host-setup --paseo --agent <name>` and `paseo-setup --provi
 
 3. **Day 1b, from a workstation**: `connect-enroll ...` pushes a 1Password Connect token to the
    container (it must be in the fleet inventory). See [SECRETS.md](SECRETS.md).
+   Then, on the container, install the Telegram config for root units (`paseo-health` reads only
+   `/etc/agent-alert.conf`): `dotfiles-generated-config alert && agent-alert --install-system`.
+   Until then the result line says `alerts=pending` and "Paseo is down" never reaches Telegram.
 4. **Agent login**: log the agent in on the container, then register it on the dispatcher.
 
 ## Pinning
@@ -50,13 +53,14 @@ Without a key the script runs `tailscale up --timeout=20s`, prints the login URL
 Logs go to stderr. The last stdout line is always:
 
 ```
-BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=up|login-needed|skipped op=ok|missing
+BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=up|login-needed|skipped op=ok|missing alerts=ok|pending
 ```
 
 Exit codes: `0` ok, `2` bad usage, `3` prerequisite missing (root, sudo, apt, `/dev/net/tun`),
 `4` a step failed. Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host, paseo,
-timer. Re-running resumes: each step is idempotent. `--check` prints the same line (exit 4 and
-`step=` the first missing step when the container is not fully bootstrapped).
+timer, alerts (non-fatal: `alerts=ok` when `~/.config/agent-alert.conf` existed and
+`agent-alert --install-system` succeeded, else `pending`). Re-running resumes: each step is
+idempotent. `--check` prints the same line (exit 4 and `step=` the first missing step when the container is not fully bootstrapped).
 
 ## What chezmoi applies
 

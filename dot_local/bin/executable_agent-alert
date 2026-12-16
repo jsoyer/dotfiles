@@ -11,6 +11,11 @@
 #   agent-alert --configure [--system]          write the config (0600), prompts, secrets via read -s
 #   agent-alert --test [--category C]           send a test alert, one status line per backend (exit 1 on failure)
 #   agent-alert --configure --system            same, for /etc/agent-alert.conf (root:root 0600)
+#   agent-alert --install-system                non-interactive: copy ~/.config/agent-alert.conf (or
+#                                               $AGENT_ALERT_CONF) to /etc/agent-alert.conf (root:root 0600)
+#                                               via sudo -n; idempotent, backs up a different file;
+#                                               exit 2 if the source is missing, group/world accessible
+#                                               or lacks the bot token / chat id
 #
 # Categories: fleet, agents, chezmoi, media, livesync (default: agents). Unknown -> exit 2.
 #   On Telegram a category maps to a forum topic of the supergroup.
@@ -59,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --report)    REPORT=1; STRICT=1 ;;
     --configure) ACTION="configure" ;;
     --system)    SYSTEM=1 ;;
+    --install-system) ACTION="install-system" ;;
     --test)      ACTION="test" ;;
     -h|--help)   usage; exit 0 ;;
     --)          shift; MSG="$*"; break ;;
@@ -246,6 +252,39 @@ configure() {
   warn "wrote ${target} (0600); verify with: agent-alert --test"
 }
 
+# --- install-system ------------------------------------------------------------
+# Run a command as root: directly when already root, else through sudo -n.
+priv() { if [[ "$EUID" -eq 0 ]]; then "$@"; else sudo -n "$@"; fi; }
+
+# Non-interactive twin of `--configure --system`. The source is only grepped, never
+# sourced (it may run as root on a user-owned file); values are never printed.
+install_system() {
+  local src="${AGENT_ALERT_CONF:-}" home="${HOME:-}" mode rc=0 q='["'"'"']?[^"'"'"'[:space:]]'
+  if [[ -z "$src" ]]; then
+    if [[ "$EUID" -eq 0 ]]; then
+      [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]] || { warn "run --install-system as the user (it uses sudo itself), or via sudo"; return 2; }
+      home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+    fi
+    [[ -n "$home" ]] || { warn "cannot resolve the home directory of the invoking user"; return 2; }
+    src="$home/.config/agent-alert.conf"
+  fi
+  [[ "$EUID" -eq 0 ]] || command -v sudo >/dev/null 2>&1 || { warn "sudo not found: run as root"; return 2; }
+  [[ -f "$src" ]] || { warn "source config not found: ${src} (run dotfiles-generated-config alert, or agent-alert --configure)"; return 2; }
+  mode="$(file_mode "$src")" || mode=777
+  (( (8#$mode & 8#077) == 0 )) || { warn "${src} is mode ${mode} (chmod 600), refusing to copy it"; return 2; }
+  grep -Eq "^[[:space:]]*ALERT_TELEGRAM_BOT_TOKEN=$q" "$src" || { warn "${src}: ALERT_TELEGRAM_BOT_TOKEN missing or empty"; return 2; }
+  grep -Eq "^[[:space:]]*(ALERT_TELEGRAM_CHAT_ID|TG_CHAT_ID)=$q" "$src" || { warn "${src}: ALERT_TELEGRAM_CHAT_ID (or TG_CHAT_ID) missing or empty"; return 2; }
+  priv cmp -s "$src" "$SYSTEM_CONF" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then printf '%s already up to date\n' "$SYSTEM_CONF"; return 0; fi
+  if [[ "$rc" -eq 1 ]]; then
+    priv install -m 0600 -o root -g root "$SYSTEM_CONF" "${SYSTEM_CONF}.bak-$(date +%F)" \
+      || { warn "cannot back up ${SYSTEM_CONF}"; return 1; }
+  fi
+  priv install -m 0600 -o root -g root "$src" "$SYSTEM_CONF" || { warn "cannot install ${SYSTEM_CONF} (sudo -n needs passwordless sudo)"; return 1; }
+  printf 'installed %s (root:root 0600) from %s\n' "$SYSTEM_CONF" "$src"
+}
+
+[[ "$ACTION" == "install-system" ]] && { install_system; exit $?; }
 [[ "$ACTION" == "configure" ]] && { configure; exit $?; }
 if [[ "$ACTION" == "test" ]]; then
   STRICT=1; TITLE="agent-alert test"; MSG="Test alert from $(hostname)"
