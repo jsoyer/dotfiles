@@ -26,7 +26,7 @@ TOK = "FAKE-ACCESS-TOKEN"
 OKEY = "FAKE-AUTHKEY-OAUTH-MADE"
 RESULT_RE = re.compile(
     r"^PASEO_CT_RESULT status=(ok|failed) step=\d+ ctid=\S+ name=\S+ flavor=\S+ pve=\S+ "
-    r"tailscale=\S+ alerts=\S+$"
+    r"tailscale=\S+ alerts=\S+ tag=(ok|pending|failed|unknown)$"
 )
 TPL = "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"
 
@@ -57,7 +57,7 @@ case "$1" in
       *"bash /var/tmp/paseo-bs."*)
         cat > "$FAKE_ROOT/ct-stdin"
         echo "log line on stdout of the CT"
-        echo "BOOTSTRAP_RESULT status=ok step=done flavor=claude host=h tailscale=${FAKE_TS:-up} op=ok alerts=pending"
+        echo "BOOTSTRAP_RESULT status=ok step=done flavor=claude host=h tailscale=${FAKE_TS:-up} op=ok alerts=pending tag=${FAKE_TAG:-ok}"
         exit "${FAKE_BS_RC:-0}" ;;
       *"mktemp -d /var/tmp/paseo-bs."*)
         cat > "$FAKE_ROOT/pushed"; printf %s "${FAKE_STAGE_PATH:-/var/tmp/paseo-bs.Ab12Cd/bootstrap-paseo-ct.sh}" ;;
@@ -317,6 +317,17 @@ class PaseoCtNew(unittest.TestCase):
         self.assertEqual((self.tmp / "ct-stdin").read_text(), "")
         self.assertEqual(self.result(r)["tailscale"], "login-needed")
         self.assertIn("tailscale up", r.stderr)
+
+    def test_result_carries_the_tag_state_from_the_bootstrap(self):
+        for tag in ("ok", "pending", "failed"):
+            r = self.run_script("web1", "--flavor", "claude", env={"FAKE_TAG": tag})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.result(r)["tag"], tag)
+        self.assertIn("--ts-tag tag:paseo-ct", self.calls())
+
+    def test_pending_tag_prints_a_next_step(self):
+        r = self.run_script("web1", "--flavor", "claude", env={"FAKE_TAG": "pending"})
+        self.assertIn("advertise-tags=tag:paseo-ct", r.stderr)
 
     def test_bootstrap_staged_in_private_dir_and_cleaned(self):
         r = self.run_script("web1", "--flavor", "claude", "--ts-authkey-stdin", stdin=KEY + "\n")

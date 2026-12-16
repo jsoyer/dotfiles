@@ -23,7 +23,7 @@ SCRIPT = ROOT / "scripts/bootstrap-paseo-ct.sh"
 KEY = "FAKE-SECRET-DO-NOT-LEAK"
 RESULT_RE = re.compile(
     r"^BOOTSTRAP_RESULT status=(ok|failed) step=\S+ flavor=\S+ host=\S+ "
-    r"tailscale=(up|login-needed|skipped) op=(ok|missing) alerts=(ok|pending)$"
+    r"tailscale=(up|login-needed|skipped) op=(ok|missing) alerts=(ok|pending) tag=(ok|pending|failed|skipped)$"
 )
 
 LOGGER = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FAKE_ROOT/calls.log"\n'
@@ -61,6 +61,19 @@ STOCK = {
 echo "tailscale $*" >> "$FAKE_ROOT/calls.log"
 case "$1" in
   ip) [ -f "$FAKE_ROOT/ts-joined" ] && { echo 100.64.0.1; exit 0; }; exit 1 ;;
+  status)
+    tags=""; [ -f "$FAKE_ROOT/ts-tagged" ] && tags='"tag:paseo-ct"'
+    state=Running; [ -f "$FAKE_ROOT/ts-joined" ] || state=NeedsLogin
+    printf '{\\n "BackendState": "%s",\\n "Self": {\\n  "HostName": "h",\\n  "Tags": [%s]\\n },\\n "Peer": {"k": {"Tags": ["tag:paseo-ct"]}}\\n}\\n' "$state" "$tags"
+    exit 0 ;;
+  set)
+    if [ "$2" = "--help" ]; then
+      [ -f "$FAKE_ROOT/ts-noset" ] && echo "  --accept-dns" || echo "  --advertise-tags string"
+      exit 0
+    fi
+    [ -f "$FAKE_ROOT/ts-set-fails" ] && { echo "tag not permitted" >&2; exit 1; }
+    [ -f "$FAKE_ROOT/ts-set-lag" ] || touch "$FAKE_ROOT/ts-tagged"
+    exit 0 ;;
   up)
     if [ "$2" = "--help" ]; then
       [ -f "$FAKE_ROOT/ts-nofile" ] && echo "  --auth-key string" || echo "  --auth-key string  (or file:path)"
@@ -68,7 +81,8 @@ case "$1" in
     fi
     case "$2" in
       --auth-key=file:*) f="${2#--auth-key=file:}"; [ -s "$f" ] || exit 1
-                         echo "keyfile $f" >> "$FAKE_ROOT/calls.log"; touch "$FAKE_ROOT/ts-joined"; exit 0 ;;
+                         echo "keyfile $f" >> "$FAKE_ROOT/calls.log"; touch "$FAKE_ROOT/ts-joined"
+                         [ -f "$FAKE_ROOT/key-untagged" ] || touch "$FAKE_ROOT/ts-tagged"; exit 0 ;;
       --auth-key=*) touch "$FAKE_ROOT/ts-joined"; exit 0 ;;
     esac
     printf 'To authenticate, visit:\\n\\n\\thttps://login.tailscale.com/a/abc123\\n'; exit 1 ;;
@@ -79,7 +93,7 @@ esac
 }
 
 REAL_TOOLS = ("bash", "sh", "env", "cat", "mktemp", "rm", "mkdir", "mv", "cp", "grep", "head",
-              "sed", "dirname", "basename", "hostname", "touch", "chmod")
+              "sed", "dirname", "basename", "hostname", "touch", "chmod", "tr")
 HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update", "agent-alert")
 
 
@@ -386,6 +400,83 @@ class Bootstrap(unittest.TestCase):
         r2 = self.ok(env={"TS_AUTHKEY": KEY})
         self.assertEqual(self.result(r2)["step"], "done")
         self.assertFalse(any(x.startswith("curl") for x in self.calls()))
+
+    # --- tailscale tag (tag:paseo-ct) -----------------------------------------------
+    def joined(self, tagged=False):
+        (self.tmp / "ts-joined").write_text("")
+        if tagged:
+            (self.tmp / "ts-tagged").write_text("")
+
+    def test_joined_untagged_node_is_retagged_with_set_only(self):
+        self.joined()
+        r = self.ok()
+        c = self.calls()
+        self.assertEqual(self.result(r)["tag"], "ok")
+        self.index("sudo tailscale set --advertise-tags=tag:paseo-ct", c)
+        self.assertFalse(any(x.startswith(("sudo tailscale up", "tailscale up")) for x in c), c)
+        self.assertFalse(any("--reset" in x or "--auth-key" in x for x in c), c)
+
+    def test_joined_tagged_node_is_left_alone(self):
+        self.joined(tagged=True)
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "ok")
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_peer_tags_do_not_count_as_own_tag(self):
+        # the stub's Peer always has the tag: an untagged Self must still be retagged
+        self.joined()
+        self.ok()
+        self.assertTrue(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_tailscale_without_set_advertise_tags_prints_manual_command(self):
+        self.joined()
+        (self.tmp / "ts-noset").write_text("")
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "pending")
+        self.assertIn("sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_refused_retag_is_failed_nonfatal_and_explained(self):
+        self.joined()
+        (self.tmp / "ts-set-fails").write_text("")
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "failed")
+        self.assertIn("tagOwners", r.stderr)
+        self.assertIn("Nothing was broken", r.stderr)
+
+    def test_retag_not_yet_visible_is_pending(self):
+        self.joined()
+        (self.tmp / "ts-set-lag").write_text("")
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "pending")
+
+    def test_fresh_join_with_key_is_verified_not_retagged(self):
+        r = self.ok(env={"TS_AUTHKEY": KEY})
+        self.assertEqual(self.result(r)["tag"], "ok")
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertNotIn(KEY, r.stdout + r.stderr)
+
+    def test_login_url_fallback_warns_untagged_and_is_pending(self):
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "pending")
+        self.assertIn("UNTAGGED", r.stderr)
+        self.assertIn("re-run", r.stderr)
+
+    def test_no_tailscale_means_tag_skipped(self):
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["tag"], "skipped")
+
+    def test_dry_run_prints_retag_without_running_it(self):
+        self.joined()
+        shutil.copy(self.stock / "tailscale", self.bin / "tailscale")
+        r = self.run_script("--flavor", "claude", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("+ sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_invalid_ts_tag_is_usage_error(self):
+        r = self.run_script("--flavor", "claude", "--ts-tag", "paseo ct")
+        self.assertEqual(r.returncode, 2)
 
 
 if __name__ == "__main__":

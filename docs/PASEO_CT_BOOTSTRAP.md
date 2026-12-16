@@ -147,7 +147,7 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 | 3 | prerequisite | `paseo-ct-new`: `--adopt` and no CT of that name (closest names listed), or several CTs with that name (pass `--ctid`). `step=prereq`: run as root or no passwordless sudo (`pct-bootstrap`), not Debian/Ubuntu. `step=tailscale`: `/dev/net/tun` missing (section 2), or a Tailscale client too old for `--auth-key=file:` (`sudo tailscale update`). `paseo-ct-new` `step=1`: no local `pct` and no `--pve`, no template (`pveam update && pveam download local <template>`), CT id conflict. `step=5` with exit 3: the CT-side prerequisite above |
 | 4 | a step failed | re-run the SAME command: every step is idempotent. `step=prereq`: apt lock held (`fuser /var/lib/dpkg/lock-frontend`, wait, re-run). `step=op`: the 1Password apt repo or key is unreachable (DNS/egress to `downloads.1password.com`). `step=tailscale`: `tailscale up` rejected the key (expired after 1 h, already used: one-time keys, tag not allowed). `step=init`: GitHub unreachable or bad `--ref`. `step=agent-host` or `paseo`: read the log above the result line (`journalctl -u paseo -e`). `paseo-ct-new` `step=2`/`3`: Proxmox error from `pct create` (storage, template) or `pct-bootstrap` |
 
-`BOOTSTRAP_RESULT` is the last stdout line of the bootstrap; `paseo-ct-new` relays it on stderr and ends with its own `PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..>`. `--dry-run` on either prints the plan and changes nothing.
+`BOOTSTRAP_RESULT` is the last stdout line of the bootstrap; `paseo-ct-new` relays it on stderr and ends with its own `PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown>`. `--dry-run` on either prints the plan and changes nothing.
 
 ## 7. Updating a container later
 
@@ -155,6 +155,36 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 - **Fleet**: `fleet up` (see [FLEET.md](FLEET.md)) rolls the repo changes (chezmoi apply) to the fleet. It does not refresh the root copies in `/usr/local/bin`: re-run `agents-update --install-timer ...` after a script change (section 3, step 8).
 - **New CLIs or flavors are NOT added automatically**: the CT has one flavor (`~/.config/agent-host/agent`). To change it, run `agent-host-setup --agent <other>` and `sudo paseo-setup --user <admin> --provider <other>` by hand, or use a separate CT.
 - To re-apply the whole bootstrap on an old CT after a repo change: `paseo-ct-new <name> --flavor <f> --ref <tag>`.
+
+## 8. Retag an already-joined CT
+
+CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap runs, once and only then:
+
+```bash
+sudo tailscale set --advertise-tags=tag:paseo-ct
+```
+
+`tailscale set` changes only that setting (no `up`, no `--reset`, no new login, no auth key in argv). A node that already carries the tag is left alone, silently. The result is reported as `tag=ok|pending|failed` on the `BOOTSTRAP_RESULT` and `PASEO_CT_RESULT` lines:
+
+| `tag=` | Meaning |
+| --- | --- |
+| `ok` | the node carries `tag:paseo-ct` |
+| `pending` | not applied yet: an old client without `set --advertise-tags` (upgrade it, or run the command above by hand), the ACL not propagated yet, or the node is not logged in. Re-run |
+| `failed` | `tailscale set` was refused: `tag:paseo-ct` is most likely not in `tagOwners` or the ACL is not saved yet. Nothing was broken; fix the ACL, re-run |
+
+Before running it on existing CTs:
+
+1. Save the ACL first: `tagOwners` must list `tag:paseo-ct` (e.g. `autogroup:admin`) and the grants must be in place (members to `tag:paseo-ct` all ports; `tag:paseo-ct` to `tag:op-connect` `tcp:8443` only). Otherwise the retag fails or the CT loses access to the Connect server.
+2. After tagging, the node leaves your ownership: Tailscale SSH rules based on `autogroup:self` no longer apply to it. Plain SSH on port 22 works through the members grant.
+3. A fresh join with an OAuth/auth key already carries the tag; the bootstrap only verifies it. A browser login (no key) yields a user-owned untagged node: re-run the same command afterwards and the retag applies.
+
+Rollback (the node stays on the tailnet, back under your ownership rules):
+
+```bash
+sudo tailscale set --advertise-tags=
+# if the node needs re-authentication afterwards:
+sudo tailscale up
+```
 
 ## Reference
 
