@@ -19,11 +19,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "dot_local/bin/executable_paseo-ct-new"
-KEY = "tskey-auth-FAKE-ONE-SECRET"
+KEY = "FAKE-AUTHKEY-ONE-SECRET"
 CID = "FAKEclientID"
-CSEC = "tskey-client-FAKE-CLIENT-SECRET"
-TOK = "tskey-api-FAKE-ACCESS-TOKEN"
-OKEY = "tskey-auth-FAKE-OAUTH-MADE"
+CSEC = "FAKE-CLIENT-SECRET"
+TOK = "FAKE-ACCESS-TOKEN"
+OKEY = "FAKE-AUTHKEY-OAUTH-MADE"
 RESULT_RE = re.compile(
     r"^PASEO_CT_RESULT status=(ok|failed) step=\d+ ctid=\S+ name=\S+ flavor=\S+ pve=\S+ "
     r"tailscale=\S+ alerts=\S+$"
@@ -47,11 +47,13 @@ case "$1" in
   exec)
     shift 2; [ "$1" = -- ] && shift
     case "$*" in
-      *"bash /tmp/bootstrap-paseo-ct.sh"*)
+      *"bash /var/tmp/paseo-bs."*)
         cat > "$FAKE_ROOT/ct-stdin"
         echo "log line on stdout of the CT"
         echo "BOOTSTRAP_RESULT status=ok step=done flavor=claude host=h tailscale=${FAKE_TS:-up} op=ok alerts=pending"
         exit "${FAKE_BS_RC:-0}" ;;
+      *"mktemp -d /var/tmp/paseo-bs."*)
+        cat > "$FAKE_ROOT/pushed"; printf %s "${FAKE_STAGE_PATH:-/var/tmp/paseo-bs.Ab12Cd/bootstrap-paseo-ct.sh}" ;;
       *"cat >"*) cat > "$FAKE_ROOT/pushed" ;;
     esac ;;
   *) exit 3 ;;
@@ -308,6 +310,26 @@ class PaseoCtNew(unittest.TestCase):
         self.assertEqual((self.tmp / "ct-stdin").read_text(), "")
         self.assertEqual(self.result(r)["tailscale"], "login-needed")
         self.assertIn("tailscale up", r.stderr)
+
+    def test_bootstrap_staged_in_private_dir_and_cleaned(self):
+        r = self.run_script("web1", "--flavor", "claude", "--ts-authkey-stdin", stdin=KEY + "\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = [ln for ln in self.calls().splitlines() if ln.startswith("pct exec")]
+        stage = [ln for ln in lines if "mktemp -d /var/tmp/paseo-bs.XXXXXX" in ln]
+        self.assertEqual(len(stage), 1)
+        for frag in ('chown root:"$g" "$d"', "chmod 0750", "chmod 0640", 'cat > "$f"'):
+            self.assertIn(frag, stage[0])
+        self.assertNotIn("/tmp/bootstrap-paseo-ct.sh", self.calls())
+        path = "/var/tmp/paseo-bs.Ab12Cd/bootstrap-paseo-ct.sh"
+        self.assertTrue(any(f"-u agent bash {path}" in ln for ln in lines))
+        self.assertTrue(any(ln.endswith(f"rm -f -- {path}") for ln in lines))
+        self.assertTrue(any(ln.endswith("rmdir -- /var/tmp/paseo-bs.Ab12Cd") for ln in lines))
+        self.assertNotIn("rm" + " -rf", self.calls())
+        self.assert_no_leak(r, KEY)
+
+    def test_unexpected_staged_path_fails(self):
+        r = self.run_script("web1", "--flavor", "claude", env={"FAKE_STAGE_PATH": "/tmp/evil.sh"})
+        self.assertEqual(r.returncode, 4)
 
     # --- bootstrap exit codes --------------------------------------------------------------------
     def test_bootstrap_exit_3_maps_to_prerequisite(self):

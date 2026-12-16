@@ -304,15 +304,19 @@ STEP=5
 BS_REF="${REF:-main}"
 BS_ARGS=(--flavor "$FLAVOR" --ref "$BS_REF" --repo "$REPO" --connect-url "$CONNECT_URL")
 [[ -z "$TS_KEY" ]] || BS_ARGS+=(--ts-authkey-stdin)
-BS_PATH="/tmp/bootstrap-paseo-ct.sh"
+# Staged by root in a fresh private dir (mktemp -d), readable by the admin group only: no
+# predictable path, no symlink pre-creation, no write access for the user that runs it.
+STAGE='d=$(mktemp -d /var/tmp/paseo-bs.XXXXXX) && g=$(id -gn "$1") && chown root:"$g" "$d" && chmod 0750 "$d" && f="$d/bootstrap-paseo-ct.sh" && cat > "$f" && chown root:"$g" "$f" && chmod 0640 "$f" && printf %s "$f"'
 log "5/6 day 1: bootstrap-paseo-ct.sh in the CT as $ADMIN (ref $BS_REF)"
 if (( DRY_RUN )); then
-  M pct exec "$CTID" -- sh -c 'cat > "$1" && chmod 0644 "$1"' sh "$BS_PATH"
+  BS_PATH="/var/tmp/paseo-bs.XXXXXX/bootstrap-paseo-ct.sh"
+  M pct exec "$CTID" -- sh -c "$STAGE" sh "$ADMIN"
   printf '  + [%s] %s\n' "$MODE" "printf <key: not shown> | $(rq pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash "$BS_PATH" "${BS_ARGS[@]}")" >&2
   TS_STATE="dry-run"; ALERTS="dry-run"
 else
   BS_FILE="$(fetch_repo_file scripts/bootstrap-paseo-ct.sh)"
-  P pct exec "$CTID" -- sh -c 'cat > "$1" && chmod 0644 "$1"' sh "$BS_PATH" < "$BS_FILE" || fail 4 "cannot copy the bootstrap into the CT"
+  BS_PATH="$(P pct exec "$CTID" -- sh -c "$STAGE" sh "$ADMIN" < "$BS_FILE")" || fail 4 "cannot copy the bootstrap into the CT"
+  [[ "$BS_PATH" =~ ^/var/tmp/paseo-bs\.[A-Za-z0-9]+/bootstrap-paseo-ct\.sh$ ]] || fail 4 "unexpected staged path '$BS_PATH'"
   rc=0
   if [[ -n "$TS_KEY" ]]; then
     OUT="$(printf '%s\n' "$TS_KEY" | P pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash "$BS_PATH" "${BS_ARGS[@]}")" || rc=$?
@@ -320,7 +324,8 @@ else
     OUT="$(P pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash "$BS_PATH" "${BS_ARGS[@]}" </dev/null)" || rc=$?
   fi
   TS_KEY=""
-  P pct exec "$CTID" -- rm -f "$BS_PATH" >/dev/null 2>&1 || true
+  P pct exec "$CTID" -- rm -f -- "$BS_PATH" >/dev/null 2>&1 || true
+  P pct exec "$CTID" -- rmdir -- "$(dirname -- "$BS_PATH")" >/dev/null 2>&1 || true
   RES="$(printf '%s\n' "$OUT" | grep '^BOOTSTRAP_RESULT ' | tail -1 || true)"
   if [[ -n "$RES" ]]; then
     log "$RES"

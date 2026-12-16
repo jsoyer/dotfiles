@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/bootstrap-paseo-ct.sh"
-KEY = "tskey-auth-FAKE-SECRET-DO-NOT-LEAK"
+KEY = "FAKE-SECRET-DO-NOT-LEAK"
 RESULT_RE = re.compile(
     r"^BOOTSTRAP_RESULT status=(ok|failed) step=\S+ flavor=\S+ host=\S+ "
     r"tailscale=(up|login-needed|skipped) op=(ok|missing) alerts=(ok|pending)$"
