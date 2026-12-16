@@ -1139,6 +1139,39 @@ class MacBookProRegistration(unittest.TestCase):
         self.assertFalse(set(host) & set(context.entries("brew", shared=True)))
         self.assertNotIn("cask:ngrok", context.entries("brew"))
 
+    # Registering the host as personal switched it away from legacy without the
+    # migrate() step, so every legacy-only entry must live in the overlay.
+    LEGACY_EXCLUSIONS = {"cask:ngrok"}  # PackageExcludes_MacBookPro.json
+
+    def test_personal_set_keeps_every_legacy_declaration(self):
+        directory = ROOT / "dot_private"
+        legacy = {}
+        for name in ("Brewfile_macos", "Brewfile_personal", "Brewfile_MacBookPro"):
+            legacy.update(layers.parse_entries(directory / name, "brew"))
+        for identity in self.LEGACY_EXCLUSIONS:
+            legacy.pop(identity, None)
+        personal = layers.Context(
+            ROOT, "mac-personal", "personal", "MacBookPro", True, "host"
+        ).entries("brew")
+        missing = sorted(set(legacy) - set(personal))
+        self.assertEqual(missing, [])
+        for identity, line in legacy.items():
+            self.assertEqual(personal[identity], line, identity)
+
+    def test_migrate_to_personal_loses_nothing(self):
+        legacy = layers.Context(ROOT, "mac-personal", "legacy", "MacBookPro", True, "host")
+        report = layers.migrate(legacy, "personal", write=False)
+        brew = report["managers"]["brew"]
+        self.assertEqual(brew["removed"], [])
+        host = layers.parse_entries(legacy.directory / "Brewfile_MacBookPro", "brew")
+        self.assertEqual(brew["preserved"], len(host))
+
+    def test_retired_agent_stacks_stay_out_of_the_overlay(self):
+        host = layers.parse_entries(ROOT / "dot_private/Brewfile_MacBookPro", "brew")
+        for identity in host:
+            for retired in ("orca", "cursor-agent", "happy"):
+                self.assertNotIn(retired, identity.lower())
+
 
 if __name__ == "__main__":
     unittest.main()
