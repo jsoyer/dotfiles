@@ -7,7 +7,25 @@ never prompts, so an orchestrator (`pct exec`, `ssh`) can drive it.
 
 It depends on `agent-host-setup --paseo --agent <name>` and `paseo-setup --provider <id>`.
 
-## The 4-step flow
+## Create a container in one command
+
+`paseo-ct-new` (`~/.local/bin`, any tailnet machine) runs the whole flow below up to the secret-needing doors:
+
+```bash
+paseo-ct-new paseo-claude-1 --flavor claude --pve pve1 --ssh-key ~/.ssh/id_ed25519.pub --ref <tag|sha>
+```
+
+- **Where it runs**: if `pct` exists locally the machine is the Proxmox host and everything runs locally (`sudo -n` when not root). Otherwise it drives `--pve <host>` (or `PASEO_PVE_HOST`) over SSH as `--pve-user` (default `root`; not root means `sudo -n`). Neither: exit 3.
+- **Steps**: preflight (flavor, hostname, free CT id, template) then `pct create` (unprivileged, `nesting=1`, `/dev/net/tun` lines appended once, `onboot`), start, day 0 (`pct-bootstrap` when installed on the host, else the repo copy at `--ref`), Tailscale key, day 1 (this script, copied into the CT and run as the admin user). Re-running the same command resumes the existing CT of that name.
+- **Tailscale key, first available wins**: `--ts-authkey-stdin` or `TS_AUTHKEY`; else a one-time key (not reusable, preauthorized, 1 h, tag `--ts-tag`, default `tag:paseo-ct`) minted through the Tailscale OAuth client stored in `op://Infra/Tailscale OAuth/{client-id,client-secret}` (read with `secret-read`; the client needs the `auth_keys` scope and the tag); else none and the bootstrap prints the login URL (`tailscale=login-needed`). The key goes to the CT on stdin only, never in an argument, the output or a log.
+- **Manual doors** (printed, never run): fleet inventory entry, `connect-enroll --server satanas --url <connect url> <host>` (needs an admin 1Password sign-in), the agent login, `bin/register-hosts.sh`. After the enroll, re-run with `--post-enroll` (or by hand `dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test` in the CT).
+- **Output**: logs on stderr, one stdout line `PASEO_CT_RESULT status=ok|failed step=<1-6> ctid=<id> name=<n> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..>`. Exit `0` ok, `2` usage, `3` prerequisite (no `pct`/`--pve`, no template, bootstrap exit 3), `4` a step failed (resume by re-running). `--dry-run` prints every command, changes nothing.
+
+Options: `--ctid --template --storage --cores --memory --disk --bridge --user --ssh-key --ts-tag --ts-oauth-item --ref --repo --connect-url` (see `paseo-ct-new --help`). Without `--ref` the script and `pct-bootstrap` come from the local checkout when run inside the repo, else from `main` (unpinned, warned).
+
+The manual alternative is the 4-step flow below.
+
+## The 4-step flow (manual alternative)
 
 1. **Day 0, on the Proxmox host**: `pct-bootstrap <ctid> --user <admin>` creates the admin user
    with passwordless sudo and disables root SSH.

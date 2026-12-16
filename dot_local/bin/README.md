@@ -1573,6 +1573,17 @@ Inspect layered package selections and previews without installing anything (Win
 
 Native `pacman` wrapper that tracks package layers and machine-local manifest sync via `package_layers.py`.
 
+### paseo-ct-new
+
+Create a Paseo container (Proxmox LXC) end to end from any tailnet machine: `pct create`, day 0
+(`pct-bootstrap`), a one-time Tailscale key, day 1 (`scripts/bootstrap-paseo-ct.sh`). Runs locally when
+`pct` exists, else over SSH (`--pve <host>`). Idempotent by name; the key travels on stdin only.
+See [docs/PASEO_CT_BOOTSTRAP.md](../../docs/PASEO_CT_BOOTSTRAP.md).
+
+```bash
+paseo-ct-new paseo-claude-1 --flavor claude --pve pve1 --ssh-key ~/.ssh/id_ed25519.pub [--dry-run]
+```
+
 ### paseo-hub
 
 Link, inspect, or disconnect this machine's Paseo daemon from a Paseo Hub (`status`, `connect`, `disconnect`).
