@@ -239,7 +239,7 @@ check_os_updates() {
                 fi
             fi
             ;;
-        rpi|debian|ubuntu-server|ubuntu-desktop)
+        rpi|debian|debian-server|ubuntu-server|ubuntu-desktop)
             if command -v apt &>/dev/null; then
                 log_info "Checking for apt updates..."
                 sudo apt update -qq 2>/dev/null

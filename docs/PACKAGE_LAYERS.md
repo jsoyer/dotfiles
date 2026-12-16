@@ -20,6 +20,11 @@ are explicitly marked as compatibility mode.
 Saved `machine_profile = "rpi/debian"` values are accepted as `rpi` by installers
 and wrappers. Reinitialization writes the canonical `rpi` value without changing
 the package scope; editing existing machines' configuration is unnecessary.
+
+`debian-server` (Paseo containers on Debian) is a server profile parallel to
+`ubuntu-server`: it reuses the same apt/brew files (no copies) and is only ever
+seeded in the config (by `scripts/bootstrap-paseo-ct.sh`), never prompted or
+auto-detected. `debian` is unchanged.
 Linux profiles include Alpine and Arch containers. Their package base is kept
 small and uses `apk` or `pacman`; FreeBSD uses `pkg`. The machine registry also
 records whether a Linux selection is a host or container. Alpine is detected

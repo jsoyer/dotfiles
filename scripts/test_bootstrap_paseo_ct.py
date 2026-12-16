@@ -205,7 +205,7 @@ class Bootstrap(unittest.TestCase):
 
     # --- profile + config -------------------------------------------------------
     def test_ubuntu_and_debian_profiles(self):
-        for ident, profile in (("ubuntu", "ubuntu-server"), ("debian", "debian")):
+        for ident, profile in (("ubuntu", "ubuntu-server"), ("debian", "debian-server")):
             with self.subTest(ident):
                 self.set_os(ident)
                 cfg = self.home / ".config/chezmoi/chezmoi.toml"

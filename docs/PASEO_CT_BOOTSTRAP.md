@@ -1,6 +1,6 @@
 # Paseo container runbook (create, adopt, bootstrap, verify)
 
-A Paseo container is a Debian or Ubuntu Proxmox LXC running one agent CLI (the "flavor") and the
+A Paseo container is a Debian or Ubuntu Proxmox LXC (machine profile `debian-server` or `ubuntu-server`) running one agent CLI (the "flavor") and the
 Paseo daemon. Two scripts do the work, both idempotent, resumable and non-interactive:
 
 - `paseo-ct-new` (`~/.local/bin`): runs on any tailnet machine, drives Proxmox (`pct`), then the day-1 script.

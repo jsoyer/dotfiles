@@ -57,6 +57,13 @@ The profile determines:
 | **ubuntu-desktop** | Ubuntu, hostname not `ubuntu-server*` | apt + Linuxbrew | Catppuccin Mocha | Hybrid (native apt) |
 | **ubuntu-server** | Ubuntu, hostname matches `ubuntu-server*` | apt | Snazzy | None (SSH-friendly) |
 
+### Debian Profiles
+
+| Profile | Detection | Package Manager | Theme | GUI Support |
+|---|---|---|---|---|
+| **debian** | Debian (or Debian-like) host, existing machines | apt | Snazzy | None |
+| **debian-server** | Seeded config only (`machine_profile = "debian-server"`, e.g. by `bootstrap-paseo-ct.sh`); never prompted or auto-detected | apt (same files as `ubuntu-server`) | Snazzy | None (SSH-friendly) |
+
 ### Fedora Profiles
 
 | Profile | Detection | Package Manager | Theme | GUI Support |
