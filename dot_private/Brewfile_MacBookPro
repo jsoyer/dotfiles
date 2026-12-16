@@ -469,7 +469,6 @@ cask "douglasdemoura/tap/chroncal", trusted: true
 cask "codex-app"
 cask "elgato-camera-hub"
 cask "elgato-stream-deck"
-cask "fluidvoice"
 cask "granola"
 cask "grok-bot"
 cask "grok-build"
