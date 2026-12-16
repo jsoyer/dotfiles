@@ -917,9 +917,11 @@ or brew, as on the Raspberry Pis).
 `/home` on SELinux hosts, so the unit runs `/usr/local/bin/agents-update`, a
 ~5-line POSIX `sh` launcher that checks `<home>/.local/bin/agents-update` is
 executable (otherwise: message on stderr, exit 127, so the alert path fires),
-refuses to run it as root when it is not root-owned (exit 126: root maintenance
-goes through `sudo ~/.local/bin/agents-update --install-timer ...`, which runs the
-script itself, not the launcher) and
+refuses to run at all as root (exit 126; the unit runs as `User=`, so root has no
+reason to start it: root maintenance goes through
+`sudo ~/.local/bin/agents-update --install-timer ...`, which runs the script
+itself, not the launcher; that installer is already root running a user-owned
+script, so the hook copy below does not widen that trust) and
 runs `exec /usr/bin/env bash <that script> "$@"` (same `/usr/bin/env` trick as
 `paseo-setup`). A `chezmoi update` therefore refreshes what the timer runs; hosts
 without chezmoi must copy the script to `~/.local/bin/agents-update` themselves.

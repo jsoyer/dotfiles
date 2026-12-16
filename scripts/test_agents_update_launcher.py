@@ -67,7 +67,7 @@ class Launcher(unittest.TestCase):
         self.assertIn("t='%s'" % self.target, text)
         self.assertIn('exec /usr/bin/env bash "$t" "$@"', text)
         self.assertIn("exit 126", text)
-        self.assertIn('stat -c %u "$t"', text)
+        self.assertNotIn("stat ", text)  # no path-based owner check, root is refused outright
         self.assertLess(len(text), 500)
         self.assertTrue(os.access(str(self.dest), os.X_OK))
 
@@ -95,13 +95,13 @@ class Launcher(unittest.TestCase):
         stub(d / "id", "echo %s\n" % uid)
         return {"PATH": "%s:/usr/bin:/bin" % d}
 
-    def test_root_refuses_a_user_owned_target(self):
+    def test_root_is_refused_outright(self):
         self.install()
         stub(self.target, "echo ran\n")
         r = subprocess.run([str(self.dest)], capture_output=True, text=True,
                            env=self.fake_id(0))
         self.assertEqual(r.returncode, 126, r.stdout + r.stderr)
-        self.assertIn("refusing to run the user-owned", r.stderr)
+        self.assertIn("must not run as root", r.stderr)
         self.assertNotIn("ran", r.stdout)
 
     def test_non_root_uid_runs_normally(self):
