@@ -366,7 +366,7 @@ sysup() {
       ;;
     linux)
       case "${MACHINE_PROFILE:-}" in
-        rpi|ubuntu-desktop|ubuntu-server|debian)
+        rpi|ubuntu-desktop|ubuntu-server|debian|debian-server)
           echo "📦 Updating apt packages..."
           # --force-confdef/--force-confold: never ask about a modified conffile
           # (the new one is kept next to it as .dpkg-dist and reported).

@@ -95,7 +95,7 @@ set -gx KUBECONFIG $HOME/.kube/config
 # ============================================================================
 # Theme selection (Catppuccin Mocha for desktop, Snazzy for servers)
 # ============================================================================
-{{- $snazzy_profiles := list "rpi" "fedora-server" "fedora-atomic" "toolbox" "ubuntu-server" "debian" "arch-server" }}
+{{- $snazzy_profiles := list "rpi" "fedora-server" "fedora-atomic" "toolbox" "ubuntu-server" "debian" "debian-server" "arch-server" }}
 set -l _use_snazzy {{ if has .machine_profile $snazzy_profiles }}true{{ else }}false{{ end }}
 
 # ============================================================================

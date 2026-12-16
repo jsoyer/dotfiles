@@ -42,6 +42,7 @@ CONNECT = [
     "fedora-atomic",
     "rpi",
     "debian",
+    "debian-server",
     "ubuntu-server",
     "fedora-server",
     "arch-server",

@@ -84,6 +84,7 @@ NATIVE_WRAPPER = {
     "ubuntu-desktop": "aptw",
     "ubuntu-server": "aptw",
     "debian": "aptw",
+    "debian-server": "aptw",
     "rpi": "aptw",
     "fedora-desktop": "dnfw",
     "fedora-server": "dnfw",

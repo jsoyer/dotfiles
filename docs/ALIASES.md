@@ -646,6 +646,7 @@ Aliases and functions conditionally activate based on `$MACHINE_PROFILE`:
 | `ubuntu-desktop` | Linux (Ubuntu) | Ubuntu desktop |
 | `ubuntu-server` | Linux (Ubuntu) | Ubuntu server |
 | `debian` | Linux (Debian) | Debian-based |
+| `debian-server` | Linux (Debian) | Debian server (Paseo containers), mirrors `ubuntu-server` |
 | `rpi` | Linux (Raspberry Pi) | Raspberry Pi (any OS) |
 | `windows` | Windows | Windows (Scoop) |
 

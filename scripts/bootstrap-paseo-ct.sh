@@ -2,7 +2,8 @@
 #
 # bootstrap-paseo-ct.sh — Day-1 bootstrap of a Paseo container (Proxmox LXC,
 # Debian or Ubuntu), run as the admin user created by `pct-bootstrap`.
-# Idempotent, resumable, never interactive.
+# Idempotent, resumable, never interactive. Writes machine_profile
+# `debian-server` on Debian and `ubuntu-server` on Ubuntu.
 #
 #   curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<ref>/scripts/bootstrap-paseo-ct.sh \
 #     | bash -s -- --flavor claude
@@ -116,7 +117,7 @@ STEP="prereq"
 OS_ID="$(. "$OS_RELEASE"; echo "${ID:-}")"
 case "$OS_ID" in
   ubuntu) PROFILE="ubuntu-server" ;;
-  debian) PROFILE="debian" ;;
+  debian) PROFILE="debian-server" ;;
   *) fail 3 "unsupported OS '$OS_ID' (Debian or Ubuntu only)" ;;
 esac
 have apt-get || fail 3 "apt-get not found (Debian or Ubuntu only)"

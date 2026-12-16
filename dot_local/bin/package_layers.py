@@ -704,6 +704,7 @@ def configure_machine(
         "ubuntu-desktop": "Linux — Ubuntu desktop",
         "ubuntu-server": "Linux — Ubuntu server",
         "debian": "Linux — Debian",
+        "debian-server": "Linux — Debian server",
         "rpi": "Linux — Raspberry Pi / Debian",
         "fedora-desktop": "Linux — Fedora desktop",
         "fedora-server": "Linux — Fedora server",

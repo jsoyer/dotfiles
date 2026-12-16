@@ -199,7 +199,7 @@ export KUBECONFIG="${HOME}/.kube/config"
 # ============================================================================
 # FZF theme — Catppuccin Mocha for macOS/desktop, Snazzy for servers
 case "${MACHINE_PROFILE:-}" in
-  rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian)
+  rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian|debian-server)
     export FZF_DEFAULT_OPTS=" \
 --color=bg+:#3a3d4d,bg:#282a36,spinner:#ff5c57,hl:#57c7ff \
 --color=fg:#eff0eb,header:#57c7ff,info:#ff6ac1,pointer:#ff5c57 \
@@ -224,7 +224,7 @@ fi
 # Bat theme
 # ============================================================================
 case "${MACHINE_PROFILE:-}" in
-  rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian)
+  rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian|debian-server)
     export BAT_THEME="ansi"
     ;;
   *)
@@ -238,7 +238,7 @@ esac
 if (( $+commands[vivid] )); then
   local _vivid_theme
   case "${MACHINE_PROFILE:-}" in
-    rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian) _vivid_theme="snazzy" ;;
+    rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian|debian-server) _vivid_theme="snazzy" ;;
     *) _vivid_theme="catppuccin-mocha" ;;
   esac
   local _vivid_cache="${HOME}/.cache/vivid/ls-colors-${_vivid_theme}.txt"

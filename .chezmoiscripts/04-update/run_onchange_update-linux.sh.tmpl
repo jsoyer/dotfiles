@@ -1,7 +1,7 @@
 {{- if and (eq .chezmoi.os "linux") (eq (includeTemplate "can-sudo" .) "true") -}}
 {{- $mp             := includeTemplate "machine-profile" . -}}
 {{- $isRPi          := eq $mp "rpi" -}}
-{{- $isUbuntu       := or (eq $mp "ubuntu-server") (eq $mp "ubuntu-desktop") -}}
+{{- $isUbuntu       := or (eq $mp "ubuntu-server") (eq $mp "debian-server") (eq $mp "ubuntu-desktop") -}}
 {{- $isFedoraAtomic := eq $mp "fedora-atomic" -}}
 {{- $isFedora       := or (eq $mp "fedora-desktop") (eq $mp "fedora-server") -}}
 {{- $isArch         := or (eq $mp "arch-desktop") (eq $mp "arch-server") -}}

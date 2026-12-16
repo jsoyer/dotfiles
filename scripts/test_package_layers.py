@@ -987,6 +987,68 @@ FORCED_MAC_TWINS = {
 }
 
 
+class DebianServerProfile(unittest.TestCase):
+    """debian-server mirrors ubuntu-server; debian keeps its own legacy files."""
+
+    def names(self, mp, usage, manager="apt", host="zz-host"):
+        context = layers.Context(ROOT, mp, usage, host)
+        return {k.split(":", 1)[-1] for k in context.entries(manager)}
+
+    def test_is_a_valid_linux_profile_with_the_ubuntu_server_package_set(self):
+        self.assertIn("debian-server", CATALOG["profiles"])
+        self.assertEqual(CATALOG["profiles"]["debian-server"]["os"], "linux")
+        for usage in ("base", "server", "legacy"):
+            for manager in ("apt", "brew"):
+                with self.subTest(usage=usage, manager=manager):
+                    self.assertEqual(
+                        self.names("debian-server", usage, manager),
+                        self.names("ubuntu-server", usage, manager),
+                    )
+
+    def test_server_set_has_vim_and_no_neovim_or_fontconfig(self):
+        for usage in ("base", "server"):
+            names = self.names("debian-server", usage)
+            self.assertIn("vim", names)
+            self.assertNotIn("neovim", names)
+            self.assertNotIn("fontconfig", names)
+
+    def test_debian_profile_is_unchanged(self):
+        expected = {
+            "base": ["Aptfile_base"],
+            "legacy": ["Aptfile_debian"],
+            "personal": ["Aptfile_usage_personal"],
+            "professional": ["Aptfile_usage_professional"],
+            "server": ["Aptfile_usage_server"],
+        }
+        self.assertEqual(CATALOG["profiles"]["debian"]["managers"]["apt"], expected)
+        self.assertNotIn("debian", CATALOG["profile_aliases"])
+        machines = json.loads(
+            (ROOT / "dot_private/package-machines.json").read_text(encoding="utf-8")
+        )["machines"]
+        self.assertTrue(
+            all(m["machine_profile"] != "debian-server" for m in machines.values())
+        )
+
+    def test_registered_debian_server_host_is_accepted(self):
+        context = layers.Context(ROOT, "debian-server", "server", "ct-paseo", True, "host")
+        self.assertEqual(context.machine_profile, "debian-server")
+        self.assertIn("vim", {k.split(":", 1)[-1] for k in context.entries("apt")})
+
+    def test_template_lists_treat_it_as_a_server(self):
+        toml = (ROOT / ".chezmoi.toml.tmpl").read_text(encoding="utf-8")
+        self.assertNotIn("debian-server", toml.split("promptStringOnce")[0])
+        for rel in (
+            "dot_zsh/00-env.zsh.tmpl",
+            "dot_bash/00-env.bash.tmpl",
+            "dot_config/private_fish/config.fish.tmpl",
+            "dot_local/bin/executable_sysup",
+            "dot_local/bin/executable_breww",
+            ".chezmoitemplates/install-layered-linux",
+        ):
+            with self.subTest(rel):
+                self.assertIn("debian-server", (ROOT / rel).read_text(encoding="utf-8"))
+
+
 class ForcedMacMigration(unittest.TestCase):
     """Decision D31: two Macs registered before their first report, under both
     candidate short hostnames (only one is real; the other never matches)."""
