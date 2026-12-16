@@ -1104,5 +1104,41 @@ class ForcedMacMigration(unittest.TestCase):
                 self.assertNotIn(f"Brewfile_{name}", files)
 
 
+class MacBookProRegistration(unittest.TestCase):
+    """The personal MacBook Pro 14 (short hostname MacBookPro) is personal and
+    its overlay file name matches the host key so that it is actually applied."""
+
+    def test_registered_personal_under_its_short_hostname(self):
+        machines = json.loads(
+            (ROOT / "dot_private/package-machines.json").read_text(encoding="utf-8")
+        )["machines"]
+        self.assertEqual(
+            machines["MacBookPro"],
+            {
+                "machine_profile": "mac-personal",
+                "package_profile": "personal",
+                "target_kind": "host",
+            },
+        )
+
+    def test_overlay_is_selected_last_and_old_name_is_gone(self):
+        context = layers.Context(ROOT, "mac-personal", "personal", "MacBookPro", True, "host")
+        self.assertEqual(
+            context.selection("brew")["files"],
+            ["Brewfile_macos", "Brewfile_package_tools", "Brewfile_usage_personal",
+             "Brewfile_MacBookPro"],
+        )
+        self.assertFalse(
+            (ROOT / "dot_private/Brewfile_Jerome-Soyers-MacBook-Pro-14").exists()
+        )
+
+    def test_overlay_adds_host_extras_without_duplicating_shared_layers(self):
+        context = layers.Context(ROOT, "mac-personal", "personal", "MacBookPro", True, "host")
+        host = layers.parse_entries(context.directory / "Brewfile_MacBookPro", "brew")
+        self.assertIn("cask:logitune", host)
+        self.assertFalse(set(host) & set(context.entries("brew", shared=True)))
+        self.assertNotIn("cask:ngrok", context.entries("brew"))
+
+
 if __name__ == "__main__":
     unittest.main()
