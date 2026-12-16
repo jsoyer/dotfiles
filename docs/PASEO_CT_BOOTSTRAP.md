@@ -59,7 +59,7 @@ Do the prerequisites of section 2 by hand, then run the one-liner of the table a
 | Debian or Ubuntu with apt and systemd | `pct exec <id> -- sh -c '. /etc/os-release; echo $ID; command -v apt-get systemctl'` | other OS: unsupported (exit 3) |
 | Non-root admin user with passwordless sudo | `pct exec <id> -- su - <user> -c 'sudo -n true && echo ok'` | `pct-bootstrap <id> --user <user>` (or `paseo-ct-new` does it) |
 | `/dev/net/tun` in the CT | `pct exec <id> -- test -c /dev/net/tun && echo ok` | add to `/etc/pve/lxc/<id>.conf`, then `pct reboot <id>`:<br>`lxc.cgroup2.devices.allow: c 10:200 rwm`<br>`lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file` |
-| Nesting (systemd services) | `pct config <id> \| grep features` | `pct set <id> --features nesting=1`, reboot |
+| Nesting (systemd services) | `pct config <id> \| grep features` | set automatically on an existing CT (flags merged); by hand: `pct set <id> --features nesting=1`, reboot |
 | Unprivileged CT | `pct config <id> \| grep unprivileged` | informational: privileged CTs are not checked by the scripts |
 | DNS and network | `pct exec <id> -- getent hosts github.com` | `pct set <id> --nameserver <ip>`; with Tailscale MagicDNS on the host, `pct-bootstrap` switches systemd-resolved to its stub when names do not resolve |
 | Tailscale ACL | from the CT after joining: `curl -skI https://satanas.tail79ff1.ts.net:8443 \| head -1` | the ACL must let the CT reach `satanas:8443` (Connect) |

@@ -21,7 +21,11 @@
 #                        (default: newest debian-13 / ubuntu-24.04 in `pveam list local`)
 #   --storage S --cores N --memory MB --disk GB --bridge B
 #                        defaults: local-lvm, 2, 2048, 16, vmbr0 (DHCP, no VLAN)
-#   --user NAME          admin user in the CT (default agent)
+#   --adopt              the CT must already exist (by hostname): not found => exit 3 with the closest
+#                        names. Without --user, the one existing admin user (uid >= 1000, sudo group
+#                        or NOPASSWD) is used; none or several => exit 2 asking for --user.
+#                        Without --adopt a missing CT is created, with a loud log.
+#   --user NAME          admin user in the CT (default agent; with --adopt: detected)
 #   --ssh-key FILE       public key for that user (repeatable)
 #   --ts-authkey-stdin   read the Tailscale auth key from the first stdin line (or env TS_AUTHKEY)
 #   --ts-tag TAG         tag of the one-time key made via OAuth (default tag:paseo-ct)
@@ -44,7 +48,7 @@ set -euo pipefail
 FLAVORS="claude codex copilot grok pi omp agy opencode cline gemini vibe"
 NAME=""; FLAVOR=""; PVE="${PASEO_PVE_HOST:-}"; PVE_USER="root"; CTID=""; TEMPLATE=""
 STORAGE="local-lvm"; CORES=2; MEMORY=2048; DISK=16; BRIDGE="vmbr0"
-ADMIN="agent"; KEY_FILES=(); KEY_STDIN=0; TS_TAG="tag:paseo-ct"
+ADMIN="agent"; USER_GIVEN=0; ADOPT=0; KEY_FILES=(); KEY_STDIN=0; TS_TAG="tag:paseo-ct"
 OAUTH_ITEM="${PASEO_TS_OAUTH_ITEM:-Tailscale OAuth}"
 REF=""; REPO="jsoyer/dotfiles"; CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
 POST_ENROLL=0; DRY_RUN=0
@@ -103,7 +107,8 @@ while [[ $# -gt 0 ]]; do
     --memory) need "$@"; MEMORY="$2"; shift ;;
     --disk) need "$@"; DISK="$2"; shift ;;
     --bridge) need "$@"; BRIDGE="$2"; shift ;;
-    --user) need "$@"; ADMIN="$2"; shift ;;
+    --user) need "$@"; ADMIN="$2"; USER_GIVEN=1; shift ;;
+    --adopt) ADOPT=1 ;;
     --ssh-key) need "$@"; KEY_FILES+=("$2"); shift ;;
     --ts-authkey-stdin) KEY_STDIN=1 ;;
     --ts-tag) need "$@"; TS_TAG="$2"; shift ;;
@@ -164,13 +169,24 @@ fi
 unset TS_AUTHKEY
 
 LIST="$(P pct list)" || fail 3 "cannot run 'pct list' on the Proxmox host (access, sudo -n, or not a PVE node)"
-EXISTING="$(printf '%s\n' "$LIST" | awk -v n="$NAME" 'NR>1 && $NF==n {print $1; exit}')"
+MATCHES="$(printf '%s\n' "$LIST" | awk -v n="$NAME" 'NR>1 && $NF==n {print $1}')"
+NMATCH="$(printf '%s' "$MATCHES" | grep -c . || true)"
+EXISTING=""
+if (( NMATCH > 1 )); then
+  if [[ -n "$CTID" ]] && printf '%s\n' "$MATCHES" | awk -v i="$CTID" '$1==i {f=1} END {exit !f}'; then EXISTING="$CTID"
+  else fail 3 "$NMATCH CTs are named $NAME (ids: $(printf '%s' "$MATCHES" | tr '\n' ' ')): pass --ctid <id> to pick one"; fi
+elif (( NMATCH == 1 )); then EXISTING="$MATCHES"; fi
 RESUME=0
 if [[ -n "$EXISTING" ]]; then
   [[ -z "$CTID" || "$CTID" == "$EXISTING" ]] || fail 3 "a CT named $NAME already exists with id $EXISTING (not $CTID)"
   CTID="$EXISTING"; RESUME=1
   log "CT $NAME exists (id $CTID): resuming instead of creating"
 else
+  if (( ADOPT )); then
+    near="$(printf '%s\n' "$LIST" | awk -v n="$NAME" 'NR>1 && ($NF ~ substr(n,1,5) || index(n,$NF) || index($NF,n)) {printf "%s(%s) ", $NF, $1}')"
+    [[ -n "$near" ]] || near="$(printf '%s\n' "$LIST" | awk 'NR>1 {printf "%s(%s) ", $NF, $1}')"
+    fail 3 "--adopt: no CT named $NAME. Closest hostnames: ${near:-none}. Use without --adopt to create it"
+  fi
   if [[ -z "$CTID" ]]; then
     CTID="$(P pvesh get /cluster/nextid 2>/dev/null | tr -dc '0-9' || true)"
     if [[ -z "$CTID" ]]; then
@@ -187,6 +203,7 @@ else
   fi
   [[ "$TEMPLATE" =~ ^[A-Za-z0-9._:/+-]+$ ]] || fail 2 "invalid --template"
 fi
+(( RESUME )) || log "WARNING: no CT named $NAME: creating a NEW one (id $CTID)"
 log "plan: ctid=$CTID name=$NAME flavor=$FLAVOR${TEMPLATE:+ template=$TEMPLATE}"
 
 # --- helpers needing the Proxmox side ---------------------------------------------------------
@@ -236,9 +253,27 @@ for line in 'lxc.cgroup2.devices.allow: c 10:200 rwm' 'lxc.mount.entry: /dev/net
   fi
 done
 
+FEAT_CHANGED=0
+if (( RESUME )); then
+  feats="$(P pct config "$CTID" 2>/dev/null | sed -n 's/^features: *//p' || true)"
+  case ",$feats," in
+    *,nesting=1,*) ;;
+    *)
+      merged=""
+      IFS=, read -ra parts <<< "$feats"
+      for part in ${parts[@]+"${parts[@]}"}; do
+        case "$part" in nesting=*|"") ;; *) merged="$merged$part," ;; esac
+      done
+      merged="${merged}nesting=1"
+      log "nesting=1 missing on CT $CTID (features: ${feats:-none}): setting $merged"
+      M pct set "$CTID" --features "$merged" >&2 || fail 4 "pct set --features failed"
+      FEAT_CHANGED=1 ;;
+  esac
+fi
+
 STATUS="$(P pct status "$CTID" 2>/dev/null || true)"
 if [[ "$STATUS" == *running* ]]; then
-  if (( TUN_ADDED && RESUME )); then M pct reboot "$CTID" >&2 || fail 4 "pct reboot failed"; fi
+  if (( (TUN_ADDED || FEAT_CHANGED) && RESUME )); then M pct reboot "$CTID" >&2 || fail 4 "pct reboot failed"; fi
 else
   M pct start "$CTID" >&2 || fail 4 "pct start failed"
 fi
@@ -253,6 +288,25 @@ fi
 
 # --- 3. day 0 (pct-bootstrap) -----------------------------------------------------------------
 STEP=3
+if (( ADOPT && ! USER_GIVEN )); then
+  cands=""; ncand=0
+  if pw="$(P pct exec "$CTID" -- getent passwd 2>/dev/null)"; then
+    while IFS=: read -r u _ uid _ _ _ sh; do
+      [[ "$uid" =~ ^[0-9]+$ ]] && (( uid >= 1000 && uid < 60000 )) || continue
+      case "$sh" in */nologin|*/false) continue ;; esac
+      chk="$(P pct exec "$CTID" -- sh -c 'id -nG "$1"; sudo -n -l -U "$1" 2>/dev/null' sh "$u" </dev/null 2>/dev/null || true)"
+      first="${chk%%$'\n'*}"
+      case " $first " in *" sudo "*|*" wheel "*) ;; *) [[ "$chk" == *NOPASSWD* ]] || continue ;; esac
+      cands="$cands$u "; ncand=$((ncand+1)); ADMIN="$u"
+    done <<< "$pw"
+    (( ncand == 1 )) || fail 2 "--adopt: cannot pick the admin user of CT $CTID ($ncand candidates: ${cands:-none}). Pass --user <name>"
+    log "adopt: using the existing admin user '$ADMIN'"
+  elif (( DRY_RUN )); then
+    ADMIN="<admin: detected once the CT runs>"; log "dry run: admin user detected after the CT is started"
+  else
+    fail 4 "cannot list the users of CT $CTID"
+  fi
+fi
 BOOT_ARGS=("$CTID" --user "$ADMIN" --no-postfix)
 if (( DRY_RUN )); then
   for f in ${KEY_FILES[@]+"${KEY_FILES[@]}"}; do BOOT_ARGS+=(--ssh-key "<remote copy of $f>"); done

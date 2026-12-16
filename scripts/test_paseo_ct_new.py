@@ -44,9 +44,16 @@ case "$1" in
     echo "$id stopped $name" >> "$cts" ;;
   start) sed -i "s/^$2 stopped/$2 running/" "$cts" ;;
   reboot) ;;
+  config)
+    if [ -f "$FAKE_ROOT/features" ]; then cat "$FAKE_ROOT/features"; else echo "features: nesting=1"; fi ;;
+  set) echo "$4" > "$FAKE_ROOT/features-set"; echo "features: $4" > "$FAKE_ROOT/features" ;;
   exec)
     shift 2; [ "$1" = -- ] && shift
     case "$*" in
+      *"getent passwd"*) cat "$FAKE_ROOT/passwd" 2>/dev/null ;;
+      *"id -nG"*)
+        u="${!#}"; cat "$FAKE_ROOT/groups.$u" 2>/dev/null || echo users
+        [ -f "$FAKE_ROOT/nopasswd.$u" ] && echo "    (ALL) NOPASSWD: ALL"; true ;;
       *"bash /var/tmp/paseo-bs."*)
         cat > "$FAKE_ROOT/ct-stdin"
         echo "log line on stdout of the CT"
@@ -330,6 +337,100 @@ class PaseoCtNew(unittest.TestCase):
     def test_unexpected_staged_path_fails(self):
         r = self.run_script("web1", "--flavor", "claude", env={"FAKE_STAGE_PATH": "/tmp/evil.sh"})
         self.assertEqual(r.returncode, 4)
+
+    # --- existing CT: nesting, --adopt, duplicates, user detection ------------------
+    def existing(self, *extra):
+        (self.tmp / "cts").write_text("111 running  web1\n" + "".join(extra))
+
+    def test_existing_ct_without_nesting_gets_it_merged_and_rebooted_once(self):
+        self.existing()
+        (self.tmp / "features").write_text("features: keyctl=1,fuse=1\n")
+        r = self.run_script("web1", "--flavor", "claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.tmp / "features-set").read_text().strip(), "keyctl=1,fuse=1,nesting=1")
+        self.assertEqual(self.calls().splitlines().count("pct reboot 111"), 1)
+
+    def test_existing_ct_with_nesting_and_tun_is_left_alone(self):
+        self.existing()
+        (self.conf / "111.conf").write_text(
+            "lxc.cgroup2.devices.allow: c 10:200 rwm\n"
+            "lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file\n")
+        r = self.run_script("web1", "--flavor", "claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("pct set", self.calls())
+        self.assertNotIn("pct reboot", self.calls())
+
+    def test_adopt_missing_ct_lists_closest_names(self):
+        self.existing("112 stopped  web2\n", "113 stopped  db\n")
+        r = self.run_script("web9", "--flavor", "claude", "--adopt")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("no CT named web9", r.stderr)
+        self.assertIn("web1(111)", r.stderr)
+        self.assertIn("without --adopt", r.stderr)
+        self.assertNotIn("pct create", self.calls())
+
+    def test_without_adopt_creating_a_new_ct_is_logged_loudly(self):
+        r = self.run_script("web1", "--flavor", "claude")
+        self.assertIn("no CT named web1: creating a NEW one (id 105)", r.stderr)
+
+    def test_duplicate_hostname_always_exit_3(self):
+        self.existing("112 stopped  web1\n")
+        for extra in ([], ["--adopt"]):
+            r = self.run_script("web1", "--flavor", "claude", *extra)
+            self.assertEqual(r.returncode, 3)
+            self.assertIn("111", r.stderr)
+            self.assertIn("112", r.stderr)
+            self.assertIn("--ctid", r.stderr)
+        self.assertNotIn("pct create", self.calls())
+
+    def test_adopt_detects_the_single_admin_user(self):
+        self.existing()
+        (self.tmp / "passwd").write_text(
+            "root:x:0:0::/root:/bin/bash\nalice:x:1000:1000::/home/alice:/bin/bash\n"
+            "bob:x:1001:1001::/home/bob:/bin/bash\nnobody:x:65534:65534::/:/usr/sbin/nologin\n")
+        (self.tmp / "groups.alice").write_text("alice sudo\n")
+        r = self.run_script("web1", "--flavor", "claude", "--adopt")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("using the existing admin user 'alice'", r.stderr)
+        self.assertIn("pct-bootstrap 111 --user alice", self.calls())
+        self.assertIn("-u alice bash /var/tmp/paseo-bs.", self.calls())
+        self.assertNotIn("--user agent", self.calls())
+
+    def test_adopt_detects_nopasswd_sudo_user(self):
+        self.existing()
+        (self.tmp / "passwd").write_text("carol:x:1000:1000::/home/carol:/bin/bash\n")
+        (self.tmp / "nopasswd.carol").write_text("")
+        r = self.run_script("web1", "--flavor", "claude", "--adopt")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("pct-bootstrap 111 --user carol", self.calls())
+
+    def test_adopt_with_several_or_no_admin_exits_2(self):
+        self.existing()
+        (self.tmp / "passwd").write_text("a:x:1000:1000::/h:/bin/bash\nb:x:1001:1001::/h:/bin/bash\n")
+        (self.tmp / "groups.a").write_text("a sudo\n")
+        (self.tmp / "groups.b").write_text("b wheel\n")
+        r = self.run_script("web1", "--flavor", "claude", "--adopt")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("2 candidates: a b", r.stderr)
+        self.assertIn("--user", r.stderr)
+        (self.tmp / "passwd").write_text("a:x:1000:1000::/h:/bin/bash\n")
+        (self.tmp / "groups.a").write_text("a users\n")
+        r = self.run_script("web1", "--flavor", "claude", "--adopt")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("0 candidates", r.stderr)
+        self.assertNotIn("pct-bootstrap", self.calls())
+
+    def test_adopt_with_explicit_user_skips_detection(self):
+        self.existing()
+        r = self.run_script("web1", "--flavor", "claude", "--adopt", "--user", "dave")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("getent passwd", self.calls())
+        self.assertIn("pct-bootstrap 111 --user dave", self.calls())
+
+    def test_without_adopt_default_user_stays_agent(self):
+        self.existing()
+        r = self.run_script("web1", "--flavor", "claude")
+        self.assertIn("pct-bootstrap 111 --user agent", self.calls())
 
     # --- bootstrap exit codes --------------------------------------------------------------------
     def test_bootstrap_exit_3_maps_to_prerequisite(self):
