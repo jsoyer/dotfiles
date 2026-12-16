@@ -134,6 +134,11 @@ Suggested order:
 
 1. **Wave 1**: Linux servers, Raspberry Pi, OMV.
 2. **Wave 2**: Macs; M4, M6, and MacBook Pro 14 manually, host by host.
+   The MacBook Pro 14 (short hostname `MacBookPro`) is registered as
+   `mac-personal` / `personal`; its overlay is `Brewfile_MacBookPro`. It stays on
+   `legacy` until you run `package-plan migrate --to personal` on it (after
+   merge and `chezmoi update`). The user is an admin there, so no
+   `Brewfile_cu_skip_*` file.
 3. **Wave 3**: Windows machines.
 4. **Wave 4**: `jsoyer-macOS`, **manually**, outside fleet and outside alerts:
    no `fleet packages`, no alert sent; report pasted (`package-plan report --json`)
