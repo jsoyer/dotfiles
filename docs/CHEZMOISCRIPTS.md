@@ -443,6 +443,5 @@ To add a new script:
 
 - `.chezmoi.toml.tmpl` — Configuration templates and profile detection
 - `.chezmoiignore.tmpl` — Files excluded per profile
-- `.chezmoiexternal.toml.tmpl` — External Git repos and pinned archives (e.g. `jsoyer/aictx`)
+- `.chezmoiexternal.toml.tmpl` — External Git repos and pinned archives
 - `dot_private/` — Manifest files (packages, Brewfiles, etc.)
-- `jsoyer/aictx` (`.skill-lock.json`) — AI skill dependency tracking (pulled to `~/.aictx/` when `install_aictx = true`)

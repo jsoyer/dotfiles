@@ -98,7 +98,6 @@ After shipping, `/compound` auto-captures learnings and promotes patterns — ma
 | `/compound` | Captures learnings, updates error registry, evolves system | Auto-invoked after task completion |
 | `/workflow-audit` | Reviews model performance, error patterns, rule staleness | Monthly or after 10+ sessions |
 | `/update-docs` | Analyzes codebase and updates README/docs to match current code | "Update docs", "sync readme", or when push is blocked by stale docs |
-| `/find-skills` | Discovers and installs skills from the open agent skills ecosystem | "Find a skill for X", "is there a skill that can..." |
 | `/playwright-stealth` | Anti-detection browsing via Patchright + Xvfb for own content verification | "Stealth browse", "get page content", "check this site" |
 
 **Autonomous pipeline:** `/plan` → review PRD → `/plan-build-test` (autonomous) → manual test → `/ship-test-ensure` (autonomous through staging, confirms before production).
@@ -175,7 +174,6 @@ The system includes a self-test suite (`test-workflow-mods/run-tests.sh`) with 4
 │   ├── workflow-audit/        # Periodic system self-review
 │   ├── update-docs/           # Analyze code and update project documentation
 │   ├── playwright-stealth/    # Anti-detection browsing for content verification
-│   └── find-skills/           # Discover and install skills from the ecosystem
 ├── rules/                 # Modular rule files included by CLAUDE.md via @rules/
 │   ├── workflow.md            # Sprint system, context engineering, agent architecture
 │   ├── quality.md             # Evaluation, self-improvement, session learnings

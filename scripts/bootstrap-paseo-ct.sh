@@ -243,12 +243,10 @@ else
     op_connect_host = "$CONNECT_URL"
     op_service_account = false
     fleet_controller = false
-    media_automation = false
     pi_minimal = false
     install_ocx = false
     install_mas = false
     install_docker = false
-    install_aictx = false
     reuse_host_packages = false
     livesync_enable = false
     paseo_flavor = "$FLAVOR"

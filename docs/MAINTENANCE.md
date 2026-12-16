@@ -31,8 +31,8 @@ credentials and are kept out of logs. Run `agent-alert --test` to check delivery
 
 - Dotfiles: shell, terminal, editor, tmux, zellij, OS-specific config.
 - Automation: `.chezmoiscripts`, package manifests, wrappers, autoupdate.
-- AI context: `~/.aictx` (opt-in from [`jsoyer/aictx`](https://github.com/jsoyer/aictx) via `install_aictx = true`), `dot_claude`, `dot_config/aictx`, and related symlink management.
-- Source tools: `tools/aictx` and any other maintained helper source.
+- AI context: `dot_claude` and related symlink management (the `aictx` CLI lives in [`jsoyer/aictx`](https://github.com/jsoyer/aictx)).
+- Source tools: maintained helper source.
 - Generated state: build outputs, caches, runtime databases, downloaded artifacts.
 
 ## Rules
@@ -48,7 +48,6 @@ credentials and are kept out of logs. Run `agent-alert --test` to check delivery
 - Audit tracked file size with `docs/LARGE_FILES.md` before adding new binaries or large vendored assets.
 - Use `cmupgrade` (a thin wrapper around `sysup` accepting `--dry-run`/`-n`, `--yes`/`-y`, and `sysup` options such as `--reboot`; not called by `chezmoi-autoupdate`) for manual package upgrades; unattended autoupdate must stay lightweight.
 - Use `chezmoi-test-scripts` before changing `.chezmoiscripts/` behavior.
-- Use `ai-resource-dedup-report` before removing duplicated `dot_claude` or `~/.aictx` (`jsoyer/aictx`) resources.
 - Review `.chezmoi.toml.tmpl` auto-commit behavior with `docs/CHEZMOI_AUTOCOMMIT_PLAN.md` before changing defaults.
 - Keep broad chezmoi Git automation opt-in via `CHEZMOI_AUTO_GIT=1`; wrappers should commit only their owned manifests explicitly.
 - Update vendored `dot_claude/` only through `update-claude-upstream` so upstream provenance and local patches remain tracked.

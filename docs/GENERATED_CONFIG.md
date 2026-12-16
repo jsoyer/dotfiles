@@ -111,17 +111,7 @@ Automatic regeneration on 1Password changes:
 
 ## aictx settings
 
-Shared AI resources (`~/.aictx/`) are opt-in via `install_aictx = true` in `chezmoi.toml` (sourced from a pinned release tarball of [`jsoyer/aictx`](https://github.com/jsoyer/aictx) without `exact = true`, so `~/.aictx/settings.json` is preserved; any pre-external `~/.aictx` is backed up once to `~/.aictx.pre-external.<date>`).
-
-`aictx` stores its ownership ledger and a first-change snapshot beside the
-settings file, for example `~/.claude/settings.local.json.aictx-state.json` and
-`~/.claude/settings.local.json.aictx-backup`. `aictx reset` restores only values
-that still match entries aictx enabled; unrelated settings and later user
-changes remain. A settings file with no ownership ledger (including legacy
-files) is left untouched by reset because its ownership cannot be determined.
-Malformed JSON or ownership data stops the operation before settings are
-changed. Preserve the `.aictx-*` sidecars when moving settings if you expect
-reset to reverse aictx's changes.
+The `aictx` CLI and its shared AI resources now live in the standalone [`jsoyer/aictx`](https://github.com/jsoyer/aictx) repository. This repo no longer fetches, builds or configures it (no `install_aictx` flag, no `.chezmoiexternal` entry); see that repo for its settings, ownership ledger and reset behavior.
 
 ## LiveSync settings
 
