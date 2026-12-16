@@ -23,7 +23,7 @@ SCRIPT = ROOT / "scripts/bootstrap-paseo-ct.sh"
 KEY = "tskey-auth-FAKE-SECRET-DO-NOT-LEAK"
 RESULT_RE = re.compile(
     r"^BOOTSTRAP_RESULT status=(ok|failed) step=\S+ flavor=\S+ host=\S+ "
-    r"tailscale=(up|login-needed|skipped) op=(ok|missing)$"
+    r"tailscale=(up|login-needed|skipped) op=(ok|missing) alerts=(ok|pending)$"
 )
 
 LOGGER = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FAKE_ROOT/calls.log"\n'
@@ -80,7 +80,7 @@ esac
 
 REAL_TOOLS = ("bash", "sh", "env", "cat", "mktemp", "rm", "mkdir", "mv", "cp", "grep", "head",
               "sed", "dirname", "basename", "hostname", "touch", "chmod")
-HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update")
+HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update", "agent-alert")
 
 
 class Bootstrap(unittest.TestCase):
@@ -311,6 +311,34 @@ class Bootstrap(unittest.TestCase):
         res = self.result(r)
         self.assertEqual((res["status"], res["step"], res["flavor"], res["op"]), ("ok", "done", "claude", "ok"))
         self.assertEqual(r.stdout.strip().splitlines()[-1].split()[0], "BOOTSTRAP_RESULT")
+
+    def user_conf(self):
+        conf = self.home / ".config/agent-alert.conf"
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text('ALERT_TELEGRAM_BOT_TOKEN="x"\n')
+        conf.chmod(0o600)
+
+    def test_alerts_pending_without_user_conf_prints_follow_up(self):
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["alerts"], "pending")
+        self.assertFalse(any(c.startswith("agent-alert") for c in self.calls()))
+        self.assertIn("dotfiles-generated-config alert && agent-alert --install-system", r.stderr)
+
+    def test_alerts_ok_installs_system_conf_last(self):
+        self.user_conf()
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["alerts"], "ok")
+        calls = self.calls()
+        self.assertEqual(calls[-1], "agent-alert --install-system")
+        self.assertLess(self.index("agents-update", calls), self.index("agent-alert", calls))
+        self.assertNotIn("dotfiles-generated-config alert &&", r.stderr)
+
+    def test_alerts_failure_is_not_fatal(self):
+        self.user_conf()
+        r = self.ok("--no-tailscale", env={"FAKE_FAIL": "agent-alert"})
+        res = self.result(r)
+        self.assertEqual((res["status"], res["alerts"]), ("ok", "pending"))
+        self.assertIn("agent-alert --install-system", r.stderr)
 
     def test_dry_run_changes_nothing(self):
         before = self.tree()

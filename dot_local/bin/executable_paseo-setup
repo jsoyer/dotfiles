@@ -304,7 +304,7 @@ if [[ -r "$c" ]]; then
 fi
 if [[ -n "$SRC_ALERT" ]]; then
   [[ "$SRC_ALERT" -ef "$ALERT_BIN" ]] || install -m 0755 "$SRC_ALERT" "$ALERT_BIN"
-  ok "Alerts: ${ALERT_BIN} (configure: sudo agent-alert --configure --system)"
+  ok "Alerts: ${ALERT_BIN} (root conf: agent-alert --install-system, or sudo agent-alert --configure --system)"
 else
   warn "agent-alert not found (chezmoi apply, then re-run): alerts stay in the journal."
 fi
