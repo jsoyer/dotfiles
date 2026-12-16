@@ -40,7 +40,9 @@
 # the login URL (tailscale=login-needed). The key travels on stdin only, never in argv or logs.
 #
 # Logs on stderr; ONE final stdout line:
-#   PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..>
+#   PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown>
+#   (tag: Tailscale tag tag:paseo-ct on the node; with --adopt an already-joined CT is retagged by the
+#   bootstrap via `tailscale set --advertise-tags`; see docs/PASEO_CT_BOOTSTRAP.md)
 # Exit codes: 0 ok, 2 usage, 3 prerequisite, 4 a step failed. Re-run the same command to resume.
 #
 set -euo pipefail
@@ -52,7 +54,7 @@ ADMIN="agent"; USER_GIVEN=0; ADOPT=0; KEY_FILES=(); KEY_STDIN=0; TS_TAG="tag:pas
 OAUTH_ITEM="${PASEO_TS_OAUTH_ITEM:-Tailscale OAuth}"
 REF=""; REPO="jsoyer/dotfiles"; CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
 POST_ENROLL=0; DRY_RUN=0
-STEP=1; MODE=""; TS_STATE="unknown"; ALERTS="unknown"; HELP=0
+STEP=1; MODE=""; TS_STATE="unknown"; ALERTS="unknown"; TAG_STATE="unknown"; HELP=0
 TS_KEY=""; REMOTE_TMP=(); WORK=""
 TS_API="${PASEO_TS_API:-https://api.tailscale.com/api/v2}"
 RAW_URL="${PASEO_RAW_URL:-https://raw.githubusercontent.com}"
@@ -75,8 +77,8 @@ finish() {
   case "$rc" in 0|2|3|4) ;; *) rc=4 ;; esac
   local status=ok pve=local; (( rc == 0 )) || status=failed
   [[ "$MODE" != ssh ]] || pve="$PVE"
-  printf 'PASEO_CT_RESULT status=%s step=%s ctid=%s name=%s flavor=%s pve=%s tailscale=%s alerts=%s\n' \
-    "$status" "$STEP" "${CTID:-none}" "${NAME:-none}" "${FLAVOR:-none}" "${pve:-local}" "$TS_STATE" "$ALERTS"
+  printf 'PASEO_CT_RESULT status=%s step=%s ctid=%s name=%s flavor=%s pve=%s tailscale=%s alerts=%s tag=%s\n' \
+    "$status" "$STEP" "${CTID:-none}" "${NAME:-none}" "${FLAVOR:-none}" "${pve:-local}" "$TS_STATE" "$ALERTS" "$TAG_STATE"
   exit "$rc"
 }
 trap finish EXIT
@@ -356,7 +358,7 @@ fi
 # --- 5. day 1 ----------------------------------------------------------------------------------
 STEP=5
 BS_REF="${REF:-main}"
-BS_ARGS=(--flavor "$FLAVOR" --ref "$BS_REF" --repo "$REPO" --connect-url "$CONNECT_URL")
+BS_ARGS=(--flavor "$FLAVOR" --ref "$BS_REF" --repo "$REPO" --connect-url "$CONNECT_URL" --ts-tag "$TS_TAG")
 [[ -z "$TS_KEY" ]] || BS_ARGS+=(--ts-authkey-stdin)
 # Staged by root in a fresh private dir (mktemp -d), readable by the admin group only: no
 # predictable path, no symlink pre-creation, no write access for the user that runs it.
@@ -385,6 +387,8 @@ else
     log "$RES"
     TS_STATE="$(printf '%s' "$RES" | sed -n 's/.* tailscale=\([^ ]*\).*/\1/p')"
     ALERTS="$(printf '%s' "$RES" | sed -n 's/.* alerts=\([^ ]*\).*/\1/p')"
+    TAG_STATE="$(printf '%s' "$RES" | sed -n 's/.* tag=\([^ ]*\).*/\1/p')"
+    [[ -n "$TAG_STATE" ]] || TAG_STATE="unknown"
     BS_STEP="$(printf '%s' "$RES" | sed -n 's/.* step=\([^ ]*\).*/\1/p')"
   else
     BS_STEP="unknown"
@@ -430,6 +434,9 @@ else
     echo "       dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test"
     echo "  4. Log the agent in (as $ADMIN in the CT): $LOGIN"
     echo "  5. Register it on the dispatcher: bin/register-hosts.sh"
+    case "$TAG_STATE" in
+      pending|failed) echo "  0b. Tailscale tag $TS_TAG is $TAG_STATE: save the ACL (tagOwners + grants), then re-run the SAME command (retag), or in the CT: sudo tailscale set --advertise-tags=$TS_TAG" ;;
+    esac
     [[ "$TS_STATE" != login-needed ]] || echo "  0. Tailscale login still needed: in the CT run 'sudo tailscale up' and open the URL"
   } >&2
 fi

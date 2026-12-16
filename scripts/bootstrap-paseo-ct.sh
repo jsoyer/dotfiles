@@ -15,6 +15,7 @@
 #                      NOT pinned: pin a tag or a sha for curl | bash)
 #   --repo OWNER/NAME  dotfiles repo (default jsoyer/dotfiles)
 #   --connect-url URL  1Password Connect URL (default https://satanas.tail79ff1.ts.net:8443)
+#   --ts-tag TAG       Tailscale tag the node must carry (default tag:paseo-ct)
 #   --no-tailscale     do not install / join Tailscale
 #   --ts-authkey-stdin read the Tailscale auth key from the first stdin line
 #                      (needs a real pipe: not with `curl | bash`; use the env var then)
@@ -26,7 +27,10 @@
 #
 # Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host,
 # paseo, timer, alerts (non-fatal). Logs go to stderr; stdout carries ONE final line:
-#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending>
+#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending> tag=<ok|pending|failed|skipped>
+#   tag: the node carries the Tailscale tag tag:paseo-ct (ok); an already-joined node gets it
+#   with `tailscale set --advertise-tags` (never `up`, never a new login); pending = not applied
+#   yet (log in / ACL not saved), failed = refused (tag not in tagOwners?), skipped = --no-tailscale.
 #   alerts=pending: no ~/.config/agent-alert.conf yet (the 1Password Connect token is
 #   enrolled AFTER bootstrap), so /etc/agent-alert.conf (read by paseo-health) is not
 #   installed; after connect-enroll run: dotfiles-generated-config alert && agent-alert --install-system
@@ -38,7 +42,7 @@ set -euo pipefail
 REPO="jsoyer/dotfiles"; REF="main"; FLAVOR=""
 CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
 WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
-STEP="usage"; TS_STATE="skipped"; HELP=0; ALERTS="pending"
+STEP="usage"; TS_STATE="skipped"; HELP=0; ALERTS="pending"; TAG_STATE="skipped"; TS_TAG="tag:paseo-ct"
 OS_RELEASE="${BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
@@ -68,8 +72,8 @@ finish() {
   (( HELP )) && exit "$rc"
   case "$rc" in 0|2|3|4) ;; *) rc=4 ;; esac
   local status=ok; (( rc == 0 )) || status=failed
-  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s alerts=%s\n' \
-    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)" "$ALERTS"
+  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s alerts=%s tag=%s\n' \
+    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)" "$ALERTS" "$TAG_STATE"
   exit "$rc"
 }
 trap finish EXIT
@@ -80,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     --ref)         [[ $# -ge 2 ]] || fail 2 "--ref needs a value"; REF="$2"; shift ;;
     --repo)        [[ $# -ge 2 ]] || fail 2 "--repo needs a value"; REPO="$2"; shift ;;
     --connect-url) [[ $# -ge 2 ]] || fail 2 "--connect-url needs a value"; CONNECT_URL="$2"; shift ;;
+    --ts-tag)      [[ $# -ge 2 ]] || fail 2 "--ts-tag needs a value"; TS_TAG="$2"; shift ;;
     --no-tailscale) WITH_TAILSCALE=0 ;;
     --ts-authkey-stdin) KEY_STDIN=1 ;;
     --yes|-y)      ;;
@@ -94,6 +99,7 @@ done
 [[ -n "$FLAVOR" ]] || fail 2 "--flavor is required (one of: $FLAVORS)"
 [[ "$FLAVOR" != muse ]] || fail 2 "flavor muse is unsupported on a Paseo container"
 case " $FLAVORS " in *" $FLAVOR "*) ;; *) fail 2 "invalid flavor '$FLAVOR' (one of: $FLAVORS)" ;; esac
+[[ "$TS_TAG" =~ ^tag:[A-Za-z0-9-]+$ ]] || fail 2 "invalid --ts-tag"
 [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail 2 "invalid --repo"
 [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || fail 2 "invalid --ref"
 [[ "$CONNECT_URL" =~ ^https://[A-Za-z0-9._:-]+(/[A-Za-z0-9._/-]*)?$ ]] || fail 2 "--connect-url must be an https URL"
@@ -127,6 +133,40 @@ refresh_ts_state() {
   if (( ! WITH_TAILSCALE )); then TS_STATE=skipped
   elif ts_up; then TS_STATE=up
   else TS_STATE=login-needed; fi
+}
+
+# Self section of `tailscale status --json` (before "Peer", which carries other nodes' tags).
+ts_self() { tailscale status --json 2>/dev/null | tr -d ' \n\t' | sed -n 's/.*"Self":{//p' | sed 's/"Peer":.*//'; }
+ts_running() { [[ "$(tailscale status --json 2>/dev/null | tr -d ' \n\t')" == *'"BackendState":"Running"'* ]]; }
+ts_has_tag() { [[ "$(ts_self)" == *"\"$TS_TAG\""* ]]; }
+retag_cmd() { echo "sudo tailscale set --advertise-tags=$TS_TAG"; }
+
+# Put an already-joined node under $TS_TAG. `tailscale set` only: nothing else is reset,
+# no login, no key in argv. Always non-fatal: sets TAG_STATE=ok|pending|failed.
+ensure_tag() {
+  if ! ts_running; then TAG_STATE=pending; warn "tailscale is not Running yet: tag $TS_TAG not checked"; return 0; fi
+  if ts_has_tag; then TAG_STATE=ok; log "tailscale: node already tagged $TS_TAG"; return 0; fi
+  if (( DRY_RUN )); then echo "  + $(retag_cmd)" >&2; TAG_STATE=pending; return 0; fi
+  local help rc=0
+  help="$(tailscale set --help 2>&1 || true)"
+  if [[ "$help" != *advertise-tags* ]]; then
+    TAG_STATE=pending
+    warn "this tailscale has no 'set --advertise-tags': upgrade it ('sudo tailscale update'), or run by hand: $(retag_cmd)"
+    return 0
+  fi
+  log "tailscale: node is not tagged $TS_TAG, running: $(retag_cmd)"
+  sudo -n tailscale set --advertise-tags="$TS_TAG" </dev/null >/dev/null 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    TAG_STATE=failed
+    warn "tailscale set --advertise-tags failed (exit $rc). Likely cause: $TS_TAG is not in tagOwners, or the ACL is not saved yet. Nothing was broken; fix the ACL and re-run."
+    return 0
+  fi
+  for _ in 1 2 3 4 5; do
+    ts_has_tag && { TAG_STATE=ok; log "tailscale: tag $TS_TAG applied"; return 0; }
+    sleep 1 2>/dev/null || true
+  done
+  TAG_STATE=pending
+  warn "tag $TS_TAG requested but not yet applied: the ACL (tagOwners) may not be saved yet; re-run to verify. Nothing was broken."
 }
 
 if (( CHECK )); then
@@ -199,9 +239,11 @@ else
     out="$(sudo -n tailscale up --timeout=20s </dev/null 2>&1)" || true
     url="$(printf '%s\n' "$out" | grep -Eo 'https://[^ ]+' | head -1 || true)"
     log "no TS_AUTHKEY: open this URL to log the container in: ${url:-<run 'sudo tailscale up'>}"
+    warn "a browser login creates a user-owned UNTAGGED node (not isolated by the ACL): after logging in, re-run this script, it will retag the node with $TS_TAG"
   fi
   unset TS_AUTHKEY
   (( DRY_RUN )) || refresh_ts_state
+  if ts_up; then ensure_tag; else TAG_STATE=pending; fi
 fi
 
 # --- 3. 1Password CLI -----------------------------------------------------------
