@@ -913,6 +913,26 @@ journalctl -u agents-update -e
 and Linuxbrew on the unit PATH when they exist (agents installed with `npm -g`
 or brew, as on the Raspberry Pis).
 
+**Root launcher, not a root copy.** systemd cannot execute a script under
+`/home` on SELinux hosts, so the unit runs `/usr/local/bin/agents-update`, a
+~5-line POSIX `sh` launcher that checks `<home>/.local/bin/agents-update` is
+executable (otherwise: message on stderr, exit 127, so the alert path fires),
+refuses to run it as root when it is not root-owned (exit 126: root maintenance
+goes through `sudo ~/.local/bin/agents-update --install-timer ...`, which runs the
+script itself, not the launcher) and
+runs `exec /usr/bin/env bash <that script> "$@"` (same `/usr/bin/env` trick as
+`paseo-setup`). A `chezmoi update` therefore refreshes what the timer runs; hosts
+without chezmoi must copy the script to `~/.local/bin/agents-update` themselves.
+Re-run `--install-timer` only when the timer/unit changes (schedule, user,
+`--restart-on`); the `obsidian-update`/`livesync-update` hooks are copied to
+`/usr/local/bin` only when they are plain files (not symlinks) inside
+`~/.local/bin`, otherwise a warning is logged and they are skipped; it rewrites the launcher only if different, prints what it did,
+and `--install-timer --dry-run` shows the launcher without writing. Migration:
+re-running `--install-timer` replaces an old full root copy by the launcher and
+keeps the old file once as `/usr/local/bin/agents-update.bak-<date>` (never
+overwritten). Rollback: `sudo mv /usr/local/bin/agents-update.bak-<date>
+/usr/local/bin/agents-update`.
+
 #### Obsidian CLI and skills: obsidian-update
 
 Every agent host gets the Obsidian CLI (`ob`, npm `obsidian-headless`, Node

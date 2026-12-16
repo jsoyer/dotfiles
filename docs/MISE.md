@@ -172,8 +172,12 @@ CLI. The log and the alert say `timeout` or `exit N`, the attempts made, and
 that the set was rolled back. The mise and Paseo paths are independent: a mise
 rollback does not skip the Paseo update, a Paseo failure does not roll back mise,
 and the run exits 1 if either failed (each with its own alert). Note that
-`/usr/local/bin/agents-update` is a root copy made by `--install-timer`: re-run
-`agents-update --install-timer ...` on each host after updating the script.
+`/usr/local/bin/agents-update` is a tiny launcher written by `--install-timer`
+(SELinux forbids systemd to run a script under `/home`): it execs
+`~/.local/bin/agents-update`, so a `chezmoi update` is enough (hosts without
+chezmoi copy the script there). Re-run `--install-timer` once to migrate an old
+full root copy (kept as `agents-update.bak-<date>`; rollback: move it back) and
+whenever the timer itself changes.
 
 For other agent tools, `agents-update --dry-run` previews the pinned upgrade
 group. `AGENTS_UPDATE_HOLD` can hold tool names from automatic upgrades; the
