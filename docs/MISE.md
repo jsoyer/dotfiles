@@ -164,6 +164,17 @@ sudo systemctl restart paseo.service
 A host that still has Paseo in mise is skipped by `agents-update` with a hint to
 run `agent-host-setup --paseo`.
 
+Smoke test retries: a CLI that fails `--version` is probed again (3 attempts,
+60 / 120 / 180 s timeouts, 5 s pause; `AGENTS_UPDATE_SMOKE_TIMEOUTS` and
+`AGENTS_UPDATE_SMOKE_PAUSE` override) and is BROKEN only if every attempt fails,
+so a Raspberry Pi busy right after heavy installs is not misread as a broken
+CLI. The log and the alert say `timeout` or `exit N`, the attempts made, and
+that the set was rolled back. The mise and Paseo paths are independent: a mise
+rollback does not skip the Paseo update, a Paseo failure does not roll back mise,
+and the run exits 1 if either failed (each with its own alert). Note that
+`/usr/local/bin/agents-update` is a root copy made by `--install-timer`: re-run
+`agents-update --install-timer ...` on each host after updating the script.
+
 For other agent tools, `agents-update --dry-run` previews the pinned upgrade
 group. `AGENTS_UPDATE_HOLD` can hold tool names from automatic upgrades; the
 default holds `aqua:rtk-ai/rtk` on CPUs without AVX2. A weekly prune removes

@@ -85,6 +85,7 @@ jobs:
           python3 scripts/test_bootstrap_paseo_ct.py
           python3 scripts/test_paseo_setup.py
           python3 scripts/test_paseo_npm_global.py
+          python3 scripts/test_agents_update_smoke.py
           python3 scripts/test_obsidian_update.py
           python3 scripts/test_livesync_update.py
           python3 scripts/test_livesync_settings.py
