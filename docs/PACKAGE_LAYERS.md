@@ -263,6 +263,14 @@ host to the new layers without keeping its declared packages. For an already
 registered host, `--register` changes nothing beyond the usual `package_profile`
 update.
 
+`MacBookPro` was registered as `personal` before it was migrated, so for a while
+its host overlay held only its own extras. The declared legacy entries
+(`Brewfile_macos` + `Brewfile_personal` minus the personal base/usage layers) were
+restored into `Brewfile_MacBookPro` exactly as `migrate` computes them, and
+`scripts/test_package_layers.py` (`MacBookProRegistration`) guards that the
+personal selection stays a superset of the legacy one, apart from the
+`PackageExcludes_MacBookPro.json` exclusions.
+
 Migration previews by default. It preserves this host's **declared** package
 intent in its host manifests, subtracting the selected new base/usage, and reports
 any packages introduced by that new base/usage. It does not infer the actual
