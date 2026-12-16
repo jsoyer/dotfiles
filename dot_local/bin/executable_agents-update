@@ -148,7 +148,7 @@ launcher_content() {  # launcher_content <absolute path of the user's script>
     '# agents-update launcher, managed by `agents-update --install-timer`.' \
     "t='$1'" \
     '[ -x "$t" ] || { echo "agents-update: $t is missing or not executable" >&2; exit 127; }' \
-    '[ "$(id -u)" -eq 0 ] && [ "$(stat -c %u "$t" 2>/dev/null)" != 0 ] && { echo "agents-update: refusing to run the user-owned $t as root; run it as its owner" >&2; exit 126; }' \
+    '[ "$(id -u)" -ne 0 ] || { echo "agents-update: the launcher must not run as root; run it as its owner, or call the script by its own path (sudo ~/.local/bin/agents-update --install-timer ...)" >&2; exit 126; }' \
     'exec /usr/bin/env bash "$t" "$@"'
 }
 
