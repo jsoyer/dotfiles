@@ -83,6 +83,7 @@ jobs:
           python3 scripts/test_op_backend.py
           python3 scripts/test_pct_tools.py
           python3 scripts/test_bootstrap_paseo_ct.py
+          python3 scripts/test_paseo_ct_new.py
           python3 scripts/test_paseo_setup.py
           python3 scripts/test_paseo_npm_global.py
           python3 scripts/test_agents_update_smoke.py
