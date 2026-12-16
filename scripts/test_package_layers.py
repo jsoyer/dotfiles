@@ -987,6 +987,68 @@ FORCED_MAC_TWINS = {
 }
 
 
+class DebianServerProfile(unittest.TestCase):
+    """debian-server mirrors ubuntu-server; debian keeps its own legacy files."""
+
+    def names(self, mp, usage, manager="apt", host="zz-host"):
+        context = layers.Context(ROOT, mp, usage, host)
+        return {k.split(":", 1)[-1] for k in context.entries(manager)}
+
+    def test_is_a_valid_linux_profile_with_the_ubuntu_server_package_set(self):
+        self.assertIn("debian-server", CATALOG["profiles"])
+        self.assertEqual(CATALOG["profiles"]["debian-server"]["os"], "linux")
+        for usage in ("base", "server", "legacy"):
+            for manager in ("apt", "brew"):
+                with self.subTest(usage=usage, manager=manager):
+                    self.assertEqual(
+                        self.names("debian-server", usage, manager),
+                        self.names("ubuntu-server", usage, manager),
+                    )
+
+    def test_server_set_has_vim_and_no_neovim_or_fontconfig(self):
+        for usage in ("base", "server"):
+            names = self.names("debian-server", usage)
+            self.assertIn("vim", names)
+            self.assertNotIn("neovim", names)
+            self.assertNotIn("fontconfig", names)
+
+    def test_debian_profile_is_unchanged(self):
+        expected = {
+            "base": ["Aptfile_base"],
+            "legacy": ["Aptfile_debian"],
+            "personal": ["Aptfile_usage_personal"],
+            "professional": ["Aptfile_usage_professional"],
+            "server": ["Aptfile_usage_server"],
+        }
+        self.assertEqual(CATALOG["profiles"]["debian"]["managers"]["apt"], expected)
+        self.assertNotIn("debian", CATALOG["profile_aliases"])
+        machines = json.loads(
+            (ROOT / "dot_private/package-machines.json").read_text(encoding="utf-8")
+        )["machines"]
+        self.assertTrue(
+            all(m["machine_profile"] != "debian-server" for m in machines.values())
+        )
+
+    def test_registered_debian_server_host_is_accepted(self):
+        context = layers.Context(ROOT, "debian-server", "server", "ct-paseo", True, "host")
+        self.assertEqual(context.machine_profile, "debian-server")
+        self.assertIn("vim", {k.split(":", 1)[-1] for k in context.entries("apt")})
+
+    def test_template_lists_treat_it_as_a_server(self):
+        toml = (ROOT / ".chezmoi.toml.tmpl").read_text(encoding="utf-8")
+        self.assertNotIn("debian-server", toml.split("promptStringOnce")[0])
+        for rel in (
+            "dot_zsh/00-env.zsh.tmpl",
+            "dot_bash/00-env.bash.tmpl",
+            "dot_config/private_fish/config.fish.tmpl",
+            "dot_local/bin/executable_sysup",
+            "dot_local/bin/executable_breww",
+            ".chezmoitemplates/install-layered-linux",
+        ):
+            with self.subTest(rel):
+                self.assertIn("debian-server", (ROOT / rel).read_text(encoding="utf-8"))
+
+
 class ForcedMacMigration(unittest.TestCase):
     """Decision D31: two Macs registered before their first report, under both
     candidate short hostnames (only one is real; the other never matches)."""
@@ -1040,6 +1102,88 @@ class ForcedMacMigration(unittest.TestCase):
         for twins in FORCED_MAC_TWINS.values():
             for name in twins:
                 self.assertNotIn(f"Brewfile_{name}", files)
+
+
+class MacBookProRegistration(unittest.TestCase):
+    """The personal MacBook Pro 14 (short hostname MacBookPro) is personal and
+    its overlay file name matches the host key so that it is actually applied."""
+
+    def test_registered_personal_under_its_short_hostname(self):
+        machines = json.loads(
+            (ROOT / "dot_private/package-machines.json").read_text(encoding="utf-8")
+        )["machines"]
+        self.assertEqual(
+            machines["MacBookPro"],
+            {
+                "machine_profile": "mac-personal",
+                "package_profile": "personal",
+                "target_kind": "host",
+            },
+        )
+
+    def test_overlay_is_selected_last_and_old_name_is_gone(self):
+        context = layers.Context(ROOT, "mac-personal", "personal", "MacBookPro", True, "host")
+        self.assertEqual(
+            context.selection("brew")["files"],
+            ["Brewfile_macos", "Brewfile_package_tools", "Brewfile_usage_personal",
+             "Brewfile_MacBookPro"],
+        )
+        self.assertFalse(
+            (ROOT / "dot_private/Brewfile_Jerome-Soyers-MacBook-Pro-14").exists()
+        )
+
+    def test_overlay_adds_host_extras_without_duplicating_shared_layers(self):
+        context = layers.Context(ROOT, "mac-personal", "personal", "MacBookPro", True, "host")
+        host = layers.parse_entries(context.directory / "Brewfile_MacBookPro", "brew")
+        self.assertIn("cask:logitune", host)
+        self.assertFalse(set(host) & set(context.entries("brew", shared=True)))
+        self.assertNotIn("cask:ngrok", context.entries("brew"))
+
+    # Registering the host as personal switched it away from legacy without the
+    # migrate() step, so every legacy-only entry must live in the overlay.
+    LEGACY_EXCLUSIONS = {"cask:ngrok"}  # PackageExcludes_MacBookPro.json
+    # Homebrew renamed these casks. The legacy Brewfile_personal is byte-preserved
+    # (test_legacy_manifests_are_byte_for_byte_preserved) and keeps the old tokens;
+    # the overlay declares the new ones, so legacy is compared through this map.
+    RENAMED_CASKS = {
+        "cask:balenaetcher": "cask:etcher",
+        "cask:cursor": "cask:grok-build-app",
+    }
+
+    def test_personal_set_keeps_every_legacy_declaration(self):
+        directory = ROOT / "dot_private"
+        legacy = {}
+        for name in ("Brewfile_macos", "Brewfile_personal", "Brewfile_MacBookPro"):
+            legacy.update(layers.parse_entries(directory / name, "brew"))
+        for identity in self.LEGACY_EXCLUSIONS:
+            legacy.pop(identity, None)
+        for old, new in self.RENAMED_CASKS.items():
+            if old in legacy:
+                line = legacy.pop(old)
+                legacy[new] = line.replace(old.split(":", 1)[1], new.split(":", 1)[1])
+        personal = layers.Context(
+            ROOT, "mac-personal", "personal", "MacBookPro", True, "host"
+        ).entries("brew")
+        missing = sorted(set(legacy) - set(personal))
+        self.assertEqual(missing, [])
+        for identity, line in legacy.items():
+            self.assertEqual(personal[identity], line, identity)
+
+    def test_migrate_to_personal_loses_nothing(self):
+        legacy = layers.Context(ROOT, "mac-personal", "legacy", "MacBookPro", True, "host")
+        report = layers.migrate(legacy, "personal", write=False)
+        brew = report["managers"]["brew"]
+        self.assertEqual(brew["removed"], [])
+        host = layers.parse_entries(legacy.directory / "Brewfile_MacBookPro", "brew")
+        # Legacy shared files still declare the old (renamed) cask tokens.
+        stale = [old for old in self.RENAMED_CASKS if old in legacy.entries("brew")]
+        self.assertEqual(brew["preserved"], len(host) + len(stale))
+
+    def test_retired_agent_stacks_stay_out_of_the_overlay(self):
+        host = layers.parse_entries(ROOT / "dot_private/Brewfile_MacBookPro", "brew")
+        for identity in host:
+            for retired in ("orca", "cursor-agent", "happy"):
+                self.assertNotIn(retired, identity.lower())
 
 
 if __name__ == "__main__":

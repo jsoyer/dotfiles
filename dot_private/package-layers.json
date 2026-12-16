@@ -154,6 +154,40 @@
         }
       }
     },
+    "debian-server": {
+      "os": "linux",
+      "managers": {
+        "apt": {
+          "base": [
+            "Aptfile_base"
+          ],
+          "legacy": [
+            "Aptfile_ubuntu_server"
+          ],
+          "personal": [
+            "Aptfile_usage_personal"
+          ],
+          "professional": [
+            "Aptfile_usage_professional"
+          ],
+          "server": [
+            "Aptfile_usage_server",
+            "Aptfile_usage_ubuntu_server"
+          ]
+        },
+        "brew": {
+          "base": [
+            "Brewfile_minimal"
+          ],
+          "legacy": [
+            "Brewfile_minimal"
+          ],
+          "personal": [],
+          "professional": [],
+          "server": []
+        }
+      }
+    },
     "debian": {
       "os": "linux",
       "managers": {

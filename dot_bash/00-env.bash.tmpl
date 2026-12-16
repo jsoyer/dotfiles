@@ -150,7 +150,7 @@ elif [[ "${MACHINE_PROFILE}" == "omarchy" ]]; then
 elif [[ "${MACHINE_PROFILE}" == arch-* ]]; then
   export STARSHIP_ICON=$'\uf303'
   export STARSHIP_ICON_COLOR="blue"
-elif [[ "${MACHINE_PROFILE}" == "debian" ]]; then
+elif [[ "${MACHINE_PROFILE}" == "debian" || "${MACHINE_PROFILE}" == "debian-server" ]]; then
   export STARSHIP_ICON=$'\uf306'
   export STARSHIP_ICON_COLOR="red"
 elif [[ "${MACHINE_PROFILE}" == fedora-* ]]; then
@@ -208,7 +208,7 @@ export KUBECONFIG="${HOME}/.kube/config"
 # ============================================================================
 _use_snazzy=false
 case "${MACHINE_PROFILE:-}" in
-  rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian) _use_snazzy=true ;;
+  rpi|fedora-server|fedora-atomic|toolbox|ubuntu-server|debian|debian-server) _use_snazzy=true ;;
 esac
 
 if [[ "${_use_snazzy}" == "true" ]]; then

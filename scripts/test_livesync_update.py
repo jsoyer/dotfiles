@@ -300,13 +300,14 @@ class Static(Base):
 
     def test_agents_update_installs_and_runs_both_hooks(self):
         self.assertIn("for hook in obsidian-update livesync-update; do", UPDATE)
-        self.assertIn('post+="ExecStopPost=-/usr/local/bin/${hook}"', UPDATE)
+        self.assertIn('SYSTEM_BIN="${AGENTS_UPDATE_SYSTEM_BIN:-/usr/local/bin}"', UPDATE)
+        self.assertIn('post+="ExecStopPost=-${SYSTEM_BIN}/${hook}"', UPDATE)
 
     def test_hooks_get_a_stop_timeout(self):  # ExecStopPost runs under TimeoutStopSec
         self.assertIn("TimeoutStopSec=30min", UPDATE)
 
     def test_obsidian_dropin_removed_only_when_replaced(self):
-        self.assertIn('if [[ "$post" == *"/usr/local/bin/obsidian-update"* ]]; then', UPDATE)
+        self.assertIn('if [[ "$post" == *"${SYSTEM_BIN}/obsidian-update"* ]]; then', UPDATE)
 
     def test_ci_runs_this_file(self):
         self.assertIn("python3 scripts/test_livesync_update.py", VALIDATE)

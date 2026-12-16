@@ -17,6 +17,11 @@ are explicitly marked as compatibility mode.
 Saved `machine_profile = "rpi/debian"` values are accepted as `rpi` by installers
 and wrappers. Reinitialization writes the canonical `rpi` value without changing
 the package scope; editing existing machines' configuration is unnecessary.
+
+`debian-server` (Paseo containers on Debian) is a server profile parallel to
+`ubuntu-server`: it reuses the same apt/brew files (no copies) and is only ever
+seeded in the config (by `scripts/bootstrap-paseo-ct.sh`), never prompted or
+auto-detected. `debian` is unchanged.
 Linux profiles include Alpine and Arch containers. Their package base is kept
 small and uses `apk` or `pacman`; FreeBSD uses `pkg`. The machine registry also
 records whether a Linux selection is a host or container. Alpine is detected
@@ -254,6 +259,14 @@ precedence over the local configuration, so registering first would switch the
 host to the new layers without keeping its declared packages. For an already
 registered host, `--register` changes nothing beyond the usual `package_profile`
 update.
+
+`MacBookPro` was registered as `personal` before it was migrated, so for a while
+its host overlay held only its own extras. The declared legacy entries
+(`Brewfile_macos` + `Brewfile_personal` minus the personal base/usage layers) were
+restored into `Brewfile_MacBookPro` exactly as `migrate` computes them, and
+`scripts/test_package_layers.py` (`MacBookProRegistration`) guards that the
+personal selection stays a superset of the legacy one, apart from the
+`PackageExcludes_MacBookPro.json` exclusions.
 
 Migration previews by default. It preserves this host's **declared** package
 intent in its host manifests, subtracting the selected new base/usage, and reports

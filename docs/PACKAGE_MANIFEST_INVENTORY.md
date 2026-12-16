@@ -32,7 +32,7 @@ single file.
 `dot_private/package-layers.json` is the catalog read by chezmoi templates and
 by the Python engine. It defines 14 technical profiles:
 
-`mac-personal`, `mac-pro`, `ubuntu-desktop`, `ubuntu-server`, `debian`, `rpi`,
+`mac-personal`, `mac-pro`, `ubuntu-desktop`, `ubuntu-server`, `debian-server`, `debian`, `rpi`,
 `fedora-desktop`, `fedora-server`, `toolbox`, `fedora-atomic`, `arch-desktop`,
 `arch-server`, `omarchy`, `windows` (plus `alpine`, `arch-container`, and
 `freebsd` added alongside them).

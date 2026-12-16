@@ -48,7 +48,7 @@ if (( ${#_packages[@]} )); then
     if command -v flatpak >/dev/null 2>&1; then
         :
     else
-{{- if has $mp (list "debian" "rpi" "ubuntu-desktop" "ubuntu-server") }}
+{{- if has $mp (list "debian" "rpi" "ubuntu-desktop" "ubuntu-server" "debian-server") }}
         _install sudo apt-get update
         _install sudo apt-get install -y flatpak
 {{- else if has $mp (list "fedora-desktop" "fedora-server" "toolbox") }}
@@ -86,7 +86,7 @@ if (( ${#_packages[@]} )); then
 fi
 {{- end }}
 {{- end }}
-{{- if has $mp (list "debian" "rpi" "ubuntu-desktop" "ubuntu-server") }}
+{{- if has $mp (list "debian" "rpi" "ubuntu-desktop" "ubuntu-server" "debian-server") }}
 mkdir -p "$HOME/.local/bin"
 if command -v batcat >/dev/null 2>&1 && ! command -v bat >/dev/null 2>&1; then
     ln -s "$(command -v batcat)" "$HOME/.local/bin/bat"

@@ -1,80 +1,222 @@
-# Paseo container bootstrap (day 1)
+# Paseo container runbook (create, adopt, bootstrap, verify)
 
-`scripts/bootstrap-paseo-ct.sh` turns a fresh Debian or Ubuntu Proxmox LXC container into a
-Paseo agent host: Tailscale, the 1Password CLI, chezmoi (selective apply only), the agent CLI of
-the chosen flavor, `paseo-setup` and the `agents-update` timer. It is idempotent, resumable and
-never prompts, so an orchestrator (`pct exec`, `ssh`) can drive it.
+A Paseo container is a Debian or Ubuntu Proxmox LXC (machine profile `debian-server` or `ubuntu-server`) running one agent CLI (the "flavor") and the
+Paseo daemon. Two scripts do the work, both idempotent, resumable and non-interactive:
 
-It depends on `agent-host-setup --paseo --agent <name>` and `paseo-setup --provider <id>`.
+- `paseo-ct-new` (`~/.local/bin`): runs on any tailnet machine, drives Proxmox (`pct`), then the day-1 script.
+- `scripts/bootstrap-paseo-ct.sh`: runs INSIDE the container as the admin user.
 
-## The 4-step flow
+Statements marked "not verified on a real host" come from reading the code and from stubbed tests
+(`scripts/test_paseo_ct_new.py`, `scripts/test_bootstrap_paseo_ct.py`), not from a run on a real CT.
 
-1. **Day 0, on the Proxmox host**: `pct-bootstrap <ctid> --user <admin>` creates the admin user
-   with passwordless sudo and disables root SSH.
-2. **Day 1, in the container, as the admin user** (never root):
+## 1. Which entry point?
 
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<ref>/scripts/bootstrap-paseo-ct.sh \
-     | TS_AUTHKEY=... bash -s -- --flavor claude --ref <ref>
+| Situation | Use |
+| --- | --- |
+| The container does not exist | `paseo-ct-new <name> --flavor <agent>`, anywhere on the tailnet: local if `pct` exists, else `--pve <host>` |
+| The container ALREADY exists (hand-made, Proxmox UI, old `paseo-*` CT) | The same command with its hostname: `paseo-ct-new <existing-hostname> --flavor <agent> --adopt [--pve HOST] [--user <existing admin>]` |
+| No Proxmox access, or you are already inside the CT | As the admin user in the CT: `curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<tag>/scripts/bootstrap-paseo-ct.sh \| bash -s -- --flavor <agent> --ref <tag>` (key: env `TS_AUTHKEY=...` before `bash`, since `--ts-authkey-stdin` needs a real pipe) |
+
+Flavors: claude codex copilot grok pi omp agy opencode cline gemini vibe (`muse` is unsupported; `agy` maps to the `antigravity` Paseo provider).
+
+### 1a. New container
+
+```bash
+paseo-ct-new paseo-claude-1 --flavor claude --pve pve1 --ssh-key ~/.ssh/id_ed25519.pub --ref <tag|sha>
+```
+
+- **Mode**: if `pct` exists locally this machine is the Proxmox host and everything runs locally (`sudo -n` when not root). Otherwise it drives `--pve <host>` (or env `PASEO_PVE_HOST`) over SSH as `--pve-user` (default `root`; not root means `sudo -n` on the host). Neither: exit 3.
+- **Steps**: 1 preflight (flavor, hostname, free CT id, template), 2 `pct create` (unprivileged, `nesting=1`, `onboot=1`, DHCP on `vmbr0`, `/dev/net/tun` lines appended once to `/etc/pve/lxc/<id>.conf`) and start, 3 day 0 (`pct-bootstrap`: installed copy on the host if present, else the repo copy at `--ref`), 4 Tailscale key, 5 day 1 (the bootstrap, staged root-owned in a private `/var/tmp/paseo-bs.XXXXXX` directory readable by the admin group, run as the admin user, then deleted), 6 registration.
+- **Template**: newest `debian-13`, else `ubuntu-24.04`, in `pveam list local`. None: exit 3 with the `pveam download` hint. Override with `--template`.
+- **Defaults**: `--storage local-lvm --cores 2 --memory 2048 --disk 16 --bridge vmbr0 --user agent`. CT id: `--ctid N`, else `pvesh get /cluster/nextid`, else max id + 1.
+
+### 1b. Container that already exists
+
+Run the same command with `--adopt` and the CT hostname (the Name column of `pct list`). What it re-does and skips:
+
+| Step | On an existing CT |
+| --- | --- |
+| id lookup | by hostname: the row of `pct list` whose name equals `<name>`. `--ctid` must then be absent or equal to it (else exit 3). Two or more CTs with that name: always exit 3 listing the ids, pass `--ctid <id>` to pick one |
+| create | skipped. `--template --cores --memory --disk --storage --bridge` are ignored: nothing of the CT config is changed except the two tun lines |
+| `/dev/net/tun` lines | appended to `/etc/pve/lxc/<id>.conf` only when absent. If something was added and the CT is running, it is rebooted (`pct reboot`) |
+| `nesting=1` | when `features` in `pct config <id>` lacks it, set with `pct set <id> --features <existing flags>,nesting=1` (other flags such as `keyctl`/`fuse` are kept). Together with the tun lines, at most ONE reboot, only if the CT is running and something changed |
+| start / wait | started when stopped (all your CTs are off: they get powered on), then waits up to 60 s for `pct exec <id> -- true` |
+| admin user | with `--adopt` and no `--user`: detected in the running CT (`getent passwd`: uid >= 1000, real shell, and in group `sudo`/`wheel` or with NOPASSWD per `sudo -l -U`). Exactly one: used and logged. None or several: exit 2 listing the candidates, pass `--user <name>`. Without `--adopt` the default stays `agent` |
+| day 0 | `pct-bootstrap <id> --user <admin> --no-postfix [--ssh-key ...]`: creates the user if missing, passwordless sudo, SSH keys, root SSH login disabled, DNS repair only if names do not resolve, postfix disabled. Safe to repeat |
+| Tailscale key | resolved as usual (section 4 of the contract below). A CT already on the tailnet keeps its login: the bootstrap skips `tailscale up` (`tailscale=up`) and the key is simply unused |
+| day 1 | full bootstrap, step by step in section 3 |
+
+- **Hostname matches nothing**: with `--adopt`, exit 3 listing the closest hostnames from `pct list` (use without `--adopt` to create it). Without `--adopt` a NEW container is created, with a loud `no CT named X: creating a NEW one (id N)` log. So always pass `--adopt` for CTs that must already exist, and `--dry-run` first to see the plan.
+- **Two CTs with the same name**: exit 3 whatever the flags, with the ids; `--ctid` picks one of them.
+
+### 1c. Inside the CT, no Proxmox access
+
+Do the prerequisites of section 2 by hand, then run the one-liner of the table as the admin user. The bootstrap only needs what section 2 lists. Day 0 (`pct-bootstrap`) and the tun/nesting lines can only be done on the Proxmox host.
+
+## 2. Prerequisites for an existing CT
+
+| Need | Check (one line) | Fix |
+| --- | --- | --- |
+| Debian or Ubuntu with apt and systemd | `pct exec <id> -- sh -c '. /etc/os-release; echo $ID; command -v apt-get systemctl'` | other OS: unsupported (exit 3) |
+| Non-root admin user with passwordless sudo | `pct exec <id> -- su - <user> -c 'sudo -n true && echo ok'` | `pct-bootstrap <id> --user <user>` (or `paseo-ct-new` does it) |
+| `/dev/net/tun` in the CT | `pct exec <id> -- test -c /dev/net/tun && echo ok` | add to `/etc/pve/lxc/<id>.conf`, then `pct reboot <id>`:<br>`lxc.cgroup2.devices.allow: c 10:200 rwm`<br>`lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file` |
+| Nesting (systemd services) | `pct config <id> \| grep features` | set automatically on an existing CT (flags merged); by hand: `pct set <id> --features nesting=1`, reboot |
+| Unprivileged CT | `pct config <id> \| grep unprivileged` | informational: privileged CTs are not checked by the scripts |
+| DNS and network | `pct exec <id> -- getent hosts github.com` | `pct set <id> --nameserver <ip>`; with Tailscale MagicDNS on the host, `pct-bootstrap` switches systemd-resolved to its stub when names do not resolve |
+| Tailscale ACL | from the CT after joining: `curl -skI https://satanas.tail79ff1.ts.net:8443 \| head -1` | the ACL must let the CT reach `satanas:8443` (Connect) |
+| Tailscale tag for OAuth keys | n/a | `tag:paseo-ct` (or `--ts-tag`) must exist in the ACL `tagOwners` and be allowed for the OAuth client (`auth_keys` scope) |
+
+## 3. What the bootstrap does to a CT that already has things on it
+
+`bootstrap-paseo-ct.sh`, as the admin user. Steps in order (the `step=` value of the result line):
+
+1. **prereq**: refuses root (exit 3), unsupported OS (3), no passwordless sudo (3). Installs `curl git ca-certificates gnupg sudo` with apt. Ref `main` triggers the "not pinned" warning.
+2. **tailscale**: no `/dev/net/tun` and not yet joined: exit 3 with the exact LXC lines. Installs Tailscale with the official installer if missing. Already joined: untouched. With a key: `sudo tailscale up --auth-key=file:<0600 temp file>` (an old client without `file:` support: exit 3 rather than put the key in argv). Without a key: prints the login URL, continues (`tailscale=login-needed`).
+3. **op**: installs the 1Password CLI from the 1Password apt repo when `op` is absent (new keyring `/usr/share/keyrings/1password-archive-keyring.gpg` and `/etc/apt/sources.list.d/1password.list`).
+4. **chezmoi, config**: installs chezmoi into `~/.local/bin` if missing. Writes `~/.config/chezmoi/chezmoi.toml` ONLY if absent; an existing file is left untouched (so an old config keeps its old `op_backend`: check it, section 5).
+5. **init, apply**: clones/updates `~/.local/share/chezmoi` at `--ref` (an existing clone is force-checked-out detached at that ref: local edits in it are overwritten), runs `chezmoi init --no-tty`, then a selective `chezmoi apply --force` of exactly 9 files: `~/.local/bin/{secret-read,agent-host-setup,paseo-setup,paseo-version,agents-update,agent-alert,install-ai}`, `~/.config/secret-read/config`, `~/.local/share/agent-host/mise-agents.toml`. Existing copies of those files are overwritten with the repo version (no backup). No `run_*` script runs.
+6. **agent-host**: `agent-host-setup --paseo --agent <flavor>`:
+   - prerequisites (`libatomic1 jq curl git`) and mise (`~/.local/bin/mise`) installed when missing;
+   - the mise config `~/.config/mise/config.toml`: when it exists, only the missing tools of the template for THIS flavor are merged in (existing versions never changed). Backup before a change: `~/.config/mise/config.toml.bak-agent-host`;
+   - `~/.bashrc` managed block (mise shims, `~/.local/bin`, pinned `MISE_*_DIR`) and a PATH preamble before the Ubuntu interactive guard;
+   - **Paseo migration (mise to npm -g)**: installs `npm install -g @getpaseo/cli@latest`; then removes the `npm:@getpaseo/cli` entry from the active mise config, the main config and the legacy conf.d file, each with a backup `<file>.bak-agent-host-paseo`, runs `mise uninstall --all` on the mise copy, then rewrites and restarts `paseo.service` through `sudo -n paseo-setup`. A failed npm install keeps the mise entry and copy (non-zero exit);
+   - the CLI of the flavor through `install-ai --only <flavor>` (claude codex copilot grok pi omp agy) or a merge into the mise config (opencode cline gemini vibe). A mise copy of a CLI that `install-ai` now owns is uninstalled only once the native one answers `--version`;
+   - the flavor is persisted in `~/.config/agent-host/agent` (single-agent file; later runs without `--agent` reuse it, `--check` reports only that agent).
+7. **paseo**: `sudo -n paseo-setup --user <admin> --provider <id>`:
+   - writes/updates `~/.paseo/config.json` (listen `0.0.0.0:6767`, relay OFF, web UI ON, hostnames);
+   - **WARNING, one provider per CT**: `--provider <id>` leaves ONLY that provider enabled in `~/.paseo/config.json` and disables the others (other keys untouched). Before running it on an old CT, check that no workspace or running agent of another provider is in use there (not verified on a real host with live agents);
+   - installs `paseo-firewall.service` (port 6767 dropped except `lo` and `tailscale0`), `paseo.service` (`ExecStart=/usr/bin/env <paseo> daemon run`, rewritten on every run, so a mise-era ExecStart is replaced) and `paseo-health.timer`; copies itself to `/usr/local/bin/paseo-setup`;
+   - **local drop-ins** `paseo.service.d/*.conf` that redefine `ExecStart` silently win over the unit: they are only REPORTED (warning with `fix: sudo mv <file> /root/<file>.bak; sudo systemctl daemon-reload; sudo systemctl restart paseo.service`), never removed;
+   - **no Paseo password yet**: the service is NOT started (warning, not a failure). As the admin user run `paseo daemon set-password`, then `sudo systemctl start paseo.service paseo-health.timer`.
+8. **timer**: `sudo agents-update --install-timer --at 05:00 --user <admin> --restart-on paseo=paseo.service`: writes a tiny launcher `/usr/local/bin/agents-update` that execs `~/.local/bin/agents-update` of the admin user, writes `agents-update.service` and `.timer` (daily 05:00, `Persistent=true`) and restarts `paseo.service` only when the Paseo version changed and the run kept the new set. **The root file is a launcher, not a copy**: a new chezmoi apply (or a manual copy to `~/.local/bin/agents-update` on hosts without chezmoi) is enough; re-run the `--install-timer` command only to migrate an old full root copy (kept as `agents-update.bak-<date>`, rollback = move it back) or when the timer changes. The root-copy caveat still applies to `/usr/local/bin/paseo-setup` (refreshed by re-running `paseo-setup`) and `/usr/local/bin/agent-alert`.
+9. **alerts** (non-fatal): needs `~/.config/agent-alert.conf`, which only exists after the Connect token is enrolled. Until then `alerts=pending`.
+
+## 4. After the script: the manual doors
+
+Printed by `paseo-ct-new` (and the bootstrap), never run, because they need admin secrets.
+
+1. **Fleet inventory** (Infra vault item `Fleet Inventory`, see [FLEET.md](FLEET.md)) gets an entry:
+   ```yaml
+   <name>:
+     tailnet_name: <name>
+     kind: chezmoi-linux
+     ssh_user: <admin>
    ```
+2. **Connect token**, from a workstation signed in to 1Password as admin (`eval $(op signin)`):
+   `connect-enroll --server satanas --url https://satanas.tail79ff1.ts.net:8443 <name>` (see [SECRETS.md](SECRETS.md)).
+3. **Agent login**, as the admin user in the CT (`pct exec <id> -- sudo -H -u <admin> bash -l`, or SSH over the tailnet): claude: `claude` (browser sign-in: the URL is printed, open it on your workstation); codex: `codex login` (browser or device code); other flavors: the CLI's own login (`copilot`, `grok`, `opencode auth login`, `gemini`, `vibe`...). Which of them need a browser: not verified for each CLI on a real host; assume all do except API-key setups.
+4. **Alerts**: `paseo-ct-new <name> --flavor <f> --post-enroll`, or by hand in the CT: `dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test` (the last sends a real Telegram message). This sets `/etc/agent-alert.conf`, read by `paseo-health` (root). Until then "Paseo is down" never reaches Telegram.
+5. **Paseo password**: `paseo daemon set-password` (section 3, step 7).
+6. **Dispatcher registration**: `bin/register-hosts.sh`. It lives in the `paseo-fleet` project on the `paseo` host, NOT in this repo.
 
-3. **Day 1b, from a workstation**: `connect-enroll ...` pushes a 1Password Connect token to the
-   container (it must be in the fleet inventory). See [SECRETS.md](SECRETS.md).
-4. **Agent login**: log the agent in on the container, then register it on the dispatcher.
+## 5. Verification checklist
 
-## Pinning
+Run in the CT as the admin user.
 
-`<ref>` in the URL and `--ref` must be the same tag or sha. `main` works but is not pinned: the
-script warns. The URL fetches the script, `--ref` selects the dotfiles checkout used by chezmoi.
+| Check | Command | Expect |
+| --- | --- | --- |
+| Bootstrap state | `bash bootstrap-paseo-ct.sh --check --flavor <f>` (from a repo checkout: `scripts/`) | last line `BOOTSTRAP_RESULT status=ok step=check ...`, exit 0. Exit 4 and `step=<first missing step>` otherwise |
+| Paseo install channel | `paseo-version` | `Install : npm -g` (not mise) |
+| Daemon health | `curl -fsS 127.0.0.1:6767/api/health` | HTTP 200 JSON (needs the password set, section 3) |
+| Service command | `systemctl show paseo -p ExecStart` | `/usr/bin/env <...>/paseo daemon run --home ...`; a different path means a drop-in override |
+| Update dry run, service environment | `sudo systemd-run --pty --wait -p User=<admin> -p Environment=HOME=/home/<admin> /usr/local/bin/agents-update --dry-run` (or `systemctl start agents-update.service` then `journalctl -u agents-update -e`) | lists what mise would upgrade, no errors. Not verified on a real host |
+| Tailscale | `tailscale ip -4` | an address (`tailscale=up`) |
+| Chezmoi config | `grep op_backend ~/.config/chezmoi/chezmoi.toml` | `connect`; an old file may say otherwise |
+| Alerts | `agent-alert --test` | one status line per backend, exit 0 (sends a real message) |
 
-## Options
+## 6. Rollback and troubleshooting
+
+Rollback per step (nothing is deleted automatically):
+
+| Step | Undo |
+| --- | --- |
+| create | `pct stop <id> && pct destroy <id>` (only when the CT is yours to lose; take `pct-snapshot` first on a CT you adopt) |
+| tun lines | delete the two lines from `/etc/pve/lxc/<id>.conf`, reboot the CT |
+| day 0 | `rm /etc/sudoers.d/90-<user>`, remove `/etc/ssh/sshd_config.d/00-no-root.conf` and restart sshd, `systemctl enable --now postfix` |
+| tailscale | `sudo tailscale logout`, remove the machine in the admin console |
+| mise to npm migration | restore `<config>.bak-agent-host-paseo` (and `config.toml.bak-agent-host`), `mise install`; `npm uninstall -g @getpaseo/cli` |
+| paseo-setup | `sudo paseo-setup --uninstall` (units and firewall; `~/.paseo` kept); restore your `config.json` provider keys by hand |
+| timer | `sudo agents-update --uninstall-timer` |
+
+Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-new` steps 1-6 are: preflight, create, day 0, key, day 1, registration):
+
+| Exit | Meaning | Typical `step=` and fix |
+| --- | --- | --- |
+| 0 | ok | `alerts=pending` is normal before the Connect token is enrolled; `tailscale=login-needed`: run `sudo tailscale up` in the CT and open the URL |
+| 2 | usage | `--adopt` without `--user` and zero or several admin candidates in the CT (pass `--user`), bad flavor (`muse`), invalid name/option, `--ts-authkey-stdin` on a terminal |
+| 3 | prerequisite | `paseo-ct-new`: `--adopt` and no CT of that name (closest names listed), or several CTs with that name (pass `--ctid`). `step=prereq`: run as root or no passwordless sudo (`pct-bootstrap`), not Debian/Ubuntu. `step=tailscale`: `/dev/net/tun` missing (section 2), or a Tailscale client too old for `--auth-key=file:` (`sudo tailscale update`). `paseo-ct-new` `step=1`: no local `pct` and no `--pve`, no template (`pveam update && pveam download local <template>`), CT id conflict. `step=5` with exit 3: the CT-side prerequisite above |
+| 4 | a step failed | re-run the SAME command: every step is idempotent. `step=prereq`: apt lock held (`fuser /var/lib/dpkg/lock-frontend`, wait, re-run). `step=op`: the 1Password apt repo or key is unreachable (DNS/egress to `downloads.1password.com`). `step=tailscale`: `tailscale up` rejected the key (expired after 1 h, already used: one-time keys, tag not allowed). `step=init`: GitHub unreachable or bad `--ref`. `step=agent-host` or `paseo`: read the log above the result line (`journalctl -u paseo -e`). `paseo-ct-new` `step=2`/`3`: Proxmox error from `pct create` (storage, template) or `pct-bootstrap` |
+
+`BOOTSTRAP_RESULT` is the last stdout line of the bootstrap; `paseo-ct-new` relays it on stderr and ends with its own `PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown>`. `--dry-run` on either prints the plan and changes nothing.
+
+## 7. Updating a container later
+
+- **agents-update timer** (daily 05:00): upgrades the mise-managed CLIs (with smoke test and whole-set rollback) and Paseo (`npm install -g @getpaseo/cli@latest`, restart of `paseo.service` on a version change). Alerts go through `agent-alert`.
+- **Fleet**: `fleet up` (see [FLEET.md](FLEET.md)) rolls the repo changes (chezmoi apply) to the fleet. It does not refresh the root copies in `/usr/local/bin`: re-run `agents-update --install-timer ...` after a script change (section 3, step 8).
+- **New CLIs or flavors are NOT added automatically**: the CT has one flavor (`~/.config/agent-host/agent`). To change it, run `agent-host-setup --agent <other>` and `sudo paseo-setup --user <admin> --provider <other>` by hand, or use a separate CT.
+- To re-apply the whole bootstrap on an old CT after a repo change: `paseo-ct-new <name> --flavor <f> --ref <tag>`.
+
+## 8. Retag an already-joined CT
+
+CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap runs, once and only then:
+
+```bash
+sudo tailscale set --advertise-tags=tag:paseo-ct
+```
+
+`tailscale set` changes only that setting (no `up`, no `--reset`, no new login, no auth key in argv). A node that already carries the tag is left alone, silently. The result is reported as `tag=ok|pending|failed` on the `BOOTSTRAP_RESULT` and `PASEO_CT_RESULT` lines:
+
+| `tag=` | Meaning |
+| --- | --- |
+| `ok` | the node carries `tag:paseo-ct` |
+| `pending` | not applied yet: an old client without `set --advertise-tags` (upgrade it, or run the command above by hand), the ACL not propagated yet, or the node is not logged in. Re-run |
+| `failed` | `tailscale set` was refused: `tag:paseo-ct` is most likely not in `tagOwners` or the ACL is not saved yet. Nothing was broken; fix the ACL, re-run |
+
+Before running it on existing CTs:
+
+1. Save the ACL first: `tagOwners` must list `tag:paseo-ct` (e.g. `autogroup:admin`) and the grants must be in place (members to `tag:paseo-ct` all ports; `tag:paseo-ct` to `tag:op-connect` `tcp:8443` only). Otherwise the retag fails or the CT loses access to the Connect server.
+2. After tagging, the node leaves your ownership: Tailscale SSH rules based on `autogroup:self` no longer apply to it. Plain SSH on port 22 works through the members grant.
+3. A fresh join with an OAuth/auth key already carries the tag; the bootstrap only verifies it. A browser login (no key) yields a user-owned untagged node: re-run the same command afterwards and the retag applies.
+
+Rollback (the node stays on the tailnet, back under your ownership rules):
+
+```bash
+sudo tailscale set --advertise-tags=
+# if the node needs re-authentication afterwards:
+sudo tailscale up
+```
+
+## Reference
+
+### Tailscale key (paseo-ct-new step 4), first available wins
+
+1. `--ts-authkey-stdin` (first stdin line) or env `TS_AUTHKEY`.
+2. A one-time key (not reusable, not ephemeral, preauthorized, expires in 1 h, tag `--ts-tag`, default `tag:paseo-ct`) minted through the Tailscale OAuth client stored in `op://Infra/Tailscale OAuth/{client-id,client-secret}` (`--ts-oauth-item` or env `PASEO_TS_OAUTH_ITEM` renames the item), read with `secret-read` on the machine running `paseo-ct-new`. The OAuth client needs the `auth_keys` scope and the tag. The token endpoint and the keys endpoint were checked against Tailscale's OAuth documentation; the exact JSON body of the key creation call was not verified against the API reference, and nothing was run against a real tailnet.
+3. None: the bootstrap prints the login URL (`tailscale=login-needed`).
+
+The key travels on stdin only (never in an argument, the output or a log; curl secrets go through `--config -`).
+
+### Bootstrap options
 
 | Option | Meaning |
 | --- | --- |
-| `--flavor NAME` | required: claude codex copilot grok pi omp agy opencode cline gemini vibe (`muse` is unsupported; `agy` maps to the `antigravity` provider) |
-| `--ref`, `--repo` | dotfiles ref (default `main`) and repo (default `jsoyer/dotfiles`) |
+| `--flavor NAME` | required (see section 1) |
+| `--ref`, `--repo` | dotfiles ref (default `main`, NOT pinned: pin a tag or sha) and repo (default `jsoyer/dotfiles`). The URL ref and `--ref` must be the same |
 | `--connect-url` | 1Password Connect URL (default `https://satanas.tail79ff1.ts.net:8443`) |
 | `--no-tailscale` | skip Tailscale |
-| `--ts-authkey-stdin` | read the auth key from the first stdin line (needs a real pipe, not `curl | bash`) |
+| `--ts-authkey-stdin` | read the auth key from the first stdin line (a real pipe, not `curl \| bash`) |
 | `--dry-run`, `--check` | print the plan / the state, change nothing |
 | `--yes` | accepted for orchestrators; the script never prompts |
 
-The Tailscale auth key comes from `TS_AUTHKEY` or stdin only, never from an argument. It is never
-printed and is unset afterwards. With a recent `tailscale` it goes through a 0600 temp file
-(`--auth-key=file:`); an older client gets it in argv for the single `tailscale up` call.
-Without a key the script runs `tailscale up --timeout=20s`, prints the login URL and carries on
-(`tailscale=login-needed`).
+Exit codes of the bootstrap: `0` ok, `2` bad usage, `3` prerequisite missing, `4` a step failed. Result line:
+`BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=up|login-needed|skipped op=ok|missing alerts=ok|pending`.
+Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host, paseo, timer, alerts. `--check` prints the same line (exit 4 and `step=` the first missing step when the CT is not fully bootstrapped).
 
-## Orchestrator contract
+`paseo-ct-new` options: `--flavor --pve --pve-user --ctid --template --storage --cores --memory --disk --bridge --user --ssh-key --ts-authkey-stdin --ts-tag --ts-oauth-item --ref --repo --connect-url --post-enroll --dry-run` (see `paseo-ct-new --help`). Without `--ref`, the bootstrap and `pct-bootstrap` come from the local checkout when run inside the repo, else from `main` (unpinned, warned).
 
-Logs go to stderr. The last stdout line is always:
+### The manual 4-step flow (alternative to `paseo-ct-new`)
 
-```
-BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=up|login-needed|skipped op=ok|missing
-```
-
-Exit codes: `0` ok, `2` bad usage, `3` prerequisite missing (root, sudo, apt, `/dev/net/tun`),
-`4` a step failed. Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host, paseo,
-timer. Re-running resumes: each step is idempotent. `--check` prints the same line (exit 4 and
-`step=` the first missing step when the container is not fully bootstrapped).
-
-## What chezmoi applies
-
-`chezmoi init --no-tty` runs no script. The apply is selective (parents non-recursive) and writes
-only: `~/.local/bin/{secret-read,agent-host-setup,paseo-setup,paseo-version,agents-update,agent-alert,install-ai}`,
-`~/.config/secret-read/config` and `~/.local/share/agent-host/mise-agents.toml`. No `run_*` script
-runs; the seed `~/.config/chezmoi/chezmoi.toml` answers every prompt of `.chezmoi.toml.tmpl`
-(`package_profile = "base"`, `op_backend = "connect"`).
-
-## Requirements
-
-- **Tailscale ACL** must let the container reach `satanas:8443` (the Connect server).
-- **LXC**: `/dev/net/tun` must exist. On the Proxmox host add to `/etc/pve/lxc/<ctid>.conf`, then
-  restart the container:
-
-  ```
-  lxc.cgroup2.devices.allow: c 10:200 rwm
-  lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
-  ```
-
-  Nesting (`features: nesting=1`) is recommended for systemd services in the container.
+1. Proxmox host: `pct-bootstrap <ctid> --user <admin> --no-postfix`.
+2. In the CT as the admin user: `curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<ref>/scripts/bootstrap-paseo-ct.sh | TS_AUTHKEY=... bash -s -- --flavor <f> --ref <ref>`.
+3. Workstation: `connect-enroll ...`, then in the CT the alert install (section 4).
+4. Agent login and dispatcher registration (section 4).

@@ -3,8 +3,8 @@
 chezmoi, op, agent-host-setup, paseo-setup, agents-update) in a temp HOME.
 
 Every stub call is appended to one log (argv only). The Tailscale auth key must
-never show in stdout/stderr nor in the log (except the documented argv fallback
-for a tailscale without `file:` support).
+never show in stdout/stderr nor in the log; with a tailscale without `file:` support
+the script stops (exit 3) instead of using argv.
 
 Python 3.9 compatible, stdlib only.
 """
@@ -20,10 +20,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/bootstrap-paseo-ct.sh"
-KEY = "tskey-auth-FAKE-SECRET-DO-NOT-LEAK"
+KEY = "FAKE-SECRET-DO-NOT-LEAK"
 RESULT_RE = re.compile(
     r"^BOOTSTRAP_RESULT status=(ok|failed) step=\S+ flavor=\S+ host=\S+ "
-    r"tailscale=(up|login-needed|skipped) op=(ok|missing)$"
+    r"tailscale=(up|login-needed|skipped) op=(ok|missing) alerts=(ok|pending) tag=(ok|pending|failed|skipped)$"
 )
 
 LOGGER = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FAKE_ROOT/calls.log"\n'
@@ -61,6 +61,19 @@ STOCK = {
 echo "tailscale $*" >> "$FAKE_ROOT/calls.log"
 case "$1" in
   ip) [ -f "$FAKE_ROOT/ts-joined" ] && { echo 100.64.0.1; exit 0; }; exit 1 ;;
+  status)
+    tags=""; [ -f "$FAKE_ROOT/ts-tagged" ] && tags='"tag:paseo-ct"'
+    state=Running; [ -f "$FAKE_ROOT/ts-joined" ] || state=NeedsLogin
+    printf '{\\n "BackendState": "%s",\\n "Self": {\\n  "HostName": "h",\\n  "Tags": [%s]\\n },\\n "Peer": {"k": {"Tags": ["tag:paseo-ct"]}}\\n}\\n' "$state" "$tags"
+    exit 0 ;;
+  set)
+    if [ "$2" = "--help" ]; then
+      [ -f "$FAKE_ROOT/ts-noset" ] && echo "  --accept-dns" || echo "  --advertise-tags string"
+      exit 0
+    fi
+    [ -f "$FAKE_ROOT/ts-set-fails" ] && { echo "tag not permitted" >&2; exit 1; }
+    [ -f "$FAKE_ROOT/ts-set-lag" ] || touch "$FAKE_ROOT/ts-tagged"
+    exit 0 ;;
   up)
     if [ "$2" = "--help" ]; then
       [ -f "$FAKE_ROOT/ts-nofile" ] && echo "  --auth-key string" || echo "  --auth-key string  (or file:path)"
@@ -68,7 +81,8 @@ case "$1" in
     fi
     case "$2" in
       --auth-key=file:*) f="${2#--auth-key=file:}"; [ -s "$f" ] || exit 1
-                         echo "keyfile $f" >> "$FAKE_ROOT/calls.log"; touch "$FAKE_ROOT/ts-joined"; exit 0 ;;
+                         echo "keyfile $f" >> "$FAKE_ROOT/calls.log"; touch "$FAKE_ROOT/ts-joined"
+                         [ -f "$FAKE_ROOT/key-untagged" ] || touch "$FAKE_ROOT/ts-tagged"; exit 0 ;;
       --auth-key=*) touch "$FAKE_ROOT/ts-joined"; exit 0 ;;
     esac
     printf 'To authenticate, visit:\\n\\n\\thttps://login.tailscale.com/a/abc123\\n'; exit 1 ;;
@@ -79,8 +93,8 @@ esac
 }
 
 REAL_TOOLS = ("bash", "sh", "env", "cat", "mktemp", "rm", "mkdir", "mv", "cp", "grep", "head",
-              "sed", "dirname", "basename", "hostname", "touch", "chmod")
-HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update")
+              "sed", "dirname", "basename", "hostname", "touch", "chmod", "tr")
+HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update", "agent-alert")
 
 
 class Bootstrap(unittest.TestCase):
@@ -205,7 +219,7 @@ class Bootstrap(unittest.TestCase):
 
     # --- profile + config -------------------------------------------------------
     def test_ubuntu_and_debian_profiles(self):
-        for ident, profile in (("ubuntu", "ubuntu-server"), ("debian", "debian")):
+        for ident, profile in (("ubuntu", "ubuntu-server"), ("debian", "debian-server")):
             with self.subTest(ident):
                 self.set_os(ident)
                 cfg = self.home / ".config/chezmoi/chezmoi.toml"
@@ -244,14 +258,15 @@ class Bootstrap(unittest.TestCase):
         self.assertFalse(os.path.exists(keyfile), "temp key file must be removed")
         self.assertEqual(self.result(r)["tailscale"], "up")
 
-    def test_authkey_argv_fallback_when_no_file_support(self):
+    def test_authkey_refused_when_tailscale_has_no_file_support(self):
+        # An old tailscale would need the key in argv (visible in `ps`): the script stops instead.
         (self.tmp / "ts-nofile").write_text("")
-        r = self.ok(env={"TS_AUTHKEY": KEY})
+        r = self.run_script("--flavor", "claude", env={"TS_AUTHKEY": KEY})
+        self.assertEqual(r.returncode, 3, r.stderr)
         self.assertNotIn(KEY, r.stdout + r.stderr)
-        leaks = [c for c in self.calls() if KEY in c]
-        self.assertEqual(len(leaks), 2)  # the sudo call and the tailscale it execs
-        for leak in leaks:
-            self.assertRegex(leak, r"^(sudo )?tailscale up --auth-key=")
+        self.assertEqual([c for c in self.calls() if KEY in c], [], "key must never reach any argv")
+        self.assertEqual([c for c in self.calls() if c.startswith("sudo tailscale up")], [])
+        self.assertIn("status=failed", r.stdout)
 
     def test_authkey_from_stdin(self):
         r = self.ok("--ts-authkey-stdin", stdin=KEY + "\n")
@@ -311,6 +326,34 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual((res["status"], res["step"], res["flavor"], res["op"]), ("ok", "done", "claude", "ok"))
         self.assertEqual(r.stdout.strip().splitlines()[-1].split()[0], "BOOTSTRAP_RESULT")
 
+    def user_conf(self):
+        conf = self.home / ".config/agent-alert.conf"
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text('ALERT_TELEGRAM_BOT_TOKEN="x"\n')
+        conf.chmod(0o600)
+
+    def test_alerts_pending_without_user_conf_prints_follow_up(self):
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["alerts"], "pending")
+        self.assertFalse(any(c.startswith("agent-alert") for c in self.calls()))
+        self.assertIn("dotfiles-generated-config alert && agent-alert --install-system", r.stderr)
+
+    def test_alerts_ok_installs_system_conf_last(self):
+        self.user_conf()
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["alerts"], "ok")
+        calls = self.calls()
+        self.assertEqual(calls[-1], "agent-alert --install-system")
+        self.assertLess(self.index("agents-update", calls), self.index("agent-alert", calls))
+        self.assertNotIn("dotfiles-generated-config alert &&", r.stderr)
+
+    def test_alerts_failure_is_not_fatal(self):
+        self.user_conf()
+        r = self.ok("--no-tailscale", env={"FAKE_FAIL": "agent-alert"})
+        res = self.result(r)
+        self.assertEqual((res["status"], res["alerts"]), ("ok", "pending"))
+        self.assertIn("agent-alert --install-system", r.stderr)
+
     def test_dry_run_changes_nothing(self):
         before = self.tree()
         r = self.run_script("--flavor", "claude", "--dry-run", env={"TS_AUTHKEY": KEY})
@@ -357,6 +400,83 @@ class Bootstrap(unittest.TestCase):
         r2 = self.ok(env={"TS_AUTHKEY": KEY})
         self.assertEqual(self.result(r2)["step"], "done")
         self.assertFalse(any(x.startswith("curl") for x in self.calls()))
+
+    # --- tailscale tag (tag:paseo-ct) -----------------------------------------------
+    def joined(self, tagged=False):
+        (self.tmp / "ts-joined").write_text("")
+        if tagged:
+            (self.tmp / "ts-tagged").write_text("")
+
+    def test_joined_untagged_node_is_retagged_with_set_only(self):
+        self.joined()
+        r = self.ok()
+        c = self.calls()
+        self.assertEqual(self.result(r)["tag"], "ok")
+        self.index("sudo tailscale set --advertise-tags=tag:paseo-ct", c)
+        self.assertFalse(any(x.startswith(("sudo tailscale up", "tailscale up")) for x in c), c)
+        self.assertFalse(any("--reset" in x or "--auth-key" in x for x in c), c)
+
+    def test_joined_tagged_node_is_left_alone(self):
+        self.joined(tagged=True)
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "ok")
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_peer_tags_do_not_count_as_own_tag(self):
+        # the stub's Peer always has the tag: an untagged Self must still be retagged
+        self.joined()
+        self.ok()
+        self.assertTrue(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_tailscale_without_set_advertise_tags_prints_manual_command(self):
+        self.joined()
+        (self.tmp / "ts-noset").write_text("")
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "pending")
+        self.assertIn("sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_refused_retag_is_failed_nonfatal_and_explained(self):
+        self.joined()
+        (self.tmp / "ts-set-fails").write_text("")
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "failed")
+        self.assertIn("tagOwners", r.stderr)
+        self.assertIn("Nothing was broken", r.stderr)
+
+    def test_retag_not_yet_visible_is_pending(self):
+        self.joined()
+        (self.tmp / "ts-set-lag").write_text("")
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "pending")
+
+    def test_fresh_join_with_key_is_verified_not_retagged(self):
+        r = self.ok(env={"TS_AUTHKEY": KEY})
+        self.assertEqual(self.result(r)["tag"], "ok")
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertNotIn(KEY, r.stdout + r.stderr)
+
+    def test_login_url_fallback_warns_untagged_and_is_pending(self):
+        r = self.ok()
+        self.assertEqual(self.result(r)["tag"], "pending")
+        self.assertIn("UNTAGGED", r.stderr)
+        self.assertIn("re-run", r.stderr)
+
+    def test_no_tailscale_means_tag_skipped(self):
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["tag"], "skipped")
+
+    def test_dry_run_prints_retag_without_running_it(self):
+        self.joined()
+        shutil.copy(self.stock / "tailscale", self.bin / "tailscale")
+        r = self.run_script("--flavor", "claude", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("+ sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
+        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+
+    def test_invalid_ts_tag_is_usage_error(self):
+        r = self.run_script("--flavor", "claude", "--ts-tag", "paseo ct")
+        self.assertEqual(r.returncode, 2)
 
 
 if __name__ == "__main__":

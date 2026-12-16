@@ -2,7 +2,7 @@
 {{- $mp              := includeTemplate "machine-profile" . -}}
 {{- $isRPi           := eq $mp "rpi" -}}
 {{- $isDebian        := eq $mp "debian" -}}
-{{- $isUbuntuServer  := eq $mp "ubuntu-server" -}}
+{{- $isUbuntuServer  := or (eq $mp "ubuntu-server") (eq $mp "debian-server") -}}
 {{- $isUbuntuDesktop := eq $mp "ubuntu-desktop" -}}
 {{- $isUbuntu        := or $isUbuntuServer $isUbuntuDesktop -}}
 {{- $isFedoraAtomic  := eq $mp "fedora-atomic" -}}

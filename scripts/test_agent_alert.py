@@ -770,5 +770,130 @@ class Bash32Portability(unittest.TestCase):
             self.assertRegex(text, r"\b%s\b" % cat)
 
 
+SUDO_STUB = (
+    "#!/bin/sh\n"
+    'echo "sudo $*" >> "$STUB_LOG"\n'
+    '[ "$1" = "-n" ] && shift\n'
+    'exec "$@"\n'
+)
+# Drops -o/-g (the test user is not root) and runs the real install.
+INSTALL_STUB = (
+    "#!/bin/sh\n"
+    'echo "install $*" >> "$STUB_LOG"\n'
+    'a=""; while [ $# -gt 0 ]; do case "$1" in -o|-g) shift ;; *) a="$a $1" ;; esac; shift; done\n'
+    "exec %s $a\n"
+)
+
+
+class InstallSystem(SandboxCase):
+    box = AgentAlert.box
+    assert_no_secret = AgentAlert.assert_no_secret
+
+    def setup_box(self, conf=TG_CONF, mode=0o600, with_sudo=True):
+        sb = self.box()
+        system = sb.tmp / "etc-agent-alert.conf"
+        sb.env["AGENT_ALERT_SYSTEM_CONF"] = str(system)
+        user = sb.home / ".config/agent-alert.conf"
+        user.parent.mkdir(parents=True)
+        if conf is not None:
+            user.write_text(conf)
+            user.chmod(mode)
+        if with_sudo:
+            (sb.stubs / "sudo").write_text(SUDO_STUB)
+            (sb.stubs / "install").write_text(INSTALL_STUB % shutil.which("install"))
+            for n in ("sudo", "install"):
+                (sb.stubs / n).chmod(0o755)
+        else:
+            (sb.stubs / "sudo").unlink()
+        return sb, user, system
+
+    def test_installs_0600_via_sudo_install_and_prints_no_secret(self):
+        sb, user, system = self.setup_box()
+        r = sb.run("agent-alert", "--install-system")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(system.read_text(), TG_CONF)
+        self.assertEqual(stat.S_IMODE(system.stat().st_mode), 0o600)
+        self.assertIn("sudo -n install -m 0600 -o root -g root", sb.calls())
+        self.assert_no_secret(sb, r, TG_TOKEN)
+        self.assertNotIn("curl", sb.calls())
+
+    def test_idempotent_noop_when_identical(self):
+        sb, user, system = self.setup_box()
+        self.assertEqual(sb.run("agent-alert", "--install-system").returncode, 0)
+        before = sb.calls().count("install ")
+        r = sb.run("agent-alert", "--install-system")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("already up to date", r.stdout + r.stderr)
+        self.assertEqual(sb.calls().count("install "), before)
+        self.assertEqual(list(sb.tmp.glob("etc-agent-alert.conf.bak-*")), [])
+
+    def test_backs_up_a_different_system_file_first(self):
+        sb, user, system = self.setup_box()
+        system.write_text('ALERT_BACKEND="none"\n')
+        system.chmod(0o600)
+        r = sb.run("agent-alert", "--install-system")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(system.read_text(), TG_CONF)
+        baks = list(sb.tmp.glob("etc-agent-alert.conf.bak-*"))
+        self.assertEqual(len(baks), 1)
+        self.assertEqual(baks[0].read_text(), 'ALERT_BACKEND="none"\n')
+        self.assertEqual(stat.S_IMODE(baks[0].stat().st_mode), 0o600)
+
+    def refused(self, sb, system):
+        r = sb.run("agent-alert", "--install-system")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertFalse(system.exists())
+        self.assertNotIn("install -m", sb.calls())
+        self.assert_no_secret(sb, r, TG_TOKEN)
+        return r
+
+    def test_refuses_group_readable_source(self):
+        sb, user, system = self.setup_box(mode=0o640)
+        self.assertIn("chmod 600", self.refused(sb, system).stderr)
+
+    def test_refuses_missing_source(self):
+        sb, user, system = self.setup_box(conf=None)
+        self.assertIn("not found", self.refused(sb, system).stderr)
+
+    def test_refuses_source_without_token_or_chat(self):
+        for conf in (
+            'ALERT_TELEGRAM_CHAT_ID="%s"\n' % CHAT,
+            'ALERT_TELEGRAM_BOT_TOKEN="%s"\n' % TG_TOKEN,
+            'ALERT_TELEGRAM_BOT_TOKEN=""\nALERT_TELEGRAM_CHAT_ID="%s"\n' % CHAT,
+            'ALERT_TELEGRAM_BOT_TOKEN="%s"\nALERT_TELEGRAM_CHAT_ID=""\n' % TG_TOKEN,
+        ):
+            with self.subTest(conf=conf.splitlines()[0][:30]):
+                sb, user, system = self.setup_box(conf=conf)
+                self.assertIn("ALERT_TELEGRAM", self.refused(sb, system).stderr)
+
+    def test_accepts_tg_chat_id_fallback(self):
+        conf = 'ALERT_TELEGRAM_BOT_TOKEN="%s"\nTG_CHAT_ID="%s"\n' % (TG_TOKEN, CHAT)
+        sb, user, system = self.setup_box(conf=conf)
+        self.assertEqual(sb.run("agent-alert", "--install-system").returncode, 0)
+        self.assertEqual(system.read_text(), conf)
+
+    def test_honours_agent_alert_conf(self):
+        sb, user, system = self.setup_box(conf=None)
+        other = sb.tmp / "other.conf"
+        other.write_text(TG_CONF)
+        other.chmod(0o600)
+        sb.env["AGENT_ALERT_CONF"] = str(other)
+        self.assertEqual(sb.run("agent-alert", "--install-system").returncode, 0)
+        self.assertEqual(system.read_text(), TG_CONF)
+
+    def test_refuses_without_sudo_when_not_root(self):
+        if os.geteuid() == 0:
+            self.skipTest("root needs no sudo")
+        sb, user, system = self.setup_box(with_sudo=False)
+        r = sb.run("agent-alert", "--install-system")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertFalse(system.exists())
+
+    def test_help_documents_it_and_unknown_flag_still_rejected(self):
+        sb, user, system = self.setup_box()
+        self.assertIn("--install-system", sb.run("agent-alert", "--help").stdout)
+        self.assertEqual(sb.run("agent-alert", "--install-systm").returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,8 @@
 #
 # bootstrap-paseo-ct.sh — Day-1 bootstrap of a Paseo container (Proxmox LXC,
 # Debian or Ubuntu), run as the admin user created by `pct-bootstrap`.
-# Idempotent, resumable, never interactive.
+# Idempotent, resumable, never interactive. Writes machine_profile
+# `debian-server` on Debian and `ubuntu-server` on Ubuntu.
 #
 #   curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<ref>/scripts/bootstrap-paseo-ct.sh \
 #     | bash -s -- --flavor claude
@@ -14,6 +15,7 @@
 #                      NOT pinned: pin a tag or a sha for curl | bash)
 #   --repo OWNER/NAME  dotfiles repo (default jsoyer/dotfiles)
 #   --connect-url URL  1Password Connect URL (default https://satanas.tail79ff1.ts.net:8443)
+#   --ts-tag TAG       Tailscale tag the node must carry (default tag:paseo-ct)
 #   --no-tailscale     do not install / join Tailscale
 #   --ts-authkey-stdin read the Tailscale auth key from the first stdin line
 #                      (needs a real pipe: not with `curl | bash`; use the env var then)
@@ -24,8 +26,14 @@
 # Environment: TS_AUTHKEY (Tailscale auth key; never an argument, never printed).
 #
 # Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host,
-# paseo, timer. Logs go to stderr; stdout carries ONE final line:
-#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing>
+# paseo, timer, alerts (non-fatal). Logs go to stderr; stdout carries ONE final line:
+#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending> tag=<ok|pending|failed|skipped>
+#   tag: the node carries the Tailscale tag tag:paseo-ct (ok); an already-joined node gets it
+#   with `tailscale set --advertise-tags` (never `up`, never a new login); pending = not applied
+#   yet (log in / ACL not saved), failed = refused (tag not in tagOwners?), skipped = --no-tailscale.
+#   alerts=pending: no ~/.config/agent-alert.conf yet (the 1Password Connect token is
+#   enrolled AFTER bootstrap), so /etc/agent-alert.conf (read by paseo-health) is not
+#   installed; after connect-enroll run: dotfiles-generated-config alert && agent-alert --install-system
 # Exit codes: 0 ok, 2 bad usage, 3 prerequisite missing (root, sudo, apt,
 # /dev/net/tun), 4 a step failed. Re-running resumes: every step is idempotent.
 #
@@ -34,7 +42,7 @@ set -euo pipefail
 REPO="jsoyer/dotfiles"; REF="main"; FLAVOR=""
 CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
 WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
-STEP="usage"; TS_STATE="skipped"; HELP=0
+STEP="usage"; TS_STATE="skipped"; HELP=0; ALERTS="pending"; TAG_STATE="skipped"; TS_TAG="tag:paseo-ct"
 OS_RELEASE="${BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
@@ -64,8 +72,8 @@ finish() {
   (( HELP )) && exit "$rc"
   case "$rc" in 0|2|3|4) ;; *) rc=4 ;; esac
   local status=ok; (( rc == 0 )) || status=failed
-  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s\n' \
-    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)"
+  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s alerts=%s tag=%s\n' \
+    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)" "$ALERTS" "$TAG_STATE"
   exit "$rc"
 }
 trap finish EXIT
@@ -76,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     --ref)         [[ $# -ge 2 ]] || fail 2 "--ref needs a value"; REF="$2"; shift ;;
     --repo)        [[ $# -ge 2 ]] || fail 2 "--repo needs a value"; REPO="$2"; shift ;;
     --connect-url) [[ $# -ge 2 ]] || fail 2 "--connect-url needs a value"; CONNECT_URL="$2"; shift ;;
+    --ts-tag)      [[ $# -ge 2 ]] || fail 2 "--ts-tag needs a value"; TS_TAG="$2"; shift ;;
     --no-tailscale) WITH_TAILSCALE=0 ;;
     --ts-authkey-stdin) KEY_STDIN=1 ;;
     --yes|-y)      ;;
@@ -90,6 +99,7 @@ done
 [[ -n "$FLAVOR" ]] || fail 2 "--flavor is required (one of: $FLAVORS)"
 [[ "$FLAVOR" != muse ]] || fail 2 "flavor muse is unsupported on a Paseo container"
 case " $FLAVORS " in *" $FLAVOR "*) ;; *) fail 2 "invalid flavor '$FLAVOR' (one of: $FLAVORS)" ;; esac
+[[ "$TS_TAG" =~ ^tag:[A-Za-z0-9-]+$ ]] || fail 2 "invalid --ts-tag"
 [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail 2 "invalid --repo"
 [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || fail 2 "invalid --ref"
 [[ "$CONNECT_URL" =~ ^https://[A-Za-z0-9._:-]+(/[A-Za-z0-9._/-]*)?$ ]] || fail 2 "--connect-url must be an https URL"
@@ -113,7 +123,7 @@ STEP="prereq"
 OS_ID="$(. "$OS_RELEASE"; echo "${ID:-}")"
 case "$OS_ID" in
   ubuntu) PROFILE="ubuntu-server" ;;
-  debian) PROFILE="debian" ;;
+  debian) PROFILE="debian-server" ;;
   *) fail 3 "unsupported OS '$OS_ID' (Debian or Ubuntu only)" ;;
 esac
 have apt-get || fail 3 "apt-get not found (Debian or Ubuntu only)"
@@ -125,8 +135,43 @@ refresh_ts_state() {
   else TS_STATE=login-needed; fi
 }
 
+# Self section of `tailscale status --json` (before "Peer", which carries other nodes' tags).
+ts_self() { tailscale status --json 2>/dev/null | tr -d ' \n\t' | sed -n 's/.*"Self":{//p' | sed 's/"Peer":.*//'; }
+ts_running() { [[ "$(tailscale status --json 2>/dev/null | tr -d ' \n\t')" == *'"BackendState":"Running"'* ]]; }
+ts_has_tag() { [[ "$(ts_self)" == *"\"$TS_TAG\""* ]]; }
+retag_cmd() { echo "sudo tailscale set --advertise-tags=$TS_TAG"; }
+
+# Put an already-joined node under $TS_TAG. `tailscale set` only: nothing else is reset,
+# no login, no key in argv. Always non-fatal: sets TAG_STATE=ok|pending|failed.
+ensure_tag() {
+  if ! ts_running; then TAG_STATE=pending; warn "tailscale is not Running yet: tag $TS_TAG not checked"; return 0; fi
+  if ts_has_tag; then TAG_STATE=ok; log "tailscale: node already tagged $TS_TAG"; return 0; fi
+  if (( DRY_RUN )); then echo "  + $(retag_cmd)" >&2; TAG_STATE=pending; return 0; fi
+  local help rc=0
+  help="$(tailscale set --help 2>&1 || true)"
+  if [[ "$help" != *advertise-tags* ]]; then
+    TAG_STATE=pending
+    warn "this tailscale has no 'set --advertise-tags': upgrade it ('sudo tailscale update'), or run by hand: $(retag_cmd)"
+    return 0
+  fi
+  log "tailscale: node is not tagged $TS_TAG, running: $(retag_cmd)"
+  sudo -n tailscale set --advertise-tags="$TS_TAG" </dev/null >/dev/null 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    TAG_STATE=failed
+    warn "tailscale set --advertise-tags failed (exit $rc). Likely cause: $TS_TAG is not in tagOwners, or the ACL is not saved yet. Nothing was broken; fix the ACL and re-run."
+    return 0
+  fi
+  for _ in 1 2 3 4 5; do
+    ts_has_tag && { TAG_STATE=ok; log "tailscale: tag $TS_TAG applied"; return 0; }
+    sleep 1 2>/dev/null || true
+  done
+  TAG_STATE=pending
+  warn "tag $TS_TAG requested but not yet applied: the ACL (tagOwners) may not be saved yet; re-run to verify. Nothing was broken."
+}
+
 if (( CHECK )); then
   refresh_ts_state
+  [[ ! -f "$STATE_DIR/alerts.done" ]] || ALERTS=ok
   missing=""
   note() { [[ -n "$missing" ]] || missing="$1"; log "missing: $1"; }
   have curl && have git && have gpg || note prereq
@@ -177,15 +222,16 @@ else
     echo "  + sudo tailscale up (auth key from the environment/stdin: not shown)" >&2
   elif [[ -n "${TS_AUTHKEY:-}" ]]; then
     rc=0
-    if tailscale up --help 2>&1 | grep -q 'file:'; then
+    ts_help="$(tailscale up --help 2>&1 || true)"   # not a pipe into grep -q: SIGPIPE race under pipefail
+    if [[ "$ts_help" == *'file:'* ]]; then
       KEYFILE="$(umask 077; mktemp)"
       printf '%s' "$TS_AUTHKEY" > "$KEYFILE"
       sudo -n tailscale up --auth-key="file:$KEYFILE" </dev/null >/dev/null || rc=$?
       rm -f -- "$KEYFILE"; KEYFILE=""
     else
-      # Older tailscale: no file: support, the key has to travel in argv
-      # (visible in ps for the duration of this single command).
-      sudo -n tailscale up --auth-key="$TS_AUTHKEY" </dev/null >/dev/null || rc=$?
+      # Never put the key in argv (visible in `ps`): refuse instead.
+      unset TS_AUTHKEY
+      fail 3 "this tailscale has no --auth-key=file: support: upgrade it (re-run after 'sudo tailscale update' or the official installer), or run 'sudo tailscale up' by hand"
     fi
     unset TS_AUTHKEY
     (( rc == 0 )) || fail 4 "tailscale up failed (exit $rc); check the auth key"
@@ -193,9 +239,11 @@ else
     out="$(sudo -n tailscale up --timeout=20s </dev/null 2>&1)" || true
     url="$(printf '%s\n' "$out" | grep -Eo 'https://[^ ]+' | head -1 || true)"
     log "no TS_AUTHKEY: open this URL to log the container in: ${url:-<run 'sudo tailscale up'>}"
+    warn "a browser login creates a user-owned UNTAGGED node (not isolated by the ACL): after logging in, re-run this script, it will retag the node with $TS_TAG"
   fi
   unset TS_AUTHKEY
   (( DRY_RUN )) || refresh_ts_state
+  if ts_up; then ensure_tag; else TAG_STATE=pending; fi
 fi
 
 # --- 3. 1Password CLI -----------------------------------------------------------
@@ -303,6 +351,15 @@ log "agents-update timer"
 run sudo -n "$BIN/agents-update" --install-timer --at 05:00 --user "$ADMIN" --restart-on paseo=paseo.service
 mark timer
 
+# Non-fatal: the user conf only exists once the Connect token is enrolled, which
+# happens after bootstrap. Until then paseo-health (root) cannot alert.
+STEP="alerts"
+if [[ -f "$HOME/.config/agent-alert.conf" ]] && run "$BIN/agent-alert" --install-system; then
+  ALERTS=ok; mark alerts
+else
+  warn "root alerts not set up (alerts=pending); after connect-enroll: dotfiles-generated-config alert && agent-alert --install-system"
+fi
+
 # --- 7. next steps --------------------------------------------------------------
 STEP="done"
 refresh_ts_state
@@ -311,6 +368,7 @@ refresh_ts_state
   echo "Next steps:"
   [[ "$TS_STATE" != login-needed ]] || echo "  - tailscale: finish the login with 'sudo tailscale up' (or re-run with TS_AUTHKEY)"
   echo "  - from a workstation: connect-enroll <this CT> (it must be in the fleet inventory)"
+  [[ "$ALERTS" == ok ]] || echo "  - then, on this CT: dotfiles-generated-config alert && agent-alert --install-system  (root alerts: paseo-health)"
   echo "  - log the agent in on this CT ($FLAVOR), then register it on the dispatcher"
 } >&2
 exit 0
