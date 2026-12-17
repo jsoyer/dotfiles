@@ -115,7 +115,7 @@ class Report(Fixture):
             "--source",
             self.source,
             "--hostname",
-            "JeromeSacMiniM6",
+            "Jerome-Soyers-MacMini-M6",
             "report",
             "--json",
         )
@@ -123,11 +123,11 @@ class Report(Fixture):
         data = json.loads(out)
         self.assertTrue(data["registered"])
         self.assertFalse(data["legacy"])
-        self.assertEqual(data["package_profile"], "base")
+        self.assertEqual(data["package_profile"], "personal")
         brew = data["managers"]["brew"]
         expected = CATALOG["profiles"]["mac-personal"]["managers"]["brew"]
         self.assertEqual(brew["layers"]["base"], expected["base"])
-        self.assertEqual(brew["layers"]["usage"], [])
+        self.assertEqual(brew["layers"]["usage"], ["Brewfile_usage_personal"])
         self.assertEqual(data["target_kind"], "host")
 
     def test_fqdn_input_is_reduced_to_short_name(self):
@@ -285,6 +285,13 @@ class Register(Fixture):
     def registry(self):
         return json.loads((self.private / "package-machines.json").read_text("utf-8"))
 
+    def demote_registered_host(self, profile):
+        """The shipped registry already has this host at its final profile."""
+        path = self.private / "package-machines.json"
+        data = self.registry()
+        data["machines"]["Jerome-Soyers-MacMini-M6"]["package_profile"] = profile
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
     def test_register_adds_entry_and_backup(self):
         code, out, err = self.migrate("--write", "--register")
         self.assertEqual(code, 0, err)
@@ -297,7 +304,7 @@ class Register(Fixture):
                 "target_kind": "host",
             },
         )
-        self.assertIn("JeromeSacMiniM6", self.registry()["machines"])
+        self.assertIn("Jerome-Soyers-MacMini-M6", self.registry()["machines"])
         text = (self.private / "package-machines.json").read_text("utf-8")
         self.assertTrue(text.endswith("\n"))
         self.assertIn('\n      "machine_profile"', text)
@@ -340,14 +347,15 @@ class Register(Fixture):
         )
 
     def test_already_registered_host_only_updates_package_profile(self):
+        self.demote_registered_host("base")
         before = list(self.registry()["machines"])
         expected = self.registry()["machines"]
-        expected["JeromeSacMiniM6"]["package_profile"] = "personal"
+        expected["Jerome-Soyers-MacMini-M6"]["package_profile"] = "personal"
         code, _, err = self.run_main(
             "--source",
             self.source,
             "--hostname",
-            "JeromeSacMiniM6",
+            "Jerome-Soyers-MacMini-M6",
             "migrate",
             "--to",
             "personal",
@@ -377,15 +385,16 @@ class Register(Fixture):
         )
 
     def test_register_lookup_is_case_insensitive_like_the_report(self):
+        self.demote_registered_host("base")
         before = list(self.registry()["machines"])
         expected = self.registry()["machines"]
-        expected["JeromeSacMiniM6"]["package_profile"] = "server"
-        code, _, err = self.migrate("--write", "--register", host="jeromesacminim6")
+        expected["Jerome-Soyers-MacMini-M6"]["package_profile"] = "server"
+        code, _, err = self.migrate("--write", "--register", host="jerome-soyers-macmini-m6")
         self.assertEqual(code, 0, err)
         machines = self.registry()["machines"]
         self.assertEqual(list(machines), before)
         self.assertEqual(machines, expected)
-        for variant in ("jeromesacminim6", "JEROMESACMINIM6", "JeromeSacMiniM6"):
+        for variant in ("jerome-soyers-macmini-m6", "JEROME-SOYERS-MACMINI-M6", "Jerome-Soyers-MacMini-M6"):
             self.assertTrue(layers._is_registered(self.source, variant), variant)
 
     def test_subprocess_calls_that_capture_output_have_a_timeout(self):

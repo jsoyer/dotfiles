@@ -622,7 +622,7 @@ class Integration(unittest.TestCase):
         # Brewfile_personal / Brewfile_pro are frozen legacy manifests
         # (sha256-pinned in docs/PACKAGE_BASELINE_2026-11-14.json): new casks go
         # to the host overlay (Orca, which used to sit there, is retired).
-        text = (ROOT / "dot_private" / "Brewfile_JeromeSacMiniM6").read_text()
+        text = (ROOT / "dot_private" / "Brewfile_Jerome-Soyers-MacMini-M6").read_text()
         self.assertIn('cask "t3-code"', text)
         self.assertIn('cask "paseo"', text)
 

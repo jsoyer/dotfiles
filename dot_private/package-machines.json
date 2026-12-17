@@ -1,9 +1,9 @@
 {
   "version": 1,
   "machines": {
-    "JeromeSacMiniM6": {
+    "Jerome-Soyers-MacMini-M6": {
       "machine_profile": "mac-personal",
-      "package_profile": "base",
+      "package_profile": "personal",
       "target_kind": "host"
     },
     "Jerome-Soyers-MacMini-Intel": {
