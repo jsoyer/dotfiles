@@ -404,9 +404,9 @@ STEP=6
 if (( POST_ENROLL )); then
   log "6/6 post-enroll: root alerts in the CT"
   if (( DRY_RUN )); then
-    M pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash -lc 'dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test' >&2
+    M pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash -lc 'cd "$HOME" && dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test' >&2
   else
-    if P pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash -lc 'dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test' </dev/null >&2; then
+    if P pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash -lc 'cd "$HOME" && dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test' </dev/null >&2; then
       ALERTS="ok"
     else
       ALERTS="pending"; fail 4 "post-enroll failed: is the Connect token enrolled? (connect-enroll ... $NAME), then re-run with --post-enroll"

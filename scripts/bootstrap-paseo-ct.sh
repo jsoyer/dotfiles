@@ -39,6 +39,10 @@
 #
 set -euo pipefail
 
+# `pct exec ... sudo -u <admin>` starts in /root, unreadable by a non-root admin
+# user, and chezmoi stats ".": always run from the home directory.
+cd "${HOME:-/}" 2>/dev/null || cd /
+
 REPO="jsoyer/dotfiles"; REF="main"; FLAVOR=""
 CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
 WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
