@@ -17,7 +17,7 @@ Statements marked "not verified on a real host" come from reading the code and f
 | The container ALREADY exists (hand-made, Proxmox UI, old `paseo-*` CT) | The same command with its hostname: `paseo-ct-new <existing-hostname> --flavor <agent> --adopt [--pve HOST] [--user <existing admin>]` |
 | No Proxmox access, or you are already inside the CT | As the admin user in the CT: `curl -fsSL https://raw.githubusercontent.com/jsoyer/dotfiles/<tag>/scripts/bootstrap-paseo-ct.sh \| bash -s -- --flavor <agent> --ref <tag>` (key: env `TS_AUTHKEY=...` before `bash`, since `--ts-authkey-stdin` needs a real pipe) |
 
-Flavors: claude codex copilot grok pi omp agy opencode cline gemini vibe (`muse` is unsupported; `agy` maps to the `antigravity` Paseo provider).
+Flavors: claude codex copilot grok pi omp agy muse opencode cline gemini vibe (`agy` maps to the `antigravity` Paseo provider; `muse` is Meta Muse Code, installed by `install-ai --only muse`, and its sign-in stays manual: run `muse` once as the agents' user).
 
 ### 1a. New container
 
@@ -80,7 +80,7 @@ Do the prerequisites of section 2 by hand, then run the one-liner of the table a
    - the mise config `~/.config/mise/config.toml`: when it exists, only the missing tools of the template for THIS flavor are merged in (existing versions never changed). Backup before a change: `~/.config/mise/config.toml.bak-agent-host`;
    - `~/.bashrc` managed block (mise shims, `~/.local/bin`, pinned `MISE_*_DIR`) and a PATH preamble before the Ubuntu interactive guard;
    - **Paseo migration (mise to npm -g)**: installs `npm install -g @getpaseo/cli@latest`; then removes the `npm:@getpaseo/cli` entry from the active mise config, the main config and the legacy conf.d file, each with a backup `<file>.bak-agent-host-paseo`, runs `mise uninstall --all` on the mise copy, then rewrites and restarts `paseo.service` through `sudo -n paseo-setup`. A failed npm install keeps the mise entry and copy (non-zero exit);
-   - the CLI of the flavor through `install-ai --only <flavor>` (claude codex copilot grok pi omp agy) or a merge into the mise config (opencode cline gemini vibe). A mise copy of a CLI that `install-ai` now owns is uninstalled only once the native one answers `--version`;
+   - the CLI of the flavor through `install-ai --only <flavor>` (claude codex copilot grok pi omp agy muse) or a merge into the mise config (opencode cline gemini vibe). A mise copy of a CLI that `install-ai` now owns is uninstalled only once the native one answers `--version`;
    - the flavor is persisted in `~/.config/agent-host/agent` (single-agent file; later runs without `--agent` reuse it, `--check` reports only that agent).
 7. **paseo**: `sudo -n paseo-setup --user <admin> --provider <id>`:
    - writes/updates `~/.paseo/config.json` (listen `0.0.0.0:6767`, relay OFF, web UI ON, hostnames);
@@ -143,7 +143,7 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 | Exit | Meaning | Typical `step=` and fix |
 | --- | --- | --- |
 | 0 | ok | `alerts=pending` is normal before the Connect token is enrolled; `tailscale=login-needed`: run `sudo tailscale up` in the CT and open the URL |
-| 2 | usage | `--adopt` without `--user` and zero or several admin candidates in the CT (pass `--user`), bad flavor (`muse`), invalid name/option, `--ts-authkey-stdin` on a terminal |
+| 2 | usage | `--adopt` without `--user` and zero or several admin candidates in the CT (pass `--user`), bad flavor, invalid name/option, `--ts-authkey-stdin` on a terminal |
 | 3 | prerequisite | `paseo-ct-new`: `--adopt` and no CT of that name (closest names listed), or several CTs with that name (pass `--ctid`). `step=prereq`: run as root or no passwordless sudo (`pct-bootstrap`), not Debian/Ubuntu. `step=tailscale`: `/dev/net/tun` missing (section 2), or a Tailscale client too old for `--auth-key=file:` (`sudo tailscale update`). `paseo-ct-new` `step=1`: no local `pct` and no `--pve`, no template (`pveam update && pveam download local <template>`), CT id conflict. `step=5` with exit 3: the CT-side prerequisite above |
 | 4 | a step failed | re-run the SAME command: every step is idempotent. `step=prereq`: apt lock held (`fuser /var/lib/dpkg/lock-frontend`, wait, re-run). `step=op`: the 1Password apt repo or key is unreachable (DNS/egress to `downloads.1password.com`). `step=tailscale`: `tailscale up` rejected the key (expired after 1 h, already used: one-time keys, tag not allowed). `step=init`: GitHub unreachable or bad `--ref`. `step=agent-host` or `paseo`: read the log above the result line (`journalctl -u paseo -e`). `paseo-ct-new` `step=2`/`3`: Proxmox error from `pct create` (storage, template) or `pct-bootstrap` |
 

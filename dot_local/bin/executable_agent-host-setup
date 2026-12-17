@@ -45,9 +45,10 @@
 #
 #   --agent    ONE agent per CT: the common base (prerequisites, mise, node/bun/uv,
 #              rtk, PATH blocks) plus only this CLI. claude codex copilot grok pi
-#              omp agy: `install-ai --only NAME`; opencode (v1) cline gemini vibe:
-#              only that tool of the template is merged into the mise config;
-#              muse: "not supported yet" (exit 2). The choice is kept in
+#              omp agy muse: `install-ai --only NAME`; opencode (v1) cline gemini vibe:
+#              only that tool of the template is merged into the mise config.
+#              muse (Meta Muse Code) installs through install-ai; its sign-in
+#              stays manual (run `muse` once). The choice is kept in
 #              ~/.config/agent-host/agent (override: AGENT_HOST_AGENT_FILE) and
 #              reused by later runs without --agent. --check then reports only
 #              that agent. agents-update needs no change: it upgrades the tools
@@ -98,7 +99,7 @@ MIGRATION_BACKED_UP=0
 
 AGENT=""; AGENT_FILE="${AGENT_HOST_AGENT_FILE:-$HOME/.config/agent-host/agent}"
 # Agents install-ai owns, and the template tools of the mise-managed ones.
-AGENT_OWNED=" claude codex copilot grok pi omp agy "
+AGENT_OWNED=" claude codex copilot grok pi omp agy muse "
 AGENT_MISE=(
   "opencode|npm:opencode-ai" "cline|npm:cline" "gemini|npm:@google/gemini-cli" "vibe|pipx:mistral-vibe"
 )
@@ -152,12 +153,10 @@ fi
 if [[ -z "$AGENT" && -r "$AGENT_FILE" ]]; then AGENT="$(head -1 "$AGENT_FILE")"; fi
 AGENT_TOOL=""
 if [[ -n "$AGENT" ]]; then
-  if [[ "$AGENT" == muse ]]; then
-    printf 'agent-host-setup: agent "muse" is not supported yet\n' >&2; exit 2
-  elif [[ "$AGENT_OWNED" == *" $AGENT "* ]]; then :
+  if [[ "$AGENT_OWNED" == *" $AGENT "* ]]; then :
   else
     for _s in "${AGENT_MISE[@]}"; do [[ "${_s%%|*}" == "$AGENT" ]] && AGENT_TOOL="${_s#*|}"; done
-    [[ -n "$AGENT_TOOL" ]] || { printf 'agent-host-setup: unknown agent "%s" (claude codex copilot grok pi omp agy opencode cline gemini vibe)\n' "$AGENT" >&2; exit 2; }
+    [[ -n "$AGENT_TOOL" ]] || { printf 'agent-host-setup: unknown agent "%s" (claude codex copilot grok pi omp agy muse opencode cline gemini vibe)\n' "$AGENT" >&2; exit 2; }
   fi
 fi
 

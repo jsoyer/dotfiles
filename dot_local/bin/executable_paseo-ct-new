@@ -13,7 +13,7 @@
 # (scripts/bootstrap-paseo-ct.sh), 6 registration.
 #
 # Options:
-#   --flavor NAME        claude codex copilot grok pi omp agy opencode cline gemini vibe (required)
+#   --flavor NAME        claude codex copilot grok pi omp agy muse opencode cline gemini vibe (required)
 #   --pve HOST           Proxmox host to drive over SSH (env PASEO_PVE_HOST)
 #   --pve-user USER      SSH user on the Proxmox host (default root)
 #   --ctid N             container id (default: next free id)
@@ -47,7 +47,7 @@
 #
 set -euo pipefail
 
-FLAVORS="claude codex copilot grok pi omp agy opencode cline gemini vibe"
+FLAVORS="claude codex copilot grok pi omp agy muse opencode cline gemini vibe"
 NAME=""; FLAVOR=""; PVE="${PASEO_PVE_HOST:-}"; PVE_USER="root"; CTID=""; TEMPLATE=""
 STORAGE="local-lvm"; CORES=2; MEMORY=2048; DISK=16; BRIDGE="vmbr0"
 ADMIN="agent"; USER_GIVEN=0; ADOPT=0; KEY_FILES=(); KEY_STDIN=0; TS_TAG="tag:paseo-ct"
@@ -132,7 +132,6 @@ STEP=1
 [[ -n "$NAME" ]] || { usage; fail 2 "container name required"; }
 [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || fail 2 "invalid hostname '$NAME' (lowercase letters, digits, dashes)"
 [[ -n "$FLAVOR" ]] || fail 2 "--flavor is required (one of: $FLAVORS)"
-[[ "$FLAVOR" != muse ]] || fail 2 "flavor muse is unsupported on a Paseo container"
 case " $FLAVORS " in *" $FLAVOR "*) ;; *) fail 2 "invalid flavor '$FLAVOR' (one of: $FLAVORS)" ;; esac
 [[ -z "$CTID" || "$CTID" =~ ^[1-9][0-9]{2,8}$ ]] || fail 2 "--ctid must be a number >= 100"
 [[ "$ADMIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail 2 "--user: a valid lowercase login is required"

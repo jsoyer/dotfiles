@@ -181,7 +181,7 @@ class PaseoCtNew(unittest.TestCase):
 
     # --- preflight ---------------------------------------------------------------
     def test_usage_errors_exit_2(self):
-        for args in (["web1"], ["web1", "--flavor", "muse"], ["web1", "--flavor", "nope"],
+        for args in (["web1"], ["web1", "--flavor", "nope"],
                      ["Bad_Name", "--flavor", "claude"], ["web1", "--flavor", "claude", "--ctid", "7"]):
             r = self.run_script(*args)
             self.assertEqual(r.returncode, 2, (args, r.stderr))
