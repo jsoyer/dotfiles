@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "files": {
+    "Apkfile_alpine": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Aptfile_debian": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Aptfile_rpi": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Aptfile_ubuntu_desktop": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Aptfile_ubuntu_server": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Brewfile_brew_only": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Brewfile_fedora_atomic": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Brewfile_personal": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Brewfile_pro": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Brewfile_rpi": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Dnffile_fedora_desktop": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Dnffile_fedora_server": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Dnffile_toolbox_legacy": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Flatpakfile_fedora_atomic": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Flatpakfile_fedora_desktop": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Flatpakfile_rpi": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Flatpakfile_ubuntu_desktop": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Pacfile_arch_desktop": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Pacfile_arch_gui": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Pacfile_arch_server": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Pacfile_aur_desktop": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Pacfile_aur_gui": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Pkgfile_freebsd": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Rpmfile_fedora_atomic": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Scoopfile.json": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    },
+    "Snapfile_ubuntu_desktop": {
+      "reason": "mode legacy encore dans le code ; retrait par PRD de suivi",
+      "decided": "2026-12-17"
+    }
+  }
+}
