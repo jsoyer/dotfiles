@@ -449,12 +449,17 @@ class Bootstrap(unittest.TestCase):
         self.ok()
         self.assertTrue(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
-    def test_tailscale_without_set_advertise_tags_prints_manual_command(self):
+    def test_tailscale_without_set_advertise_tags_points_to_the_admin_console(self):
+        # Even the latest tailscale has no `set --advertise-tags`: upgrading never fixes it.
         self.joined()
         (self.tmp / "ts-noset").write_text("")
         r = self.ok()
         self.assertEqual(self.result(r)["tag"], "pending")
-        self.assertIn("sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
+        self.assertIn("admin console", r.stderr)
+        self.assertIn("Edit ACL tags", r.stderr)
+        self.assertIn("tag:paseo-ct", r.stderr)
+        self.assertNotIn("upgrade it", r.stderr)
+        self.assertNotIn("tailscale update", r.stderr)
         self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
     def test_refused_retag_is_failed_nonfatal_and_explained(self):
@@ -464,6 +469,7 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(self.result(r)["tag"], "failed")
         self.assertIn("tagOwners", r.stderr)
         self.assertIn("Nothing was broken", r.stderr)
+        self.assertIn("admin console", r.stderr)
 
     def test_retag_not_yet_visible_is_pending(self):
         self.joined()

@@ -327,7 +327,11 @@ class PaseoCtNew(unittest.TestCase):
 
     def test_pending_tag_prints_a_next_step(self):
         r = self.run_script("web1", "--flavor", "claude", env={"FAKE_TAG": "pending"})
-        self.assertIn("advertise-tags=tag:paseo-ct", r.stderr)
+        self.assertIn("admin console", r.stderr)
+        self.assertIn("Edit ACL tags", r.stderr)
+        self.assertIn("tag:paseo-ct", r.stderr)
+        self.assertNotIn("advertise-tags", r.stderr)
+        self.assertNotIn("upgrade", r.stderr)
 
     def test_bootstrap_staged_in_private_dir_and_cleaned(self):
         r = self.run_script("web1", "--flavor", "claude", "--ts-authkey-stdin", stdin=KEY + "\n")

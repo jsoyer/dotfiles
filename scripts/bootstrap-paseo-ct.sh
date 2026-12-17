@@ -29,8 +29,9 @@
 # paseo, timer, alerts (non-fatal). Logs go to stderr; stdout carries ONE final line:
 #   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending> tag=<ok|pending|failed|skipped>
 #   tag: the node carries the Tailscale tag tag:paseo-ct (ok); an already-joined node gets it
-#   with `tailscale set --advertise-tags` (never `up`, never a new login); pending = not applied
-#   yet (log in / ACL not saved), failed = refused (tag not in tagOwners?), skipped = --no-tailscale.
+#   with `tailscale set --advertise-tags` when this build lists it (never `up`, never a new login;
+#   recent builds do not: use the admin console, Edit ACL tags); pending = not applied
+#   yet (log in / ACL not saved / no such flag), failed = refused (tag not in tagOwners?), skipped = --no-tailscale.
 #   alerts=pending: no ~/.config/agent-alert.conf yet (the 1Password Connect token is
 #   enrolled AFTER bootstrap), so /etc/agent-alert.conf (read by paseo-health) is not
 #   installed; after connect-enroll run: dotfiles-generated-config alert && agent-alert --install-system
@@ -143,6 +144,8 @@ ts_self() { tailscale status --json 2>/dev/null | tr -d ' \n\t' | sed -n 's/.*"S
 ts_running() { [[ "$(tailscale status --json 2>/dev/null | tr -d ' \n\t')" == *'"BackendState":"Running"'* ]]; }
 ts_has_tag() { [[ "$(ts_self)" == *"\"$TS_TAG\""* ]]; }
 retag_cmd() { echo "sudo tailscale set --advertise-tags=$TS_TAG"; }
+# `tailscale set` has no --advertise-tags on recent builds (only `up` does): upgrading does not add it.
+console_hint() { echo "in the Tailscale admin console: Machines, this node's '...' menu, Edit ACL tags, choose $TS_TAG"; }
 
 # Put an already-joined node under $TS_TAG. `tailscale set` only: nothing else is reset,
 # no login, no key in argv. Always non-fatal: sets TAG_STATE=ok|pending|failed.
@@ -154,14 +157,14 @@ ensure_tag() {
   help="$(tailscale set --help 2>&1 || true)"
   if [[ "$help" != *advertise-tags* ]]; then
     TAG_STATE=pending
-    warn "this tailscale has no 'set --advertise-tags': upgrade it ('sudo tailscale update'), or run by hand: $(retag_cmd)"
+    warn "this tailscale has no 'set --advertise-tags': tag the node $(console_hint), then re-run"
     return 0
   fi
   log "tailscale: node is not tagged $TS_TAG, running: $(retag_cmd)"
   sudo -n tailscale set --advertise-tags="$TS_TAG" </dev/null >/dev/null 2>&1 || rc=$?
   if (( rc != 0 )); then
     TAG_STATE=failed
-    warn "tailscale set --advertise-tags failed (exit $rc). Likely cause: $TS_TAG is not in tagOwners, or the ACL is not saved yet. Nothing was broken; fix the ACL and re-run."
+    warn "tailscale set --advertise-tags failed (exit $rc). Likely cause: $TS_TAG is not in tagOwners, or the ACL is not saved yet. Nothing was broken; fix the ACL and re-run, or tag the node $(console_hint)."
     return 0
   fi
   for _ in 1 2 3 4 5; do

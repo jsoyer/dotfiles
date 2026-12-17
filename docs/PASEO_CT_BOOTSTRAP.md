@@ -162,18 +162,20 @@ Right after the Tailscale step (also on an already-joined node), the bootstrap r
 
 ## 8. Retag an already-joined CT
 
-CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap runs, once and only then:
+CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap tries, once and only then, and only if `tailscale set --help` lists `--advertise-tags`:
 
 ```bash
 sudo tailscale set --advertise-tags=tag:paseo-ct
 ```
+
+Recent Tailscale builds (1.106.x) have **no** `--advertise-tags` on `tailscale set` (only `tailscale up` has it), and upgrading does not change that. For an already-joined user-owned node the supported way is the admin console: Machines, the node's `...` menu, Edit ACL tags, choose `tag:paseo-ct`. The bootstrap then reports `tag=pending` and prints this guidance; re-run it afterwards to verify.
 
 `tailscale set` changes only that setting (no `up`, no `--reset`, no new login, no auth key in argv). A node that already carries the tag is left alone, silently. The result is reported as `tag=ok|pending|failed` on the `BOOTSTRAP_RESULT` and `PASEO_CT_RESULT` lines:
 
 | `tag=` | Meaning |
 | --- | --- |
 | `ok` | the node carries `tag:paseo-ct` |
-| `pending` | not applied yet: an old client without `set --advertise-tags` (upgrade it, or run the command above by hand), the ACL not propagated yet, or the node is not logged in. Re-run |
+| `pending` | not applied yet: the client has no `set --advertise-tags` (tag the node in the admin console; an upgrade does not help), the ACL not propagated yet, or the node is not logged in. Re-run |
 | `failed` | `tailscale set` was refused: `tag:paseo-ct` is most likely not in `tagOwners` or the ACL is not saved yet. Nothing was broken; fix the ACL, re-run |
 
 Before running it on existing CTs:
@@ -182,13 +184,7 @@ Before running it on existing CTs:
 2. After tagging, the node leaves your ownership: Tailscale SSH rules based on `autogroup:self` no longer apply to it. Plain SSH on port 22 works through the members grant.
 3. A fresh join with an OAuth/auth key already carries the tag; the bootstrap only verifies it. A browser login (no key) yields a user-owned untagged node: re-run the same command afterwards and the retag applies.
 
-Rollback (the node stays on the tailnet, back under your ownership rules):
-
-```bash
-sudo tailscale set --advertise-tags=
-# if the node needs re-authentication afterwards:
-sudo tailscale up
-```
+Rollback (the node stays on the tailnet, back under your ownership rules): remove the tag in the admin console (Edit ACL tags), or, on a build that lists the flag, `sudo tailscale set --advertise-tags=`. If the node needs re-authentication afterwards: `sudo tailscale up`.
 
 ## Reference
 
