@@ -140,10 +140,11 @@ class Bootstrap(unittest.TestCase):
     def set_os(self, ident):
         self.osrel.write_text(f'ID={ident}\nNAME="{ident}"\n')
 
-    def run_script(self, *args, env=None, stdin=""):
+    def run_script(self, *args, env=None, stdin="", cwd=None):
         e = dict(self.base_env, **(env or {}))
         return subprocess.run(
-            ["bash", str(SCRIPT), *args], input=stdin, env=e, capture_output=True, text=True
+            ["bash", str(SCRIPT), *args], input=stdin, env=e, capture_output=True, text=True,
+            cwd=cwd,
         )
 
     def calls(self):
@@ -170,6 +171,17 @@ class Bootstrap(unittest.TestCase):
         r = self.run_script("--flavor", "claude", *args, **kw)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
+
+    def test_chezmoi_init_runs_from_home(self):
+        # pct exec + sudo -u starts in /root, unreadable by the admin user.
+        self.put(self.bin / "chezmoi", LOGGER + 'pwd -P >> "$FAKE_ROOT/chezmoi-cwd"\n')
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        r = self.run_script("--flavor", "claude", cwd=elsewhere)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cwds = (self.tmp / "chezmoi-cwd").read_text().splitlines()
+        self.assertIn(str(self.home.resolve()), cwds)
+        self.assertEqual(set(cwds), {str(self.home.resolve())})
 
     # --- usage ------------------------------------------------------------------
     def test_invalid_flavor_is_usage_error(self):
