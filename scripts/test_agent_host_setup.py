@@ -4,6 +4,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -637,6 +638,8 @@ class InstallAiChannels(unittest.TestCase):
 
     def script(self, path, body):
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():   # never write through a symlink to a real tool
+            path.unlink()
         path.write_text("#!/bin/sh\n" + body)
         path.chmod(0o755)
         return path
@@ -696,6 +699,65 @@ class InstallAiChannels(unittest.TestCase):
         self.run_ai("--only", "claude", path_dirs=self.interactive())
         self.assertNotIn("npm uninstall", self.log.read_text())
         self.assertTrue(link.is_symlink())
+
+    def curl_muse(self, rc=0):
+        """curl stub for muse: honours `-o FILE`, writing an "installer" that drops ~/.local/bin/muse
+        and records the env it was given."""
+        body = ('echo "curl $*" >> "%s"\n'
+                'while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
+                '[ -n "$out" ] || exit 2\n'
+                'cat > "$out" <<\'EOT\'\n'
+                'echo "installer NOPATH=$MUSE_NO_MODIFY_PATH DIR=$MUSE_INSTALL_DIR" >> "%s"\n'
+                'mkdir -p "$MUSE_INSTALL_DIR"\n'
+                'printf \'#!/bin/sh\\necho 1.0.0\\n\' > "$MUSE_INSTALL_DIR/muse"\n'
+                'chmod +x "$MUSE_INSTALL_DIR/muse"\nEOT\nexit %d\n' % (self.log, self.log, rc))
+        self.script(self.bin / "curl", body)
+
+    def test_muse_linux_downloads_then_runs_with_no_modify_path(self):
+        if sys.platform == "darwin":
+            self.skipTest("Linux channel")
+        self.script(self.bin / "uname", 'echo Linux\n')
+        self.curl_muse()
+        r = self.run_ai("--only", "muse", path_dirs=[self.local])
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        log = self.log.read_text()
+        self.assertIn("--proto =https --tlsv1.2 -o", log)
+        self.assertIn("https://dev.meta.ai/install.sh", log)
+        self.assertIn("NOPATH=1 DIR=%s" % self.local, log)
+        self.assertTrue((self.local / "muse").exists())
+        self.assertEqual(self.status_line(r, "muse").split(None, 1)[1].strip(), "1.0.0")
+
+    def test_muse_is_idempotent_and_never_reinstalled(self):
+        self.script(self.bin / "uname", 'echo Linux\n')
+        self.exe(self.local / "muse", out="1.0.0")
+        self.curl_muse()
+        r = self.run_ai("--only", "muse", path_dirs=[self.local])
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("already installed", r.stdout)
+        self.assertNotIn("curl", self.log.read_text())
+
+    def test_muse_failed_installer_fails(self):
+        self.script(self.bin / "uname", 'echo Linux\n')
+        self.curl_muse(rc=1)
+        self.script(self.bin / "curl", 'echo "curl $*" >> "%s"\nexit 22\n' % self.log)
+        r = self.run_ai("--only", "muse", path_dirs=[self.local])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.local / "muse").exists())
+
+    def test_muse_macos_uses_the_homebrew_cask(self):
+        self.script(self.bin / "uname", 'echo Darwin\n')
+        self.script(self.bin / "brew", 'echo "brew $*" >> "%s"\n' % self.log)
+        r = self.run_ai("--only", "muse", "--dry-run", path_dirs=[self.local])
+        self.assertIn("brew install --cask muse-code", r.stdout)
+        self.assertNotIn("dev.meta.ai", r.stdout)
+
+    def test_plain_install_ai_never_installs_muse_and_dry_run_prints_command(self):
+        self.script(self.bin / "uname", 'echo Linux\n')
+        r = self.run_ai("--dry-run", path_dirs=[self.local])
+        self.assertNotIn("meta.ai", r.stdout)
+        r = self.run_ai("--only", "muse", "--dry-run", path_dirs=[self.local])
+        self.assertIn("MUSE_NO_MODIFY_PATH=1", r.stdout)
+        self.assertNotIn("| bash", r.stdout)
 
     def test_only_npm_claude_installs_native_then_removes_npm(self):
         link = self.broken_npm_claude()
@@ -790,7 +852,7 @@ class InstallAiListOwned(unittest.TestCase):
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         names = r.stdout.split("\n")[:-1]
-        self.assertEqual(names, "claude copilot codex grok pi omp agy".split())
+        self.assertEqual(names, "claude copilot codex grok pi omp agy muse".split())
         self.assertEqual(r.stderr, "")
 
 
@@ -948,16 +1010,22 @@ class SingleAgent(unittest.TestCase):
         self.assertNotIn("opencode", c)
         self.assertNotIn("gemini", c)
 
-    def test_unknown_and_muse_refused_before_anything(self):
-        for agent, msg in (("nope", "unknown agent"), ("muse", "not supported yet")):
-            with self.subTest(agent=agent):
-                sb = Sandbox(self)
-                r = sb.run("--no-rtk", "--agent", agent)
-                self.assertEqual(r.returncode, 2)
-                self.assertIn(msg, r.stderr)
-                self.assertFalse(sb.config.exists())
-                self.assertFalse(sb.agent_file.exists())
-                self.assertEqual(sb.bashrc.read_text(), "# user rc\n")
+    def test_unknown_agent_refused_before_anything(self):
+        sb = Sandbox(self)
+        r = sb.run("--no-rtk", "--agent", "nope")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unknown agent", r.stderr)
+        self.assertFalse(sb.config.exists())
+        self.assertFalse(sb.agent_file.exists())
+        self.assertEqual(sb.bashrc.read_text(), "# user rc\n")
+
+    def test_muse_installs_through_install_ai_and_is_persisted(self):
+        sb = Sandbox(self)
+        r = sb.run("--no-rtk", "--agent", "muse")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("install-ai --only muse", sb.log.read_text())
+        self.assertEqual(sb.agent_file.read_text().strip(), "muse")
+        self.assertNotIn("muse", sb.config.read_text())   # one channel: never in mise
 
     def test_dry_run_writes_nothing(self):
         sb = Sandbox(self)

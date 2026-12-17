@@ -12,11 +12,17 @@
 # Homebrew (can1357/tap/omp); elsewhere it uses https://omp.sh/install.
 # agy (Antigravity CLI) follows the same split: macOS keeps the Homebrew cask
 # (antigravity-cli), Linux uses https://antigravity.google/cli/install.sh.
+# muse (Meta Muse Code) is owned (one channel) but OPT-IN: a plain `install-ai`
+# never installs it, only `install-ai --only muse` does. macOS: Homebrew cask
+# muse-code; Linux: the official installer https://dev.meta.ai/install.sh,
+# downloaded to a private temp file (not piped to bash) and run with
+# MUSE_NO_MODIFY_PATH=1 (chezmoi owns the shell profiles) into ~/.local/bin.
+# The launcher self-updates; sign-in (`muse`, then log in) stays manual.
 #
 # Usage:
 #   install-ai               install whatever is missing
 #   install-ai --status      presence + version of each CLI
-#   install-ai --only <cli>  install a single one (claude|copilot|codex|grok|pi|omp|agy)
+#   install-ai --only <cli>  install a single one (claude|copilot|codex|grok|pi|omp|agy|muse)
 #   install-ai --dry-run     print without executing
 #   install-ai --list-owned  print the CLIs this script owns, one per line
 #                            (no network; agent-host-setup reads it to keep
@@ -29,7 +35,7 @@
 set -uo pipefail
 
 # The CLIs install-ai owns: the only channel for them on every host.
-INSTALL_AI_CLIS=(claude copilot codex grok pi omp agy)
+INSTALL_AI_CLIS=(claude copilot codex grok pi omp agy muse)
 
 DRY_RUN=0
 ONLY=""
@@ -112,7 +118,7 @@ old_channel() {
     pi)      # old scope @mariozechner, or a Brewfile leftover (field fix on a Pi host)
       [[ "$tgt" == *"@mariozechner/pi-coding-agent"* ]] && return 0
       bp="$(brew_prefix)"; [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 0 ;;
-    omp|agy) # macOS: Homebrew is the channel; elsewhere a Linuxbrew copy is old
+    omp|agy|muse) # macOS: Homebrew is the channel; elsewhere a Linuxbrew copy is old
       [[ "$(uname -s)" == "Darwin" ]] && return 1
       bp="$(brew_prefix)"; [[ -n "$bp" && "$tgt" == "$bp"/* ]] && return 0 ;;
   esac
@@ -141,6 +147,7 @@ has_grok()    { [[ -x "$HOME/.grok/bin/agent" ]]; }
 has_pi()      { has_copy pi pi; }
 has_omp()     { has_copy omp omp; }
 has_agy()     { has_copy agy agy; }
+has_muse()    { has_copy muse muse; }
 
 # Bounded --version probe (coreutils timeout where it exists).
 answers() {
@@ -259,6 +266,8 @@ do_status() {
   printf '  %-13s %s\n' "pi"           "$(status_cell pi pi)"
   printf '  %-13s %s\n' "omp"          "$(status_cell omp omp)"
   printf '  %-13s %s\n' "agy"          "$(status_cell agy agy)"
+  # muse is opt-in: listed only once some copy exists.
+  [[ -z "$(first_hit muse)" ]] || printf '  %-13s %s\n' "muse"         "$(status_cell muse muse)"
 }
 
 [[ "$ACTION" == "status" ]] && { do_status; exit 0; }
@@ -369,6 +378,16 @@ else
     rm -f "$agy_bak/$f"
   done
   rmdir "$agy_bak"
+fi
+# muse is opt-in (only `--only muse`). macOS: Homebrew cask; Linux: the official
+# installer, fetched to a temp file first. MUSE_NO_MODIFY_PATH keeps it out of
+# the chezmoi-managed shell profiles; the install dir is the one already on PATH.
+if [[ "$ONLY" == muse ]]; then
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    step muse "Muse Code" has_muse 'brew install --cask muse-code'
+  else
+    step muse "Muse Code" has_muse 'mkdir -p "$HOME/.local/bin" && f="$(mktemp)" && trap '"'"'rm -f "$f"'"'"' EXIT && curl -fsSL --proto "=https" --tlsv1.2 -o "$f" https://dev.meta.ai/install.sh && MUSE_NO_MODIFY_PATH=1 MUSE_INSTALL_DIR="$HOME/.local/bin" bash "$f"'
+  fi
 fi
 
 echo

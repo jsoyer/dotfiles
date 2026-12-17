@@ -178,10 +178,7 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(self.result(r)["status"], "failed")
         self.assertEqual(self.calls(), [])
 
-    def test_muse_unsupported_and_missing_flavor(self):
-        r = self.run_script("--flavor", "muse")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("unsupported", r.stderr)
+    def test_missing_flavor_is_usage_error(self):
         self.assertEqual(self.run_script().returncode, 2)
 
     def test_authkey_stdin_refuses_a_terminal_free_conflict(self):
@@ -304,6 +301,13 @@ class Bootstrap(unittest.TestCase):
     def test_other_flavors_map_to_themselves(self):
         self.ok("--no-tailscale")
         self.assertTrue(any(x.endswith("paseo-setup --user tester --provider claude") for x in self.calls()))
+
+    def test_muse_flavor_installs_and_enables_the_muse_provider(self):
+        r = self.run_script("--flavor", "muse", "--no-tailscale")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertTrue(any(x.endswith("agent-host-setup --paseo --agent muse") for x in calls))
+        self.assertTrue(any(x.endswith("paseo-setup --user tester --provider muse") for x in calls))
 
     def test_selective_apply_targets_only(self):
         self.ok("--no-tailscale")

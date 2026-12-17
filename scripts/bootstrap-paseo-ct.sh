@@ -9,8 +9,8 @@
 #     | bash -s -- --flavor claude
 #
 # Options:
-#   --flavor NAME      agent CLI: claude codex copilot grok pi omp agy opencode
-#                      cline gemini vibe (required; muse is unsupported)
+#   --flavor NAME      agent CLI: claude codex copilot grok pi omp agy muse
+#                      opencode cline gemini vibe (required)
 #   --ref REF          tag | sha | branch of the dotfiles repo (default main,
 #                      NOT pinned: pin a tag or a sha for curl | bash)
 #   --repo OWNER/NAME  dotfiles repo (default jsoyer/dotfiles)
@@ -48,7 +48,7 @@ TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
 SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chezmoi"
 KEYFILE=""
-FLAVORS="claude codex copilot grok pi omp agy opencode cline gemini vibe"
+FLAVORS="claude codex copilot grok pi omp agy muse opencode cline gemini vibe"
 
 log()  { printf '[bootstrap-paseo-ct] %s\n' "$*" >&2; }
 warn() { printf '[bootstrap-paseo-ct] WARNING: %s\n' "$*" >&2; }
@@ -97,7 +97,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$FLAVOR" ]] || fail 2 "--flavor is required (one of: $FLAVORS)"
-[[ "$FLAVOR" != muse ]] || fail 2 "flavor muse is unsupported on a Paseo container"
 case " $FLAVORS " in *" $FLAVOR "*) ;; *) fail 2 "invalid flavor '$FLAVOR' (one of: $FLAVORS)" ;; esac
 [[ "$TS_TAG" =~ ^tag:[A-Za-z0-9-]+$ ]] || fail 2 "invalid --ts-tag"
 [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail 2 "invalid --repo"

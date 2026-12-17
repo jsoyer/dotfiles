@@ -1210,7 +1210,7 @@ agent-host-setup --check
 | Step | Why |
 |------|-----|
 | one mise template | the same exact versions everywhere; `agents-update` bumps, smoke-tests and rolls back per host |
-| one channel per CLI | claude, copilot, codex, grok, pi, omp and agy belong to `install-ai` (`install-ai --list-owned`), never to mise. `agent-host-setup` runs `install-ai`, then removes an old mise copy and its pin only once the native binary answers `--version`; if the native install failed the mise copy stays, the script exits non-zero and names `install-ai --only <cli>`. Re-running is safe |
+| one channel per CLI | claude, copilot, codex, grok, pi, omp, agy and muse belong to `install-ai` (`install-ai --list-owned`), never to mise. `agent-host-setup` runs `install-ai`, then removes an old mise copy and its pin only once the native binary answers `--version`; if the native install failed the mise copy stays, the script exits non-zero and names `install-ai --only <cli>`. Re-running is safe |
 | merge, never overwrite | re-running `agent-host-setup` adds tools new to the template, keeps every existing pin |
 | `~/.bashrc` block | shims + `MISE_*_DIR` for login shells; units get the same values from their own drop-ins |
 | `--vendor` | grok / agy have no package feed: their official installers (`curl … | bash`) |
@@ -1508,6 +1508,8 @@ Stop the auto-daemonized herdr server and remove its binary (and Homebrew formul
 ### install-ai
 
 Idempotently install the seven mandatory AI CLIs (`claude`, `copilot-cli`, `codex`, `grok`, `pi`, `omp`, `agy`) using each tool's official channel.
+
+`muse` (Meta Muse Code) is owned but opt-in: only `install-ai --only muse` installs it (a plain run never does). macOS: `brew install --cask muse-code`. Linux: the installer from `https://dev.meta.ai/install.sh` is downloaded to a private temp file, then run with `MUSE_NO_MODIFY_PATH=1` and `MUSE_INSTALL_DIR=$HOME/.local/bin`. The launcher self-updates (`agents-update` has no muse entry); sign-in is manual (run `muse` once).
 
 ### install-docker
 
