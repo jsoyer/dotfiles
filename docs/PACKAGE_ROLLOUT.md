@@ -253,6 +253,23 @@ package-plan preview                         # the target: files and entries now
 4. Flip the `hosts.tsv` row to `source=manual`, drop `forced-no-report`, validate it,
    then `verify` must print `OK <host>`.
 
+### Wave note: Mac mini M6 (registered under its real hostname)
+
+The Mac mini M6 is registered as `Jerome-Soyers-MacMini-M6` (`mac-personal`,
+`personal`, `host`), the value `package-plan report` printed on the machine. Its
+overlay `dot_private/Brewfile_Jerome-Soyers-MacMini-M6` holds the former overlay
+entries plus every legacy-only entry that `migrate()` would preserve, so the
+registration and the preservation land in the same change. The earlier key
+`JeromeSacMiniM6` and its overlay never matched the tool and are gone.
+
+Hostname trap: `package-plan` uses `uname -n` before the first dot, which can differ
+from macOS `hostname -s` (here `JeromeSacMiniM6`). Never register from `hostname -s`;
+register the `hostname` field of `package-plan report`.
+
+Brewfile_personal keeps the old cask tokens `balenaetcher` and `cursor` (byte-pinned);
+the overlay declares the renamed `etcher` and `grok-build-app`, so those two legacy
+lines are intentionally not restored under their old tokens.
+
 ### Delivery watch (migrated but not delivered)
 
 While a `hosts.tsv` row still carries `forced-no-report`, the host is migrated but

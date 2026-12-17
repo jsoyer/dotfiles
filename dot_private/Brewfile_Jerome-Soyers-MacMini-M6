@@ -1,3 +1,5 @@
+# Host overlay — extras beyond the shared base.
+# Managed by breww. Do not edit manually.
 tap "anomalyco/tap"
 tap "buo/cask-upgrade", trusted: true
 tap "colindean/fonts-nonfree", trusted: true
@@ -455,3 +457,7 @@ go "github.com/josharian/impl"
 go "github.com/tmc/json-to-struct"
 go "go.uber.org/mock/mockgen"
 go "github.com/kyoh86/richgo"
+brew "sdl2"
+brew "ntfy"
+brew "siderolabs/tap/talosctl"
+brew "siderolabs/tap/sidero-tools"

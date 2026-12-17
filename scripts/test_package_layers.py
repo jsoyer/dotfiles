@@ -1186,5 +1186,94 @@ class MacBookProRegistration(unittest.TestCase):
                 self.assertNotIn(retired, identity.lower())
 
 
+class MacMiniM6Registration(unittest.TestCase):
+    """The personal Mac mini M6 reports hostname Jerome-Soyers-MacMini-M6 (uname -n
+    before the first dot, NOT macOS hostname -s). Registering it and giving it
+    its overlay happen in the same change, so no legacy declaration is lost."""
+
+    HOST = "Jerome-Soyers-MacMini-M6"
+    # No exclusions: every legacy declaration of the legacy files is kept.
+    LEGACY_EXCLUSIONS = set()
+    # Brewfile_personal is byte-pinned and keeps the old cask tokens (see
+    # MacBookProRegistration); the overlay declares the renamed ones.
+    RENAMED_CASKS = MacBookProRegistration.RENAMED_CASKS
+
+    def context(self, profile="personal"):
+        return layers.Context(ROOT, "mac-personal", profile, self.HOST, True, "host")
+
+    def test_registered_personal_under_its_real_hostname(self):
+        machines = json.loads(
+            (ROOT / "dot_private/package-machines.json").read_text(encoding="utf-8")
+        )["machines"]
+        self.assertEqual(
+            machines[self.HOST],
+            {
+                "machine_profile": "mac-personal",
+                "package_profile": "personal",
+                "target_kind": "host",
+            },
+        )
+        self.assertNotIn("JeromeSacMiniM6", machines)
+
+    def test_overlay_matches_host_key_and_old_name_is_gone(self):
+        self.assertEqual(
+            self.context().selection("brew")["files"],
+            ["Brewfile_macos", "Brewfile_package_tools", "Brewfile_usage_personal",
+             "Brewfile_" + self.HOST],
+        )
+        self.assertFalse((ROOT / "dot_private/Brewfile_JeromeSacMiniM6").exists())
+
+    def test_overlay_does_not_duplicate_shared_layers(self):
+        context = self.context()
+        host = layers.parse_entries(context.directory / ("Brewfile_" + self.HOST), "brew")
+        self.assertFalse(set(host) & set(context.entries("brew", shared=True)))
+
+    def legacy_entries(self):
+        # The legacy view is read from the two legacy files only: the registered
+        # overlay is not part of what a legacy host declared (and may refine options).
+        legacy = {}
+        for name in ("Brewfile_macos", "Brewfile_personal"):
+            legacy.update(layers.parse_entries(ROOT / "dot_private" / name, "brew"))
+        for identity in self.LEGACY_EXCLUSIONS:
+            legacy.pop(identity, None)
+        for old, new in self.RENAMED_CASKS.items():
+            if old in legacy:
+                line = legacy.pop(old)
+                legacy[new] = line.replace(old.split(":", 1)[1], new.split(":", 1)[1])
+        return legacy
+
+    def test_personal_set_keeps_every_legacy_declaration(self):
+        personal = self.context().entries("brew")
+        self.assertEqual(sorted(set(self.legacy_entries()) - set(personal)), [])
+
+    def test_migrate_to_personal_loses_nothing(self):
+        # migrate() on a copy without the overlay: this is what the overlay replaces.
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source"
+            shutil.copytree(ROOT / "dot_private", source / "dot_private")
+            (source / "dot_private" / ("Brewfile_" + self.HOST)).unlink()
+            legacy = layers.Context(
+                source, "mac-personal", "legacy", self.HOST, True, "host"
+            )
+            report = layers.migrate(legacy, "personal", write=False)
+            self.assertEqual(report["managers"]["brew"]["removed"], [])
+            shared = layers.Context(
+                source, "mac-personal", "personal", self.HOST, True, "host"
+            ).entries("brew", shared=True)
+            preserved = {k for k in legacy.entries("brew") if k not in shared}
+        overlay = layers.parse_entries(
+            ROOT / ("dot_private/Brewfile_" + self.HOST), "brew"
+        )
+        self.assertEqual(report["managers"]["brew"]["preserved"], len(preserved))
+        renamed = {k for k in self.RENAMED_CASKS if k in preserved}
+        self.assertEqual(sorted((preserved - renamed) - set(overlay)), [])
+
+    def test_retired_agent_stacks_stay_out_of_the_overlay(self):
+        host = layers.parse_entries(ROOT / ("dot_private/Brewfile_" + self.HOST), "brew")
+        for identity in host:
+            for retired in ("orca", "cursor-agent", "happy"):
+                self.assertNotIn(retired, identity.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
