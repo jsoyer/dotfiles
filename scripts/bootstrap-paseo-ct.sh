@@ -172,6 +172,18 @@ ensure_tag() {
   warn "tag $TS_TAG requested but not yet applied: the ACL (tagOwners) may not be saved yet; re-run to verify. Nothing was broken."
 }
 
+# Tailscale is critical: let it update itself. Only when this build lists the flag; never fatal.
+ensure_autoupdate() {
+  if (( DRY_RUN )); then echo "  + sudo tailscale set --auto-update" >&2; return 0; fi
+  have tailscale || return 0
+  local help rc=0
+  help="$(tailscale set --help 2>&1 || true)"
+  if [[ "$help" != *--auto-update* ]]; then log "tailscale: this build has no 'set --auto-update', left as is"; return 0; fi
+  sudo -n tailscale set --auto-update </dev/null >/dev/null 2>&1 || rc=$?
+  if (( rc != 0 )); then warn "tailscale set --auto-update failed (exit $rc); not fatal, enable it by hand"; return 0; fi
+  log "tailscale: auto-update enabled"
+}
+
 if (( CHECK )); then
   refresh_ts_state
   [[ ! -f "$STATE_DIR/alerts.done" ]] || ALERTS=ok
@@ -245,6 +257,7 @@ else
     warn "a browser login creates a user-owned UNTAGGED node (not isolated by the ACL): after logging in, re-run this script, it will retag the node with $TS_TAG"
   fi
   unset TS_AUTHKEY
+  ensure_autoupdate
   (( DRY_RUN )) || refresh_ts_state
   if ts_up; then ensure_tag; else TAG_STATE=pending; fi
 fi

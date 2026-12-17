@@ -156,6 +156,10 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 - **New CLIs or flavors are NOT added automatically**: the CT has one flavor (`~/.config/agent-host/agent`). To change it, run `agent-host-setup --agent <other>` and `sudo paseo-setup --user <admin> --provider <other>` by hand, or use a separate CT.
 - To re-apply the whole bootstrap on an old CT after a repo change: `paseo-ct-new <name> --flavor <f> --ref <tag>`.
 
+## 7b. Tailscale auto-update
+
+Right after the Tailscale step (also on an already-joined node), the bootstrap runs `sudo tailscale set --auto-update`, only when `tailscale set --help` lists `--auto-update`. It is never fatal (a warning on failure), idempotent, skipped with `--no-tailscale`, and does not change the `BOOTSTRAP_RESULT` line. Check with `tailscale debug prefs | grep -A3 AutoUpdate` (`Check` and `Apply` true).
+
 ## 8. Retag an already-joined CT
 
 CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap runs, once and only then:

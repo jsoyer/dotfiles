@@ -69,6 +69,11 @@ case "$1" in
   set)
     if [ "$2" = "--help" ]; then
       [ -f "$FAKE_ROOT/ts-noset" ] && echo "  --accept-dns" || echo "  --advertise-tags string"
+      [ -f "$FAKE_ROOT/ts-noauto" ] || echo "  --auto-update"
+      exit 0
+    fi
+    if [ "$2" = "--auto-update" ]; then
+      [ -f "$FAKE_ROOT/ts-au-fails" ] && { echo "boom" >&2; exit 1; }
       exit 0
     fi
     [ -f "$FAKE_ROOT/ts-set-fails" ] && { echo "tag not permitted" >&2; exit 1; }
@@ -436,13 +441,13 @@ class Bootstrap(unittest.TestCase):
         self.joined(tagged=True)
         r = self.ok()
         self.assertEqual(self.result(r)["tag"], "ok")
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
     def test_peer_tags_do_not_count_as_own_tag(self):
         # the stub's Peer always has the tag: an untagged Self must still be retagged
         self.joined()
         self.ok()
-        self.assertTrue(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertTrue(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
     def test_tailscale_without_set_advertise_tags_prints_manual_command(self):
         self.joined()
@@ -450,7 +455,7 @@ class Bootstrap(unittest.TestCase):
         r = self.ok()
         self.assertEqual(self.result(r)["tag"], "pending")
         self.assertIn("sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
     def test_refused_retag_is_failed_nonfatal_and_explained(self):
         self.joined()
@@ -469,7 +474,7 @@ class Bootstrap(unittest.TestCase):
     def test_fresh_join_with_key_is_verified_not_retagged(self):
         r = self.ok(env={"TS_AUTHKEY": KEY})
         self.assertEqual(self.result(r)["tag"], "ok")
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
         self.assertNotIn(KEY, r.stdout + r.stderr)
 
     def test_login_url_fallback_warns_untagged_and_is_pending(self):
@@ -488,7 +493,48 @@ class Bootstrap(unittest.TestCase):
         r = self.run_script("--flavor", "claude", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("+ sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
+
+    # --- tailscale auto-update ----------------------------------------------------
+    AU = "sudo tailscale set --auto-update"
+
+    def test_auto_update_enabled_when_supported_even_if_already_joined(self):
+        self.joined(tagged=True)
+        r = self.ok()
+        c = self.calls()
+        self.assertEqual(c.count(self.AU), 1, c)
+        self.assertIn("auto-update", r.stderr)
+        self.assertEqual(self.result(r)["tag"], "ok")
+
+    def test_auto_update_after_a_fresh_join(self):
+        self.ok(env={"TS_AUTHKEY": KEY})
+        c = self.calls()
+        self.assertLess(self.index("sudo tailscale up", c), self.index(self.AU, c))
+
+    def test_auto_update_skipped_when_flag_missing_from_help(self):
+        self.joined(tagged=True)
+        (self.tmp / "ts-noauto").write_text("")
+        r = self.ok()
+        self.assertNotIn(self.AU, self.calls())
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_auto_update_skipped_with_no_tailscale(self):
+        self.ok("--no-tailscale")
+        self.assertFalse(any("auto-update" in c for c in self.calls()))
+
+    def test_auto_update_failure_is_nonfatal(self):
+        self.joined(tagged=True)
+        (self.tmp / "ts-au-fails").write_text("")
+        r = self.ok()
+        self.assertIn("WARNING", r.stderr)
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_auto_update_dry_run_prints_without_running(self):
+        self.joined(tagged=True)
+        shutil.copy(self.stock / "tailscale", self.bin / "tailscale")
+        r = self.run_script("--flavor", "claude", "--dry-run")
+        self.assertIn("+ " + self.AU, r.stderr)
+        self.assertNotIn(self.AU, self.calls())
 
     def test_invalid_ts_tag_is_usage_error(self):
         r = self.run_script("--flavor", "claude", "--ts-tag", "paseo ct")
