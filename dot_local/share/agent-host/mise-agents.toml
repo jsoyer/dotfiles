@@ -11,10 +11,11 @@
 node = "lts"
 bun = "1.4.5"
 uv = "0.13.9"
-# postinstall required (native binary): scripts allowed for THIS package only
-"npm:opencode-ai" = { version = "1.19.6", npm_args = "--ignore-scripts=false" }
+# postinstall required (native binary). mise skips dependency scripts and its default
+# installer (aube) ignores npm_args: `allow_builds` allows them for THIS package only.
+"npm:opencode-ai" = { version = "1.19.6", allow_builds = ["opencode-ai"] }
 # OpenCode 2 (binary opencode2). Listed AFTER opencode-ai: `opencode` stays v1.
-"npm:@opencode/cli" = { version = "2.4.0", npm_args = "--ignore-scripts=false" }
+"npm:@opencode/cli" = { version = "2.4.0", allow_builds = ["@opencode/cli"] }
 "npm:cline" = "3.0.75"
 # Obsidian CLI (`ob`, Node >= 22); skills: npx skills add obsidianmd/obsidian-skills -g
 "npm:obsidian-headless" = "0.0.14"
@@ -25,7 +26,5 @@ uv = "0.13.9"
 "aqua:rtk-ai/rtk" = "1.1.0"
 
 [settings]
-# npm honors npm_args (postinstall allowed per package, see [tools])
-npm.package_manager = "npm"
 all_compile = false
 pipx.uvx = true

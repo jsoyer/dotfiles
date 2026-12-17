@@ -103,6 +103,15 @@ Node, Bun, uv, OpenCode v1 (`opencode-ai`) and v2 (`@opencode/cli`), Cline,
 Obsidian Headless, Gemini CLI, Mistral Vibe, and RTK. Paseo is not declared
 there: `agent-host-setup --paseo` installs it with `npm install -g` (below).
 
+mise does not run dependency install scripts for `npm:` tools, and its default
+installer (aube) ignores `npm_args`, so `--ignore-scripts=false` has no effect.
+OpenCode v1 and v2 need their `postinstall` (it links the native binary), hence
+`allow_builds = ["opencode-ai"]` / `["@opencode/cli"]` on those two entries only
+(https://mise.jdx.dev/dev-tools/backends/npm.html, needs a recent mise). A host
+whose `~/.config/mise/config.toml` already has the old `npm_args` line keeps it
+(existing lines are never rewritten): replace it by hand, then
+`mise uninstall npm:opencode-ai && mise install`.
+
 Seven AI CLIs are owned by `install-ai` (`install-ai --list-owned`: `claude`,
 `copilot`, `codex`, `grok`, `pi`, `omp`, `agy`) using each vendor's official
 installer/channel (one channel per CLI), so they are never declared in
