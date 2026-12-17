@@ -28,6 +28,7 @@ choose `base` by default. Existing configurations missing that field select
 An absent host file means no extra packages. Only the current short hostname is
 considered. Reserved names colliding with a shared manifest are rejected.
 `PackageExcludes_<host>.json` records inherited packages removed only on that host.
+A manifest no registered machine reads must be listed, dated and justified, in `package-manifest-allowlist.json`; CI (`scripts/test_package_manifest_usage.py`) refuses it otherwise.
 A new install through a wrapper clears the corresponding exclusion.
 
 ## Compatibility

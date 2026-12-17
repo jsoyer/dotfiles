@@ -1,31 +1,34 @@
 # Package Manifest Inventory
 
-Snapshot recorded on November 21, 2026 across `dot_private/` and
-`dot_local/bin/package_layers.py`.
+Snapshot recorded on December 17, 2026 across `dot_private/` and
+`dot_local/bin/package_layers.py`, classified by
+`scripts/package_rollout.py classify_manifests` against the machine registry.
 
 ## Counts
 
-The repository contains 83 files whose name starts with a manifest prefix.
-This total includes the generated template `Brewfile.tmpl`, the control file
-`Brewfile_blacklist`, and the two upgrade-deferral lists `Brewfile_cu_skip_*`.
-That leaves 79 concrete package manifests.
+`dot_private/` holds 125 package files (manifests and control files) in 5 classes:
 
-| Manager / family | Concrete files | Notes |
+| Class | Files | Meaning |
 | --- | ---: | --- |
-| Homebrew | 25 | macOS, Linuxbrew, compatibility, Go/npm/Cargo tools |
-| APT | 12 | Debian, Ubuntu, RPi, and base/usage layers |
-| DNF | 9 | Fedora, Toolbox, and base/usage layers |
-| Pacman | 7 | Arch/Omarchy and usage layers |
-| AUR | 6 | `Pacfile_aur_*` manifests |
-| rpm-ostree | 3 | Fedora Atomic |
-| Flatpak | 8 | Historical desktop bases, empty RPi, usages |
-| Snap | 5 | Ubuntu and usages |
-| Scoop | 4 | JSON, including historical manifest `Scoopfile.json` |
-| **Total** | **79** | Excluding template and Homebrew control files |
+| `layer` | 55 | base / usage layer of the catalog, kept even without a user |
+| `machine` | 39 | host overlay read by a registered machine |
+| `legacy` | 26 | named only by `legacy` catalog keys; in the allowlist |
+| `control` | 5 | `Brewfile.tmpl`, `Brewfile_blacklist`, `Brewfile_cu_skip_*`, `PackageExcludes_*.json` |
+| `orphan` | 0 | read by nobody; refused by the CI guard |
 
-Per-manager files have independent formats. A Linux machine can therefore select
-both an `Aptfile_<host>` and a `Brewfile_<host>`; they are never merged into a
-single file.
+## Guard CI
+
+`scripts/test_package_manifest_usage.py` (step "Package manifests are all read" of
+`validate.yml`) fails on any `orphan` or `legacy` file missing from
+`dot_private/package-manifest-allowlist.json`, on a stale or undated allowlist
+entry, on a registered host with `package_profile` `legacy`, and on leaks in the
+published rollout documents. To keep a manifest nobody reads, add it to the
+allowlist with a reason (10-200 characters, no URL, no `@`) and a `decided` date.
+
+## Historical Snapshot (November 21, 2026)
+
+The sections below describe the model as first inventoried (83 files); counts in
+them are historical.
 
 ## Layers Declared in the Catalog
 

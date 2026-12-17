@@ -1,5 +1,20 @@
 # Package layers
 
+## State (2026-12-17)
+
+- Migration done: 18 registered hosts in `dot_private/package-machines.json`, none on
+  `legacy` (8 `personal`, 6 `server`, 3 `base`, 1 `professional`). Runbook:
+  [Package rollout](PACKAGE_ROLLOUT.md).
+- Legacy mode is still in the code (an unregistered host or one without
+  `package_profile` selects `legacy`). The 26 compatibility manifests it reads are
+  listed with a dated reason in `dot_private/package-manifest-allowlist.json`; removing
+  the mode is left to a follow-up PRD.
+- CI guard: `scripts/test_package_manifest_usage.py` fails when a manifest of
+  `dot_private/` is read by no registered machine and is not in that allowlist, when
+  a registered host is on `legacy`, or when a published rollout file leaks a tailnet
+  name, a foreign 100.x address, a Telegram token or a chat id.
+- Inventory of manifests by class: [Package manifest inventory](PACKAGE_MANIFEST_INVENTORY.md).
+
 Package selection follows the three-part hierarchy you described:
 
 1. **System**: macOS, Linux, Windows or BSD.
