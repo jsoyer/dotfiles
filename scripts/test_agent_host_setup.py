@@ -72,8 +72,13 @@ class AgentHostSetup(unittest.TestCase):
         self.assertLess(t.index('"npm:opencode-ai"'), t.index('"npm:@opencode/cli"'))
         for pkg in ("opencode-ai", "@opencode/cli"):
             line = next(l for l in t.splitlines() if pkg in l and "=" in l and not l.startswith("#"))
-            self.assertIn("--ignore-scripts=false", line)
-        self.assertIn('npm.package_manager = "npm"', t)
+            # mise's default installer (aube) ignores npm_args and skips
+            # postinstall: the per-package allowance is `allow_builds`.
+            self.assertIn(f'allow_builds = ["{pkg}"]', line)
+            self.assertNotIn("--ignore-scripts=false", line)
+            self.assertNotIn("allow_builds = true", line)
+        self.assertNotIn("npm.package_manager", "\n".join(
+            l for l in t.splitlines() if not l.startswith("#")))
 
     def test_fresh_host_gets_template_and_bashrc_block(self):
         sb = Sandbox(self)
