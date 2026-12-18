@@ -99,9 +99,12 @@ Printed by `paseo-ct-new` (and the bootstrap), never run, because they need admi
    ```yaml
    <name>:
      tailnet_name: <name>
+     site: dijon
      kind: chezmoi-linux
+     critical: false
      ssh_user: <admin>
    ```
+   `tailnet_name`, `site`, `kind` and `critical` are required by the validator (`dot_local/share/fleet/lib/inventory.py`); `--site NAME` (default `dijon`) changes the printed site. Edit and validate the inventory with the runbook in [SECRETS.md](SECRETS.md#fleet-inventory-document).
 2. **Connect token**, from a workstation signed in to 1Password as admin (`eval $(op signin)`):
    `connect-enroll --server pi-connect --url https://satanas.tail79ff1.ts.net:8443 <name>` (see [SECRETS.md](SECRETS.md)). `--server` is the 1Password Connect SERVER name (`op connect server list`, here `pi-connect`), not the host `satanas` that serves it; `paseo-ct-new --connect-server NAME` (env `CONNECT_SERVER`) changes the name it prints.
 3. **Agent login**, as the admin user in the CT (`pct exec <id> -- sudo -H -u <admin> bash -l`, or SSH over the tailnet): claude: `claude` (browser sign-in: the URL is printed, open it on your workstation); codex: `codex login` (browser or device code); other flavors: the CLI's own login (`copilot`, `grok`, `opencode auth login`, `gemini`, `vibe`...). Which of them need a browser: not verified for each CLI on a real host; assume all do except API-key setups.
