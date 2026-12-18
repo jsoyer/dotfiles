@@ -98,7 +98,7 @@ esac
 }
 
 REAL_TOOLS = ("bash", "sh", "env", "cat", "mktemp", "rm", "mkdir", "mv", "cp", "grep", "head",
-              "sed", "dirname", "basename", "hostname", "touch", "chmod", "tr")
+              "sed", "dirname", "basename", "hostname", "touch", "chmod", "tr", "base64")
 HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update", "agent-alert")
 
 
@@ -134,6 +134,8 @@ class Bootstrap(unittest.TestCase):
             "FAKE_ROOT": str(self.tmp),
             "BOOTSTRAP_OS_RELEASE": str(self.osrel),
             "BOOTSTRAP_TUN_PATH": str(self.tun),
+            "BOOTSTRAP_PASEO_ENV_DIR": str(self.tmp / "etc-paseo"),
+            "BOOTSTRAP_PASEO_DROPIN_DIR": str(self.tmp / "paseo.service.d"),
             "LANG": "C",
         }
 
@@ -541,6 +543,90 @@ class Bootstrap(unittest.TestCase):
         r = self.run_script("--flavor", "claude", "--dry-run")
         self.assertIn("+ " + self.AU, r.stderr)
         self.assertNotIn(self.AU, self.calls())
+
+    # --- daemon password (PASEO_PASSWORD in a root-only env file) --------------------
+    @property
+    def envf(self):
+        return self.tmp / "etc-paseo" / "daemon.env"
+
+    @property
+    def dropin(self):
+        return self.tmp / "paseo.service.d" / "password.conf"
+
+    def secret(self):
+        line = self.envf.read_text().strip()
+        self.assertTrue(line.startswith("PASEO_PASSWORD="), "env file content")
+        return line.split("=", 1)[1]
+
+    def assert_secret_hidden(self, r, secret):
+        everything = r.stdout + r.stderr + "\n".join(self.calls())
+        self.assertNotIn(secret, everything)
+
+    def test_password_generated_0600_never_shown(self):
+        r = self.ok("--no-tailscale")
+        pw = self.secret()
+        self.assertGreaterEqual(len(pw), 43)  # >= 32 random bytes, base64
+        self.assertEqual(stat.S_IMODE(self.envf.stat().st_mode), 0o600)
+        self.assertEqual(len(self.envf.read_text().splitlines()), 1)
+        self.assert_secret_hidden(r, pw)
+        self.assertNotIn("PASEO_PASSWORD", "".join(r.stdout))
+
+    def test_password_not_rotated_on_rerun(self):
+        self.ok("--no-tailscale")
+        first = self.envf.read_text()
+        self.ok("--no-tailscale")
+        self.assertEqual(self.envf.read_text(), first)
+
+    def test_existing_env_password_is_kept(self):
+        self.envf.parent.mkdir()
+        self.envf.write_text("PASEO_PASSWORD=already-here\n")
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.envf.read_text(), "PASEO_PASSWORD=already-here\n")
+        self.assert_secret_hidden(r, "already-here")
+
+    def test_empty_env_password_is_replaced(self):
+        self.envf.parent.mkdir()
+        self.envf.write_text("PASEO_PASSWORD=\n")
+        self.ok("--no-tailscale")
+        self.assertGreaterEqual(len(self.secret()), 43)
+
+    def test_no_env_password_when_paseo_already_has_one(self):
+        cfg = self.home / ".paseo/config.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('{"daemon": {"password": "hash"}}')
+        self.ok("--no-tailscale")
+        self.assertFalse(self.envf.exists())
+        self.assertFalse(self.dropin.exists())
+
+    def test_dropin_is_environmentfile_only_and_leaves_others_alone(self):
+        other = self.tmp / "paseo.service.d" / "selinux-exec.conf"
+        other.parent.mkdir()
+        other.write_text("[Service]\nExecStart=\nExecStart=/x\n")
+        self.ok("--no-tailscale")
+        self.assertEqual(self.dropin.read_text(), f"[Service]\nEnvironmentFile={self.envf}\n")
+        self.assertNotIn("ExecStart", self.dropin.read_text())
+        self.assertEqual(other.read_text(), "[Service]\nExecStart=\nExecStart=/x\n")
+
+    def test_password_is_ready_before_paseo_setup_runs(self):
+        r = self.ok("--no-tailscale")
+        c = self.calls()
+        self.assertLess(self.index("sudo sh -c", c), self.index("sudo " + str(self.home) + "/.local/bin/paseo-setup", c))
+        self.assertIn("paseo-ct-new", r.stderr)
+        self.assertIn("--store-password", r.stderr)
+
+    def test_password_failure_is_nonfatal(self):
+        (self.bin / "base64").unlink()
+        self.put(self.bin / "base64", "#!/bin/sh\nexit 1\n")
+        r = self.ok("--no-tailscale")
+        self.assertIn("set-password", r.stderr)
+        self.assertEqual(self.result(r)["status"], "ok")
+        self.assertFalse(self.dropin.exists())
+
+    def test_dry_run_creates_no_password(self):
+        r = self.run_script("--flavor", "claude", "--no-tailscale", "--dry-run")
+        self.assertFalse(self.envf.exists())
+        self.assertFalse(self.dropin.exists())
+        self.assertIn("PASEO_PASSWORD", r.stderr)
 
     def test_invalid_ts_tag_is_usage_error(self):
         r = self.run_script("--flavor", "claude", "--ts-tag", "paseo ct")

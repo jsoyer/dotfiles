@@ -368,5 +368,45 @@ class DropinWarning(unittest.TestCase):
         self.assertIn("\nsystemctl daemon-reload\nwarn_unit_dropins\nsystemctl enable --now", SETUP)
 
 
+class EnvPassword(unittest.TestCase):
+    """A PASEO_PASSWORD in the root-only /etc/paseo/daemon.env, wired by a drop-in, is a password."""
+
+    def check(self, env_text, dropin_text):
+        import tempfile
+        start = SETUP.index("env_password() {")
+        func = SETUP[start:SETUP.index("\n", start) + 1]
+        with tempfile.TemporaryDirectory() as tmp:
+            guard, units = os.path.join(tmp, "paseo"), os.path.join(tmp, "units")
+            os.makedirs(os.path.join(units, "paseo.service.d"))
+            os.makedirs(guard)
+            if env_text is not None:
+                Path(guard, "daemon.env").write_text(env_text)
+            if dropin_text is not None:
+                Path(units, "paseo.service.d", "password.conf").write_text(
+                    dropin_text.replace("@ENV@", os.path.join(guard, "daemon.env")))
+            script = 'GUARD_DIR="$1"; UNIT_DIR="$2"\n' + func + "env_password"
+            return subprocess.run(["/bin/bash", "-c", script, "_", guard, units],
+                                  capture_output=True, text=True).returncode
+
+    DROPIN = "[Service]\nEnvironmentFile=@ENV@\n"
+
+    def test_env_file_and_dropin_count(self):
+        self.assertEqual(self.check("PASEO_PASSWORD=abc\n", self.DROPIN), 0)
+
+    def test_empty_value_does_not_count(self):
+        self.assertNotEqual(self.check("PASEO_PASSWORD=\n", self.DROPIN), 0)
+
+    def test_without_the_dropin_the_daemon_would_not_see_it(self):
+        self.assertNotEqual(self.check("PASEO_PASSWORD=abc\n", None), 0)
+        self.assertNotEqual(self.check("PASEO_PASSWORD=abc\n", "[Service]\nEnvironment=A=B\n"), 0)
+
+    def test_no_env_file(self):
+        self.assertNotEqual(self.check(None, self.DROPIN), 0)
+
+    def test_start_gate_uses_it_and_file_stays_short(self):
+        self.assertIn("|| env_password; } && has_password=1", SETUP)
+        self.assertLess(len(SETUP.splitlines()), 400)
+
+
 if __name__ == "__main__":
     unittest.main()

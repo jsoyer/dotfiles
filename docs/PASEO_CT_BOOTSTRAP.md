@@ -160,6 +160,23 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 
 Right after the Tailscale step (also on an already-joined node), the bootstrap runs `sudo tailscale set --auto-update`, only when `tailscale set --help` lists `--auto-update`. It is never fatal (a warning on failure), idempotent, skipped with `--no-tailscale`, and does not change the `BOOTSTRAP_RESULT` line. Check with `tailscale debug prefs | grep -A3 AutoUpdate` (`Check` and `Apply` true).
 
+## 7c. Daemon password (generated, no typing)
+
+`paseo daemon set-password` refuses non-terminal input, so the bootstrap generates the password itself (before `paseo-setup`), unless `~/.paseo/config.json` already holds one:
+
+- `/etc/paseo/daemon.env`: one line `PASEO_PASSWORD=<48 random bytes, base64>`, owned by root, mode 0600, written through a pipe (never in argv, logs or `BOOTSTRAP_RESULT`). Never rotated on re-run.
+- `/etc/systemd/system/paseo.service.d/password.conf`: `EnvironmentFile=/etc/paseo/daemon.env` only (a new file; other drop-ins are untouched, and no drop-in may ever set `ExecStart`). systemd reads it as root before dropping privileges.
+- `paseo-setup` counts that env password (file value non-empty and drop-in present) as "has a password" and starts the service. Verified on Paseo 0.18.0 with a scratch daemon: `PASEO_PASSWORD` set means `/api/status` answers 401 without credentials or with a wrong bearer, 200 with `Authorization: Bearer <password>`; `/api/health` stays open (used by the health check).
+- Generation failure is non-fatal: set it by hand with `paseo daemon set-password`.
+
+Optional, from a workstation signed in to 1Password as **admin** (containers never write the vault):
+
+```bash
+paseo-ct-new <name> --flavor <f> [--pve <host>] --store-password
+```
+
+It reads the password from the CT as root over `pct exec`, then creates the item `Paseo daemon <name>` (field `password`) in vault `Infra` from a JSON template on stdin (`op item create --vault Infra -`; assignment statements would put the value in argv). It is idempotent (`op item get` first), refuses `OP_CONNECT_TOKEN` / `OP_SERVICE_ACCOUNT_TOKEN`, and `--dry-run` calls nothing. The real `op item create` path was not run (no admin session where this was written); only stubs were tested.
+
 ## 8. Retag an already-joined CT
 
 CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap tries, once and only then, and only if `tailscale set --help` lists `--advertise-tags`:

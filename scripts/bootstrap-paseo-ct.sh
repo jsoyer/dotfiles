@@ -25,7 +25,7 @@
 #
 # Environment: TS_AUTHKEY (Tailscale auth key; never an argument, never printed).
 #
-# Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host,
+# Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host, password,
 # paseo, timer, alerts (non-fatal). Logs go to stderr; stdout carries ONE final line:
 #   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending> tag=<ok|pending|failed|skipped>
 #   tag: the node carries the Tailscale tag tag:paseo-ct (ok); an already-joined node gets it
@@ -50,6 +50,9 @@ WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
 STEP="usage"; TS_STATE="skipped"; HELP=0; ALERTS="pending"; TAG_STATE="skipped"; TS_TAG="tag:paseo-ct"
 OS_RELEASE="${BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
+ENV_DIR="${BOOTSTRAP_PASEO_ENV_DIR:-/etc/paseo}"
+DROPIN_DIR="${BOOTSTRAP_PASEO_DROPIN_DIR:-/etc/systemd/system/paseo.service.d}"
+PW_STATE="none"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
 SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chezmoi"
 KEYFILE=""
@@ -185,6 +188,34 @@ ensure_autoupdate() {
   sudo -n tailscale set --auto-update </dev/null >/dev/null 2>&1 || rc=$?
   if (( rc != 0 )); then warn "tailscale set --auto-update failed (exit $rc); not fatal, enable it by hand"; return 0; fi
   log "tailscale: auto-update enabled"
+}
+
+# Daemon password without a human: `paseo daemon set-password` needs a terminal. A random
+# PASEO_PASSWORD goes to a root-only env file (0600), wired by a NEW drop-in that only holds
+# EnvironmentFile= (never ExecStart). Never printed, never in argv (it travels on a pipe),
+# never rotated. Non-fatal: paseo-setup then waits for `paseo daemon set-password`.
+ensure_password() {
+  local envf="$ENV_DIR/daemon.env" pw="" rc=0
+  if grep -qs '"password"' "$HOME/.paseo/config.json" 2>/dev/null; then
+    log "paseo already has a password (config.json): no env password generated"; return 0
+  fi
+  if (( DRY_RUN )); then echo "  + generate PASEO_PASSWORD into $envf (root 0600) + $DROPIN_DIR/password.conf" >&2; return 0; fi
+  if sudo -n grep -qs '^PASEO_PASSWORD=.' "$envf" 2>/dev/null; then
+    log "daemon password already in $envf: kept"
+  else
+    pw="$(head -c 48 /dev/urandom | base64 | tr -d '\n' || true)"
+    if [[ ${#pw} -lt 40 ]]; then warn "could not generate the daemon password: run 'paseo daemon set-password' by hand"; return 0; fi
+    printf 'PASEO_PASSWORD=%s\n' "$pw" | sudo -n sh -c \
+      'umask 077; [ -d "$1" ] || { mkdir -p "$1" && chmod 0755 "$1"; }; cat > "$2.tmp" && chmod 0600 "$2.tmp" && mv -f "$2.tmp" "$2"' \
+      _ "$ENV_DIR" "$envf" || rc=$?
+    pw=""
+    sudo -n grep -qs '^PASEO_PASSWORD=.' "$envf" 2>/dev/null || rc=1
+    if (( rc != 0 )); then warn "could not create the daemon password: run 'paseo daemon set-password' by hand"; return 0; fi
+    log "daemon password generated into $envf (root only, not shown)"
+  fi
+  sudo -n sh -c 'umask 022; mkdir -p "$1" && printf "%s\n" "[Service]" "EnvironmentFile=$2" > "$1/password.conf"' \
+    _ "$DROPIN_DIR" "$envf" || { warn "could not write $DROPIN_DIR/password.conf"; return 0; }
+  PW_STATE="env"
 }
 
 if (( CHECK )); then
@@ -360,6 +391,9 @@ log "6/7 agent-host-setup --paseo --agent $FLAVOR"
 run "$BIN/agent-host-setup" --paseo --agent "$FLAVOR"
 mark agent-host
 
+STEP="password"
+ensure_password
+
 STEP="paseo"
 log "paseo-setup --provider $PROVIDER"
 run sudo -n "$BIN/paseo-setup" --user "$ADMIN" --provider "$PROVIDER"
@@ -388,6 +422,7 @@ refresh_ts_state
   [[ "$TS_STATE" != login-needed ]] || echo "  - tailscale: finish the login with 'sudo tailscale up' (or re-run with TS_AUTHKEY)"
   echo "  - from a workstation: connect-enroll <this CT> (it must be in the fleet inventory)"
   [[ "$ALERTS" == ok ]] || echo "  - then, on this CT: dotfiles-generated-config alert && agent-alert --install-system  (root alerts: paseo-health)"
+  [[ "$PW_STATE" != env ]] || echo "  - daemon password: generated into $ENV_DIR/daemon.env (root only); to keep it in 1Password, from an admin workstation: paseo-ct-new <this CT> --store-password"
   echo "  - log the agent in on this CT ($FLAVOR), then register it on the dispatcher"
 } >&2
 exit 0

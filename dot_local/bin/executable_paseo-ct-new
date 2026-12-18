@@ -33,6 +33,10 @@
 #                        PASEO_TS_OAUTH_ITEM) with fields client-id and client-secret
 #   --ref REF --repo OWNER/NAME --connect-url URL   passed to the day-1 bootstrap
 #   --post-enroll        after connect-enroll: install root alerts in the CT and test them
+#   --store-password     ONLY this: read the generated daemon password from the existing CT (as root,
+#                        over pct exec) and save it as item "Paseo daemon <name>" (field password) in the
+#                        Infra vault. Admin workstation signed in to 1Password as admin; refused when
+#                        OP_CONNECT_TOKEN / OP_SERVICE_ACCOUNT_TOKEN is set. Idempotent, value on stdin only.
 #   --dry-run            print every command (secrets masked), change nothing
 #
 # Tailscale key, first available wins: (a) --ts-authkey-stdin / TS_AUTHKEY, (b) a one-time key
@@ -53,7 +57,7 @@ STORAGE="local-lvm"; CORES=2; MEMORY=2048; DISK=16; BRIDGE="vmbr0"
 ADMIN="agent"; USER_GIVEN=0; ADOPT=0; KEY_FILES=(); KEY_STDIN=0; TS_TAG="tag:paseo-ct"
 OAUTH_ITEM="${PASEO_TS_OAUTH_ITEM:-Tailscale OAuth}"
 REF=""; REPO="jsoyer/dotfiles"; CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
-POST_ENROLL=0; DRY_RUN=0
+POST_ENROLL=0; DRY_RUN=0; STORE_PW=0
 STEP=1; MODE=""; TS_STATE="unknown"; ALERTS="unknown"; TAG_STATE="unknown"; HELP=0
 TS_KEY=""; REMOTE_TMP=(); WORK=""
 TS_API="${PASEO_TS_API:-https://api.tailscale.com/api/v2}"
@@ -119,6 +123,7 @@ while [[ $# -gt 0 ]]; do
     --repo) need "$@"; REPO="$2"; shift ;;
     --connect-url) need "$@"; CONNECT_URL="$2"; shift ;;
     --post-enroll) POST_ENROLL=1 ;;
+    --store-password) STORE_PW=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h|--help) HELP=1; usage; exit 0 ;;
     -*) fail 2 "Unknown option: $1 (see --help)" ;;
@@ -177,6 +182,32 @@ if (( NMATCH > 1 )); then
   if [[ -n "$CTID" ]] && printf '%s\n' "$MATCHES" | awk -v i="$CTID" '$1==i {f=1} END {exit !f}'; then EXISTING="$CTID"
   else fail 3 "$NMATCH CTs are named $NAME (ids: $(printf '%s' "$MATCHES" | tr '\n' ' ')): pass --ctid <id> to pick one"; fi
 elif (( NMATCH == 1 )); then EXISTING="$MATCHES"; fi
+# --- 7. optional: keep the daemon password in 1Password (admin workstation only) -------------
+# Containers never write the vault. The value is read as root from the CT, passed to `op` as a
+# JSON item template on stdin (assignment statements would put it in argv), never printed.
+store_password() {
+  local title="Paseo daemon $NAME" envf=/etc/paseo/daemon.env raw pw json
+  STEP=7
+  [[ -n "$EXISTING" ]] || fail 3 "--store-password: no CT named $NAME (create it first)"
+  if (( DRY_RUN )); then
+    log "7/7 store-password (dry run): would read $envf from CT $EXISTING as root and create '$title' (field password) in vault Infra; nothing called"
+    return 0
+  fi
+  command -v op >/dev/null 2>&1 || fail 3 "--store-password: op (1Password CLI) not found; run it from a workstation signed in as admin"
+  [[ -z "${OP_CONNECT_TOKEN:-}${OP_SERVICE_ACCOUNT_TOKEN:-}" ]] || fail 3 "--store-password needs an interactive ADMIN session, not a Connect/service-account token"
+  op whoami >/dev/null 2>&1 || fail 3 "--store-password: no 1Password session (op signin as admin)"
+  if op item get "$title" --vault Infra >/dev/null 2>&1; then log "7/7 '$title' already in vault Infra: nothing to do"; return 0; fi
+  raw="$(P pct exec "$EXISTING" -- cat "$envf" </dev/null 2>/dev/null)" || fail 4 "cannot read $envf in CT $EXISTING (run the bootstrap first)"
+  pw="$(printf '%s\n' "$raw" | sed -n 's/^PASEO_PASSWORD=//p' | head -1)"; raw=""
+  [[ "$pw" =~ ^[A-Za-z0-9+/=_.-]{20,}$ ]] || fail 4 "no usable PASEO_PASSWORD in $envf of CT $EXISTING"
+  json="{\"title\":\"$title\",\"category\":\"PASSWORD\",\"fields\":[{\"id\":\"password\",\"label\":\"password\",\"type\":\"CONCEALED\",\"purpose\":\"PASSWORD\",\"value\":\"$pw\"}]}"
+  pw=""
+  printf '%s' "$json" | op item create --vault Infra - >/dev/null 2>&1 || { json=""; fail 4 "op item create failed (admin session? vault Infra writable?)"; }
+  json=""
+  log "7/7 stored '$title' in vault Infra (value not shown)"
+}
+if (( STORE_PW )); then store_password; exit 0; fi
+
 RESUME=0
 if [[ -n "$EXISTING" ]]; then
   [[ -z "$CTID" || "$CTID" == "$EXISTING" ]] || fail 3 "a CT named $NAME already exists with id $EXISTING (not $CTID)"
@@ -433,6 +464,8 @@ else
     echo "       dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test"
     echo "  4. Log the agent in (as $ADMIN in the CT): $LOGIN"
     echo "  5. Register it on the dispatcher: bin/register-hosts.sh"
+    echo "  6. Optional, from an admin 1Password workstation: keep the generated daemon password in the vault:"
+    echo "       paseo-ct-new $NAME --flavor $FLAVOR --store-password${PVE:+ --pve $PVE}"
     case "$TAG_STATE" in
       pending|failed) echo "  0b. Tailscale tag $TS_TAG is $TAG_STATE: save the ACL (tagOwners + grants), then re-run the SAME command (retag), or tag the node in the Tailscale admin console (Machines, the node's ... menu, Edit ACL tags, choose $TS_TAG)" ;;
     esac

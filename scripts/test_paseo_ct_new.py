@@ -61,6 +61,8 @@ case "$1" in
         exit "${FAKE_BS_RC:-0}" ;;
       *"mktemp -d /var/tmp/paseo-bs."*)
         cat > "$FAKE_ROOT/pushed"; printf %s "${FAKE_STAGE_PATH:-/var/tmp/paseo-bs.Ab12Cd/bootstrap-paseo-ct.sh}" ;;
+      *"cat /etc/paseo/daemon.env"*)
+        [ -f "$FAKE_ROOT/no-env" ] && exit 1; echo "PASEO_PASSWORD=$FAKE_PW" ;;
       *"cat >"*) cat > "$FAKE_ROOT/pushed" ;;
     esac ;;
   *) exit 3 ;;
@@ -76,6 +78,15 @@ echo "ssh $*" >> "$FAKE_ROOT/calls.log"
 while [[ "$1" == -o ]]; do shift 2; done
 shift
 PATH="$FAKE_ROOT/pvebin:$PATH" exec bash -c "$1"
+""",
+    "op": """#!/bin/bash
+echo "op $*" >> "$FAKE_ROOT/calls.log"
+case "$1 $2" in
+  "whoami "*) exit 0 ;;
+  "item get") [ -f "$FAKE_ROOT/op-exists" ] && exit 0; exit 1 ;;
+  "item create") cat > "$FAKE_ROOT/op-stdin"; exit "${FAKE_OP_RC:-0}" ;;
+esac
+exit 9
 """,
     "secret-read": """#!/bin/sh
 echo "secret-read $*" >> "$FAKE_ROOT/calls.log"
@@ -482,6 +493,72 @@ class PaseoCtNew(unittest.TestCase):
         self.assertIn("key: not shown", r.stderr)
         self.assert_no_leak(r, KEY)
         self.assertRegex(r.stdout, RESULT_RE)
+
+    # --- store the daemon password in 1Password (admin workstation, opt-in) ------------
+    PW = "FAKE-DAEMON-PW-0123456789abcdefghijklmnop"
+
+    def store(self, *extra, env=None):
+        (self.tmp / "cts").write_text("111 running  web1\n")
+        e = {"FAKE_PW": self.PW}
+        e.update(env or {})
+        return self.run_script("web1", "--flavor", "claude", "--store-password", *extra, env=e)
+
+    def test_store_password_creates_item_from_stdin_template(self):
+        r = self.store()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.result(r)["step"], "7")
+        calls = self.calls()
+        self.assertIn("op item create --vault Infra -", calls)
+        self.assertIn('op item get Paseo daemon web1 --vault Infra', calls)
+        tpl = (self.tmp / "op-stdin").read_text()
+        self.assertIn('"title":"Paseo daemon web1"', tpl)
+        self.assertIn('"label":"password"', tpl)
+        self.assertIn(self.PW, tpl)
+        self.assert_no_leak(r, self.PW)
+        self.assertNotIn("pct create", calls)
+        self.assertNotIn("bootstrap-paseo-ct", calls)
+
+    def test_store_password_is_idempotent(self):
+        (self.tmp / "op-exists").write_text("")
+        r = self.store()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("op item create", self.calls())
+        self.assertNotIn("pct exec 111 -- cat", self.calls())
+        self.assertIn("already", r.stderr)
+
+    def test_store_password_dry_run_calls_nothing(self):
+        r = self.store("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertNotIn("op ", calls)
+        self.assertNotIn("daemon.env", calls)
+        self.assert_no_leak(r, self.PW)
+
+    def test_store_password_refused_with_connect_or_service_token(self):
+        for var in ("OP_CONNECT_TOKEN", "OP_SERVICE_ACCOUNT_TOKEN"):
+            r = self.store(env={var: "x"})
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertNotIn("op item create", self.calls())
+
+    def test_store_password_needs_an_existing_ct(self):
+        r = self.run_script("web1", "--flavor", "claude", "--store-password")
+        self.assertEqual(r.returncode, 3)
+        self.assertNotIn("pct create", self.calls())
+
+    def test_store_password_without_env_file_fails_cleanly(self):
+        (self.tmp / "no-env").write_text("")
+        r = self.store()
+        self.assertEqual(r.returncode, 4)
+        self.assertNotIn("op item create", self.calls())
+
+    def test_op_failure_is_reported_without_the_value(self):
+        r = self.store(env={"FAKE_OP_RC": "1"})
+        self.assertEqual(r.returncode, 4)
+        self.assert_no_leak(r, self.PW)
+
+    def test_next_steps_list_the_store_password_step(self):
+        r = self.run_script("web1", "--flavor", "claude")
+        self.assertIn("--store-password", r.stderr)
 
 
 if __name__ == "__main__":
