@@ -9,11 +9,13 @@ the script stops (exit 3) instead of using argv.
 Python 3.9 compatible, stdlib only.
 """
 
+import hashlib
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -69,6 +71,11 @@ case "$1" in
   set)
     if [ "$2" = "--help" ]; then
       [ -f "$FAKE_ROOT/ts-noset" ] && echo "  --accept-dns" || echo "  --advertise-tags string"
+      [ -f "$FAKE_ROOT/ts-noauto" ] || echo "  --auto-update"
+      exit 0
+    fi
+    if [ "$2" = "--auto-update" ]; then
+      [ -f "$FAKE_ROOT/ts-au-fails" ] && { echo "boom" >&2; exit 1; }
       exit 0
     fi
     [ -f "$FAKE_ROOT/ts-set-fails" ] && { echo "tag not permitted" >&2; exit 1; }
@@ -92,8 +99,32 @@ esac
     "op": LOGGER,
 }
 
+# Fake `paseo daemon set-password`: needs a terminal, prompts twice, never echoes secrets.
+# Records argv/environment (to prove the password is in neither) and a sha256 of the value.
+PASEO_STUB = f"""#!{sys.executable}
+import hashlib, json, os, sys
+root = os.environ["FAKE_ROOT"]
+open(root + "/paseo-argv", "w").write(" ".join(sys.argv[1:]) + "\\n")
+open(root + "/paseo-env", "w").write(repr(dict(os.environ)))
+if os.path.exists(root + "/paseo-fails") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+    sys.exit(13)
+def ask(label):
+    sys.stdout.write("\\u25c6  " + label + "\\r\\n\\u2502  _\\r\\n")
+    sys.stdout.flush()
+    return sys.stdin.readline().rstrip("\\r\\n")
+first = ask("New daemon password")
+second = ask("Confirm daemon password")
+if not first or first != second:
+    sys.exit(1)
+home = sys.argv[sys.argv.index("--home") + 1]
+os.makedirs(home, exist_ok=True)
+open(root + "/paseo-hash", "w").write(hashlib.sha256(first.encode()).hexdigest() + "\\n")
+open(home + "/config.json", "w").write(json.dumps({{"daemon": {{"password": "$2b$12$fakehashfakehash"}}}}, indent=2))
+print("Password written")
+"""
+
 REAL_TOOLS = ("bash", "sh", "env", "cat", "mktemp", "rm", "mkdir", "mv", "cp", "grep", "head",
-              "sed", "dirname", "basename", "hostname", "touch", "chmod", "tr")
+              "sed", "dirname", "basename", "hostname", "touch", "chmod", "tr", "base64")
 HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update", "agent-alert")
 
 
@@ -111,6 +142,7 @@ class Bootstrap(unittest.TestCase):
             real = shutil.which(tool)
             if real:
                 (self.bin / tool).symlink_to(real)
+        (self.bin / "python3").symlink_to(sys.executable)
         for name, body in STUBS.items():
             self.put(self.bin / name, body)
         for name, body in STOCK.items():
@@ -129,6 +161,7 @@ class Bootstrap(unittest.TestCase):
             "FAKE_ROOT": str(self.tmp),
             "BOOTSTRAP_OS_RELEASE": str(self.osrel),
             "BOOTSTRAP_TUN_PATH": str(self.tun),
+            "BOOTSTRAP_PASEO_PW_DIR": str(self.tmp / "etc-paseo"),
             "LANG": "C",
         }
 
@@ -436,21 +469,26 @@ class Bootstrap(unittest.TestCase):
         self.joined(tagged=True)
         r = self.ok()
         self.assertEqual(self.result(r)["tag"], "ok")
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
     def test_peer_tags_do_not_count_as_own_tag(self):
         # the stub's Peer always has the tag: an untagged Self must still be retagged
         self.joined()
         self.ok()
-        self.assertTrue(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertTrue(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
-    def test_tailscale_without_set_advertise_tags_prints_manual_command(self):
+    def test_tailscale_without_set_advertise_tags_points_to_the_admin_console(self):
+        # Even the latest tailscale has no `set --advertise-tags`: upgrading never fixes it.
         self.joined()
         (self.tmp / "ts-noset").write_text("")
         r = self.ok()
         self.assertEqual(self.result(r)["tag"], "pending")
-        self.assertIn("sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertIn("admin console", r.stderr)
+        self.assertIn("Edit ACL tags", r.stderr)
+        self.assertIn("tag:paseo-ct", r.stderr)
+        self.assertNotIn("upgrade it", r.stderr)
+        self.assertNotIn("tailscale update", r.stderr)
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
 
     def test_refused_retag_is_failed_nonfatal_and_explained(self):
         self.joined()
@@ -459,6 +497,7 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual(self.result(r)["tag"], "failed")
         self.assertIn("tagOwners", r.stderr)
         self.assertIn("Nothing was broken", r.stderr)
+        self.assertIn("admin console", r.stderr)
 
     def test_retag_not_yet_visible_is_pending(self):
         self.joined()
@@ -469,7 +508,7 @@ class Bootstrap(unittest.TestCase):
     def test_fresh_join_with_key_is_verified_not_retagged(self):
         r = self.ok(env={"TS_AUTHKEY": KEY})
         self.assertEqual(self.result(r)["tag"], "ok")
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
         self.assertNotIn(KEY, r.stdout + r.stderr)
 
     def test_login_url_fallback_warns_untagged_and_is_pending(self):
@@ -488,7 +527,173 @@ class Bootstrap(unittest.TestCase):
         r = self.run_script("--flavor", "claude", "--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("+ sudo tailscale set --advertise-tags=tag:paseo-ct", r.stderr)
-        self.assertFalse(any(x.startswith("sudo tailscale set") for x in self.calls()))
+        self.assertFalse(any(x.startswith("sudo tailscale set --advertise-tags") for x in self.calls()))
+
+    # --- tailscale auto-update ----------------------------------------------------
+    AU = "sudo tailscale set --auto-update"
+
+    def test_auto_update_enabled_when_supported_even_if_already_joined(self):
+        self.joined(tagged=True)
+        r = self.ok()
+        c = self.calls()
+        self.assertEqual(c.count(self.AU), 1, c)
+        self.assertIn("auto-update", r.stderr)
+        self.assertEqual(self.result(r)["tag"], "ok")
+
+    def test_auto_update_after_a_fresh_join(self):
+        self.ok(env={"TS_AUTHKEY": KEY})
+        c = self.calls()
+        self.assertLess(self.index("sudo tailscale up", c), self.index(self.AU, c))
+
+    def test_auto_update_skipped_when_flag_missing_from_help(self):
+        self.joined(tagged=True)
+        (self.tmp / "ts-noauto").write_text("")
+        r = self.ok()
+        self.assertNotIn(self.AU, self.calls())
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_auto_update_skipped_with_no_tailscale(self):
+        self.ok("--no-tailscale")
+        self.assertFalse(any("auto-update" in c for c in self.calls()))
+
+    def test_auto_update_failure_is_nonfatal(self):
+        self.joined(tagged=True)
+        (self.tmp / "ts-au-fails").write_text("")
+        r = self.ok()
+        self.assertIn("WARNING", r.stderr)
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_auto_update_dry_run_prints_without_running(self):
+        self.joined(tagged=True)
+        shutil.copy(self.stock / "tailscale", self.bin / "tailscale")
+        r = self.run_script("--flavor", "claude", "--dry-run")
+        self.assertIn("+ " + self.AU, r.stderr)
+        self.assertNotIn(self.AU, self.calls())
+
+    # --- daemon password: bcrypt hash set through a pty, plaintext only in a root-only copy ----
+    @property
+    def copy(self):
+        return self.tmp / "etc-paseo" / "daemon.password"
+
+    @property
+    def cfg(self):
+        return self.home / ".paseo" / "config.json"
+
+    def install_paseo(self, fail=False):
+        self.put(self.bin / "paseo", PASEO_STUB)
+        if fail:
+            (self.tmp / "paseo-fails").write_text("")
+
+    def secret(self):
+        return self.copy.read_text().strip()
+
+    def assert_secret_hidden(self, r, secret):
+        everything = r.stdout + r.stderr + "\n".join(self.calls())
+        self.assertNotIn(secret, everything)
+        env_dump = self.tmp / "paseo-env"
+        if env_dump.exists():
+            self.assertNotIn(secret, env_dump.read_text())
+        argv = self.tmp / "paseo-argv"
+        if argv.exists():
+            self.assertNotIn(secret, argv.read_text())
+
+    def test_password_set_via_pty_hash_in_config_copy_0600(self):
+        self.install_paseo()
+        r = self.ok("--no-tailscale")
+        pw = self.secret()
+        self.assertGreaterEqual(len(pw), 43)  # >= 32 random bytes, base64
+        self.assertEqual(stat.S_IMODE(self.copy.stat().st_mode), 0o600)
+        cfg = self.cfg.read_text()
+        self.assertIn('"password": "$2b$12$', cfg)
+        self.assertNotIn(pw, cfg)  # a hash, not the plaintext
+        # the stub saw both prompts answered with the same value
+        self.assertEqual((self.tmp / "paseo-hash").read_text().strip(), hashlib.sha256(pw.encode()).hexdigest())
+        self.assertEqual((self.tmp / "paseo-argv").read_text().strip(), f"daemon set-password --home {self.home}/.paseo")
+        self.assert_secret_hidden(r, pw)
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_no_drop_in_and_no_environment_file(self):
+        self.install_paseo()
+        self.ok("--no-tailscale")
+        self.assertFalse((self.tmp / "etc-paseo" / "daemon.env").exists())
+        self.assertFalse((self.tmp / "paseo.service.d").exists())
+        self.assertNotIn("PASEO_PASSWORD", (self.tmp / "paseo-env").read_text())
+
+    def test_password_not_rotated_on_rerun(self):
+        self.install_paseo()
+        self.ok("--no-tailscale")
+        first, cfg = self.copy.read_text(), self.cfg.read_text()
+        (self.tmp / "paseo-argv").unlink()
+        self.ok("--no-tailscale")
+        self.assertEqual(self.copy.read_text(), first)
+        self.assertEqual(self.cfg.read_text(), cfg)
+        self.assertFalse((self.tmp / "paseo-argv").exists(), "set-password must not run again")
+
+    def test_existing_config_password_means_nothing_is_generated(self):
+        self.install_paseo()
+        self.cfg.parent.mkdir(parents=True)
+        self.cfg.write_text('{"daemon": {"password": "$2b$12$manual"}}')
+        self.ok("--no-tailscale")
+        self.assertFalse(self.copy.exists())
+        self.assertFalse((self.tmp / "paseo-argv").exists())
+
+    def test_interrupted_run_sets_the_hash_from_the_existing_copy(self):
+        self.install_paseo()
+        self.copy.parent.mkdir()
+        self.copy.write_text("already-generated-secret-0123456789abcdef\n")
+        self.copy.chmod(0o600)
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.copy.read_text(), "already-generated-secret-0123456789abcdef\n")
+        self.assertEqual((self.tmp / "paseo-hash").read_text().strip(),
+                         hashlib.sha256(b"already-generated-secret-0123456789abcdef").hexdigest())
+        self.assert_secret_hidden(r, "already-generated-secret-0123456789abcdef")
+
+    def test_password_is_ready_before_paseo_setup_runs(self):
+        self.install_paseo()
+        r = self.ok("--no-tailscale")
+        c = self.calls()
+        self.assertLess(self.index("sudo sh -c", c), self.index("sudo " + str(self.home) + "/.local/bin/paseo-setup", c))
+        self.assertIn("--store-password", r.stderr)
+        self.assertIn("--purge-password-copy", r.stderr)
+
+    def test_helper_failure_is_nonfatal_and_explained(self):
+        self.install_paseo(fail=True)
+        r = self.ok("--no-tailscale")
+        self.assertIn("paseo daemon set-password", r.stderr)
+        self.assertEqual(self.result(r)["status"], "ok")
+        self.assertNotIn('"password"', self.cfg.read_text() if self.cfg.exists() else "")
+        self.assert_secret_hidden(r, self.secret())  # the copy stays for the resume
+
+    def test_missing_python3_is_nonfatal(self):
+        self.install_paseo()
+        (self.bin / "python3").unlink()
+        r = self.ok("--no-tailscale")
+        self.assertIn("python3 is missing", r.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_missing_paseo_cli_is_nonfatal(self):
+        r = self.ok("--no-tailscale")
+        self.assertIn("paseo CLI not found", r.stderr)
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_generation_failure_is_nonfatal(self):
+        self.install_paseo()
+        (self.bin / "base64").unlink()
+        self.put(self.bin / "base64", "#!/bin/sh\nexit 1\n")
+        r = self.ok("--no-tailscale")
+        self.assertIn("could not generate", r.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_python3_is_an_apt_prerequisite(self):
+        self.ok("--no-tailscale")
+        self.assertTrue(any("apt-get install -y -qq curl git ca-certificates gnupg sudo python3" in c for c in self.calls()))
+
+    def test_dry_run_creates_no_password(self):
+        self.install_paseo()
+        r = self.run_script("--flavor", "claude", "--no-tailscale", "--dry-run")
+        self.assertFalse(self.copy.exists())
+        self.assertFalse((self.tmp / "paseo-argv").exists())
+        self.assertIn("daemon password", r.stderr)
 
     def test_invalid_ts_tag_is_usage_error(self):
         r = self.run_script("--flavor", "claude", "--ts-tag", "paseo ct")

@@ -1592,6 +1592,7 @@ See [docs/PASEO_CT_BOOTSTRAP.md](../../docs/PASEO_CT_BOOTSTRAP.md).
 
 ```bash
 paseo-ct-new paseo-claude-1 --flavor claude --pve pve1 --ssh-key ~/.ssh/id_ed25519.pub [--dry-run]
+paseo-ct-new paseo-claude-1 --flavor claude --pve pve1 --store-password [--purge-password-copy]   # admin 1Password session only
 ```
 
 ### paseo-hub

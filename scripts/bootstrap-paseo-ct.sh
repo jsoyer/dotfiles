@@ -25,12 +25,13 @@
 #
 # Environment: TS_AUTHKEY (Tailscale auth key; never an argument, never printed).
 #
-# Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host,
+# Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host, password,
 # paseo, timer, alerts (non-fatal). Logs go to stderr; stdout carries ONE final line:
 #   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending> tag=<ok|pending|failed|skipped>
 #   tag: the node carries the Tailscale tag tag:paseo-ct (ok); an already-joined node gets it
-#   with `tailscale set --advertise-tags` (never `up`, never a new login); pending = not applied
-#   yet (log in / ACL not saved), failed = refused (tag not in tagOwners?), skipped = --no-tailscale.
+#   with `tailscale set --advertise-tags` when this build lists it (never `up`, never a new login;
+#   recent builds do not: use the admin console, Edit ACL tags); pending = not applied
+#   yet (log in / ACL not saved / no such flag), failed = refused (tag not in tagOwners?), skipped = --no-tailscale.
 #   alerts=pending: no ~/.config/agent-alert.conf yet (the 1Password Connect token is
 #   enrolled AFTER bootstrap), so /etc/agent-alert.conf (read by paseo-health) is not
 #   installed; after connect-enroll run: dotfiles-generated-config alert && agent-alert --install-system
@@ -49,6 +50,8 @@ WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
 STEP="usage"; TS_STATE="skipped"; HELP=0; ALERTS="pending"; TAG_STATE="skipped"; TS_TAG="tag:paseo-ct"
 OS_RELEASE="${BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
+PW_DIR="${BOOTSTRAP_PASEO_PW_DIR:-/etc/paseo}"
+PW_STATE="none"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
 SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chezmoi"
 KEYFILE=""
@@ -143,6 +146,8 @@ ts_self() { tailscale status --json 2>/dev/null | tr -d ' \n\t' | sed -n 's/.*"S
 ts_running() { [[ "$(tailscale status --json 2>/dev/null | tr -d ' \n\t')" == *'"BackendState":"Running"'* ]]; }
 ts_has_tag() { [[ "$(ts_self)" == *"\"$TS_TAG\""* ]]; }
 retag_cmd() { echo "sudo tailscale set --advertise-tags=$TS_TAG"; }
+# `tailscale set` has no --advertise-tags on recent builds (only `up` does): upgrading does not add it.
+console_hint() { echo "in the Tailscale admin console: Machines, this node's '...' menu, Edit ACL tags, choose $TS_TAG"; }
 
 # Put an already-joined node under $TS_TAG. `tailscale set` only: nothing else is reset,
 # no login, no key in argv. Always non-fatal: sets TAG_STATE=ok|pending|failed.
@@ -154,14 +159,14 @@ ensure_tag() {
   help="$(tailscale set --help 2>&1 || true)"
   if [[ "$help" != *advertise-tags* ]]; then
     TAG_STATE=pending
-    warn "this tailscale has no 'set --advertise-tags': upgrade it ('sudo tailscale update'), or run by hand: $(retag_cmd)"
+    warn "this tailscale has no 'set --advertise-tags': tag the node $(console_hint), then re-run"
     return 0
   fi
   log "tailscale: node is not tagged $TS_TAG, running: $(retag_cmd)"
   sudo -n tailscale set --advertise-tags="$TS_TAG" </dev/null >/dev/null 2>&1 || rc=$?
   if (( rc != 0 )); then
     TAG_STATE=failed
-    warn "tailscale set --advertise-tags failed (exit $rc). Likely cause: $TS_TAG is not in tagOwners, or the ACL is not saved yet. Nothing was broken; fix the ACL and re-run."
+    warn "tailscale set --advertise-tags failed (exit $rc). Likely cause: $TS_TAG is not in tagOwners, or the ACL is not saved yet. Nothing was broken; fix the ACL and re-run, or tag the node $(console_hint)."
     return 0
   fi
   for _ in 1 2 3 4 5; do
@@ -170,6 +175,103 @@ ensure_tag() {
   done
   TAG_STATE=pending
   warn "tag $TS_TAG requested but not yet applied: the ACL (tagOwners) may not be saved yet; re-run to verify. Nothing was broken."
+}
+
+# Tailscale is critical: let it update itself. Only when this build lists the flag; never fatal.
+ensure_autoupdate() {
+  if (( DRY_RUN )); then echo "  + sudo tailscale set --auto-update" >&2; return 0; fi
+  have tailscale || return 0
+  local help rc=0
+  help="$(tailscale set --help 2>&1 || true)"
+  if [[ "$help" != *--auto-update* ]]; then log "tailscale: this build has no 'set --auto-update', left as is"; return 0; fi
+  sudo -n tailscale set --auto-update </dev/null >/dev/null 2>&1 || rc=$?
+  if (( rc != 0 )); then warn "tailscale set --auto-update failed (exit $rc); not fatal, enable it by hand"; return 0; fi
+  log "tailscale: auto-update enabled"
+}
+
+# Daemon password without a human. `paseo daemon set-password` only reads a terminal, so a
+# small python3 helper (stdlib pty) answers its two prompts. The daemon stores a bcrypt HASH in
+# config.json; the plaintext never enters an environment or an argv. A root-only copy
+# (/etc/paseo/daemon.password, 0600, no unit reads it) exists ONLY so that
+# `paseo-ct-new --store-password` can put it in 1Password; --purge-password-copy deletes it.
+# Never rotated; resumable (copy present but no hash yet: the hash is set from the copy).
+# Non-fatal: paseo-setup then waits for a manual `paseo daemon set-password`.
+read -r -d '' PW_HELPER <<'PY' || true
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+pw = sys.stdin.readline().rstrip("\n")
+paseo, home = sys.argv[1], sys.argv[2]
+if not pw:
+    sys.exit(2)
+pid, fd = pty.fork()
+if pid == 0:
+    try:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        os.execv(paseo, [paseo, "daemon", "set-password", "--home", home])
+    except Exception:
+        pass
+    os._exit(127)
+sent, since, deadline = 0, b"", time.time() + 90
+while time.time() < deadline:
+    ready, _, _ = select.select([fd], [], [], 0.5)
+    if ready:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        since += data
+        continue
+    low = since.lower()
+    if sent == 0 and b"password" in low:
+        pass
+    elif sent == 1 and (b"\xe2\x97\x86" in since or b"confirm" in low):
+        pass
+    else:
+        continue
+    os.write(fd, pw.encode() + b"\r")
+    sent, since = sent + 1, b""
+else:
+    os.kill(pid, signal.SIGTERM)
+    sys.exit(1)
+_, status = os.waitpid(pid, 0)
+sys.exit(0 if sent >= 1 and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else 1)
+PY
+
+find_paseo() {
+  local p; p="$(command -v paseo 2>/dev/null || true)"
+  [[ -n "$p" ]] || p="$({ npm prefix -g 2>/dev/null || true; } | tail -1)/bin/paseo"
+  [[ -x "$p" ]] || p="$HOME/.npm-global/bin/paseo"
+  [[ -x "$p" ]] && printf '%s' "$p"
+  return 0
+}
+
+ensure_password() {
+  local copy="$PW_DIR/daemon.password" cfg="$HOME/.paseo/config.json" pw="" paseo="" rc=0
+  local hint="run 'paseo daemon set-password' by hand"
+  if grep -qs '"password"' "$cfg" 2>/dev/null; then log "paseo already has a password (config.json): left as is"; return 0; fi
+  if (( DRY_RUN )); then echo "  + generate the daemon password, set it through a pty (python3), root-only copy $copy (0600)" >&2; return 0; fi
+  have python3 || { warn "python3 is missing: $hint"; return 0; }
+  paseo="$(find_paseo)"
+  [[ -n "$paseo" ]] || { warn "paseo CLI not found: $hint"; return 0; }
+  if sudo -n grep -qs . "$copy" 2>/dev/null; then
+    pw="$(sudo -n head -1 "$copy" 2>/dev/null || true)"
+    log "daemon password copy found in $copy: setting the hash from it"
+  else
+    pw="$(head -c 48 /dev/urandom | base64 | tr -d '\n' || true)"
+    if [[ ${#pw} -lt 40 ]]; then warn "could not generate the daemon password: $hint"; return 0; fi
+    printf '%s\n' "$pw" | sudo -n sh -c \
+      'umask 077; [ -d "$1" ] || { mkdir -p "$1" && chmod 0755 "$1"; }; cat > "$2.tmp" && chmod 0600 "$2.tmp" && mv -f "$2.tmp" "$2"' \
+      _ "$PW_DIR" "$copy" || rc=$?
+    if (( rc != 0 )) || ! sudo -n grep -qs . "$copy" 2>/dev/null; then pw=""; warn "could not store the root-only password copy: $hint"; return 0; fi
+  fi
+  PW_STATE="copy"
+  printf '%s\n' "$pw" | python3 -c "$PW_HELPER" "$paseo" "$HOME/.paseo" >/dev/null 2>&1 || rc=$?
+  pw=""
+  if (( rc != 0 )) || ! grep -qs '"password"' "$cfg" 2>/dev/null; then
+    warn "could not set the daemon password through a terminal (exit $rc): $hint (a copy stays in $copy)"; return 0
+  fi
+  log "daemon password set (hash in config.json; plaintext only in $copy, not shown)"
 }
 
 if (( CHECK )); then
@@ -206,7 +308,7 @@ fi
 STEP="prereq"
 log "1/7 apt prerequisites"
 run sudo -n apt-get update -qq
-run sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl git ca-certificates gnupg sudo
+run sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl git ca-certificates gnupg sudo python3
 
 # --- 2. Tailscale ---------------------------------------------------------------
 STEP="tailscale"
@@ -245,6 +347,7 @@ else
     warn "a browser login creates a user-owned UNTAGGED node (not isolated by the ACL): after logging in, re-run this script, it will retag the node with $TS_TAG"
   fi
   unset TS_AUTHKEY
+  ensure_autoupdate
   (( DRY_RUN )) || refresh_ts_state
   if ts_up; then ensure_tag; else TAG_STATE=pending; fi
 fi
@@ -344,6 +447,9 @@ log "6/7 agent-host-setup --paseo --agent $FLAVOR"
 run "$BIN/agent-host-setup" --paseo --agent "$FLAVOR"
 mark agent-host
 
+STEP="password"
+ensure_password
+
 STEP="paseo"
 log "paseo-setup --provider $PROVIDER"
 run sudo -n "$BIN/paseo-setup" --user "$ADMIN" --provider "$PROVIDER"
@@ -372,6 +478,7 @@ refresh_ts_state
   [[ "$TS_STATE" != login-needed ]] || echo "  - tailscale: finish the login with 'sudo tailscale up' (or re-run with TS_AUTHKEY)"
   echo "  - from a workstation: connect-enroll <this CT> (it must be in the fleet inventory)"
   [[ "$ALERTS" == ok ]] || echo "  - then, on this CT: dotfiles-generated-config alert && agent-alert --install-system  (root alerts: paseo-health)"
+  [[ "$PW_STATE" != copy ]] || echo "  - daemon password: hashed in ~/.paseo/config.json, plaintext copy in $PW_DIR/daemon.password (root only); keep it in 1Password from an admin workstation: paseo-ct-new <this CT> --flavor $FLAVOR --store-password --purge-password-copy"
   echo "  - log the agent in on this CT ($FLAVOR), then register it on the dispatcher"
 } >&2
 exit 0

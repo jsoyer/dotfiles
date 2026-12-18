@@ -156,20 +156,45 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 - **New CLIs or flavors are NOT added automatically**: the CT has one flavor (`~/.config/agent-host/agent`). To change it, run `agent-host-setup --agent <other>` and `sudo paseo-setup --user <admin> --provider <other>` by hand, or use a separate CT.
 - To re-apply the whole bootstrap on an old CT after a repo change: `paseo-ct-new <name> --flavor <f> --ref <tag>`.
 
+## 7b. Tailscale auto-update
+
+Right after the Tailscale step (also on an already-joined node), the bootstrap runs `sudo tailscale set --auto-update`, only when `tailscale set --help` lists `--auto-update`. It is never fatal (a warning on failure), idempotent, skipped with `--no-tailscale`, and does not change the `BOOTSTRAP_RESULT` line. Check with `tailscale debug prefs | grep -A3 AutoUpdate` (`Check` and `Apply` true).
+
+## 7c. Daemon password (generated, stored as a hash)
+
+`paseo daemon set-password` only reads a terminal (it refuses a pipe, and `script` does not help: the value is echoed and nothing is written). The bootstrap therefore drives its prompt through a real pseudo-terminal with a small python3 helper (stdlib `pty`, embedded in `bootstrap-paseo-ct.sh`, so `curl | bash` still works; `python3` is an apt prerequisite). The password is **never** put in the daemon's environment: agents run as the same unix user and inherit it (`env`, `/proc/<pid>/environ`), so an `EnvironmentFile` or a drop-in is not acceptable.
+
+What happens, before `paseo-setup` (skipped if `~/.paseo/config.json` already has a password):
+
+- 48 random bytes (base64) are generated and written to `/etc/paseo/daemon.password`: root:root, mode 0600, through a pipe (never argv or logs), referenced by no systemd unit. It exists only so the optional 1Password step below can read it.
+- The helper reads the password on its stdin (never argv or environment), answers the two prompts of `paseo daemon set-password --home ~/.paseo`, and the daemon stores a **bcrypt hash** in `config.json`. `paseo-setup` already tests `config.json` for a password, so it then starts the service.
+- Never rotated on re-run. If the copy exists but `config.json` has no password yet (interrupted run), the hash is set from the copy. Everything is non-fatal: on any failure (no python3, no paseo CLI, helper error) the bootstrap warns to run `paseo daemon set-password` by hand.
+- Checked with the desktop Paseo 0.18.0 in a scratch home: helper exit 0, `config.json` got a `$2b$12$` hash (60 chars), a daemon started WITHOUT `PASEO_PASSWORD` answers `/api/status` 401 without credentials, 200 with `Authorization: Bearer <password>`, 401 with a wrong one. Not yet checked against the npm CLI 0.21.5 on a real container.
+
+Optional, from a workstation signed in to 1Password as **admin** (containers never write the vault):
+
+```bash
+paseo-ct-new <name> --flavor <f> [--pve <host>] --store-password [--purge-password-copy]
+```
+
+It reads `/etc/paseo/daemon.password` as root over `pct exec`, creates the item `Paseo daemon <name>` (field `password`) in vault `Infra` from a JSON template on stdin (`op item create --vault Infra -`; assignment statements would put the value in argv), is idempotent (`op item get` first), refuses `OP_CONNECT_TOKEN` / `OP_SERVICE_ACCOUNT_TOKEN`, and `--dry-run` calls nothing. With `--purge-password-copy` it then deletes the root-only copy, but only after reading the value back from the vault and finding it identical; the secret then lives only in 1Password and as a hash in `config.json`. The real `op item create` path was not run (no admin session where this was written); only stubs were tested.
+
 ## 8. Retag an already-joined CT
 
-CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap runs, once and only then:
+CTs that joined the tailnet before the `tag:paseo-ct` isolation are nodes owned by your user (untagged): they keep full "member" access and are not covered by the ACL grants. `paseo-ct-new --adopt` (or the bootstrap itself) fixes this automatically. When the node is already joined (`BackendState` Running) but `tailscale status --json` shows no `tag:paseo-ct` in `Self.Tags`, the bootstrap tries, once and only then, and only if `tailscale set --help` lists `--advertise-tags`:
 
 ```bash
 sudo tailscale set --advertise-tags=tag:paseo-ct
 ```
+
+Recent Tailscale builds (1.106.x) have **no** `--advertise-tags` on `tailscale set` (only `tailscale up` has it), and upgrading does not change that. For an already-joined user-owned node the supported way is the admin console: Machines, the node's `...` menu, Edit ACL tags, choose `tag:paseo-ct`. The bootstrap then reports `tag=pending` and prints this guidance; re-run it afterwards to verify.
 
 `tailscale set` changes only that setting (no `up`, no `--reset`, no new login, no auth key in argv). A node that already carries the tag is left alone, silently. The result is reported as `tag=ok|pending|failed` on the `BOOTSTRAP_RESULT` and `PASEO_CT_RESULT` lines:
 
 | `tag=` | Meaning |
 | --- | --- |
 | `ok` | the node carries `tag:paseo-ct` |
-| `pending` | not applied yet: an old client without `set --advertise-tags` (upgrade it, or run the command above by hand), the ACL not propagated yet, or the node is not logged in. Re-run |
+| `pending` | not applied yet: the client has no `set --advertise-tags` (tag the node in the admin console; an upgrade does not help), the ACL not propagated yet, or the node is not logged in. Re-run |
 | `failed` | `tailscale set` was refused: `tag:paseo-ct` is most likely not in `tagOwners` or the ACL is not saved yet. Nothing was broken; fix the ACL, re-run |
 
 Before running it on existing CTs:
@@ -178,13 +203,7 @@ Before running it on existing CTs:
 2. After tagging, the node leaves your ownership: Tailscale SSH rules based on `autogroup:self` no longer apply to it. Plain SSH on port 22 works through the members grant.
 3. A fresh join with an OAuth/auth key already carries the tag; the bootstrap only verifies it. A browser login (no key) yields a user-owned untagged node: re-run the same command afterwards and the retag applies.
 
-Rollback (the node stays on the tailnet, back under your ownership rules):
-
-```bash
-sudo tailscale set --advertise-tags=
-# if the node needs re-authentication afterwards:
-sudo tailscale up
-```
+Rollback (the node stays on the tailnet, back under your ownership rules): remove the tag in the admin console (Edit ACL tags), or, on a build that lists the flag, `sudo tailscale set --advertise-tags=`. If the node needs re-authentication afterwards: `sudo tailscale up`.
 
 ## Reference
 

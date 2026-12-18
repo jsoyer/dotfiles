@@ -33,6 +33,12 @@
 #                        PASEO_TS_OAUTH_ITEM) with fields client-id and client-secret
 #   --ref REF --repo OWNER/NAME --connect-url URL   passed to the day-1 bootstrap
 #   --post-enroll        after connect-enroll: install root alerts in the CT and test them
+#   --store-password     ONLY this: read the root-only password copy (/etc/paseo/daemon.password) from the
+#                        existing CT (as root, over pct exec) and save it as item "Paseo daemon <name>"
+#                        (field password) in the Infra vault. Admin workstation signed in to 1Password as
+#                        admin; refused with OP_CONNECT_TOKEN / OP_SERVICE_ACCOUNT_TOKEN. Idempotent, stdin only.
+#   --purge-password-copy  with --store-password: then delete that copy in the CT, once the vault returns
+#                        the same value (the daemon keeps only a bcrypt hash)
 #   --dry-run            print every command (secrets masked), change nothing
 #
 # Tailscale key, first available wins: (a) --ts-authkey-stdin / TS_AUTHKEY, (b) a one-time key
@@ -42,7 +48,7 @@
 # Logs on stderr; ONE final stdout line:
 #   PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown>
 #   (tag: Tailscale tag tag:paseo-ct on the node; with --adopt an already-joined CT is retagged by the
-#   bootstrap via `tailscale set --advertise-tags`; see docs/PASEO_CT_BOOTSTRAP.md)
+#   bootstrap via `tailscale set --advertise-tags` when supported, else the admin console; see docs/PASEO_CT_BOOTSTRAP.md)
 # Exit codes: 0 ok, 2 usage, 3 prerequisite, 4 a step failed. Re-run the same command to resume.
 #
 set -euo pipefail
@@ -53,7 +59,7 @@ STORAGE="local-lvm"; CORES=2; MEMORY=2048; DISK=16; BRIDGE="vmbr0"
 ADMIN="agent"; USER_GIVEN=0; ADOPT=0; KEY_FILES=(); KEY_STDIN=0; TS_TAG="tag:paseo-ct"
 OAUTH_ITEM="${PASEO_TS_OAUTH_ITEM:-Tailscale OAuth}"
 REF=""; REPO="jsoyer/dotfiles"; CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
-POST_ENROLL=0; DRY_RUN=0
+POST_ENROLL=0; DRY_RUN=0; STORE_PW=0; PURGE_COPY=""
 STEP=1; MODE=""; TS_STATE="unknown"; ALERTS="unknown"; TAG_STATE="unknown"; HELP=0
 TS_KEY=""; REMOTE_TMP=(); WORK=""
 TS_API="${PASEO_TS_API:-https://api.tailscale.com/api/v2}"
@@ -119,6 +125,8 @@ while [[ $# -gt 0 ]]; do
     --repo) need "$@"; REPO="$2"; shift ;;
     --connect-url) need "$@"; CONNECT_URL="$2"; shift ;;
     --post-enroll) POST_ENROLL=1 ;;
+    --store-password) STORE_PW=1 ;;
+    --purge-password-copy) PURGE_COPY=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h|--help) HELP=1; usage; exit 0 ;;
     -*) fail 2 "Unknown option: $1 (see --help)" ;;
@@ -131,6 +139,7 @@ done
 STEP=1
 [[ -n "$NAME" ]] || { usage; fail 2 "container name required"; }
 [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || fail 2 "invalid hostname '$NAME' (lowercase letters, digits, dashes)"
+[[ -z "$PURGE_COPY" || "$STORE_PW" -eq 1 ]] || fail 2 "--purge-password-copy only goes with --store-password"
 [[ -n "$FLAVOR" ]] || fail 2 "--flavor is required (one of: $FLAVORS)"
 case " $FLAVORS " in *" $FLAVOR "*) ;; *) fail 2 "invalid flavor '$FLAVOR' (one of: $FLAVORS)" ;; esac
 [[ -z "$CTID" || "$CTID" =~ ^[1-9][0-9]{2,8}$ ]] || fail 2 "--ctid must be a number >= 100"
@@ -177,6 +186,43 @@ if (( NMATCH > 1 )); then
   if [[ -n "$CTID" ]] && printf '%s\n' "$MATCHES" | awk -v i="$CTID" '$1==i {f=1} END {exit !f}'; then EXISTING="$CTID"
   else fail 3 "$NMATCH CTs are named $NAME (ids: $(printf '%s' "$MATCHES" | tr '\n' ' ')): pass --ctid <id> to pick one"; fi
 elif (( NMATCH == 1 )); then EXISTING="$MATCHES"; fi
+# --- 7. optional: keep the daemon password in 1Password (admin workstation only) -------------
+# Containers never write the vault. The plaintext only exists in the CT as a root-only copy
+# (/etc/paseo/daemon.password; the daemon itself holds a bcrypt hash). It is read as root over
+# `pct exec`, passed to `op` as a JSON item template on stdin (assignment statements would put
+# it in argv) and never printed. --purge-password-copy then deletes the copy, but only once the
+# vault returns the same value.
+store_password() {
+  local title="Paseo daemon $NAME" copy=/etc/paseo/daemon.password pw back
+  STEP=7
+  [[ -n "$EXISTING" ]] || fail 3 "--store-password: no CT named $NAME (create it first)"
+  if (( DRY_RUN )); then
+    log "7/7 store-password (dry run): would read $copy from CT $EXISTING as root, create '$title' (field password) in vault Infra${PURGE_COPY:+, then delete the copy}; nothing called"
+    return 0
+  fi
+  command -v op >/dev/null 2>&1 || fail 3 "--store-password: op (1Password CLI) not found; run it from a workstation signed in as admin"
+  [[ -z "${OP_CONNECT_TOKEN:-}${OP_SERVICE_ACCOUNT_TOKEN:-}" ]] || fail 3 "--store-password needs an interactive ADMIN session, not a Connect/service-account token"
+  op whoami >/dev/null 2>&1 || fail 3 "--store-password: no 1Password session (op signin as admin)"
+  pw="$(P pct exec "$EXISTING" -- cat "$copy" </dev/null 2>/dev/null | head -1)" || pw=""
+  if op item get "$title" --vault Infra >/dev/null 2>&1; then
+    log "7/7 '$title' already in vault Infra: not created again"
+  else
+    [[ "$pw" =~ ^[A-Za-z0-9+/=_.-]{20,}$ ]] || fail 4 "no usable password copy in $copy of CT $EXISTING (already purged? run the bootstrap first)"
+    printf '{"title":"%s","category":"PASSWORD","fields":[{"id":"password","label":"password","type":"CONCEALED","purpose":"PASSWORD","value":"%s"}]}' "$title" "$pw" \
+      | op item create --vault Infra - >/dev/null 2>&1 || { pw=""; fail 4 "op item create failed (admin session? vault Infra writable?)"; }
+    log "7/7 stored '$title' in vault Infra (value not shown)"
+  fi
+  if [[ -n "$PURGE_COPY" ]]; then
+    [[ "$pw" =~ ^[A-Za-z0-9+/=_.-]{20,}$ ]] || { pw=""; fail 4 "nothing to purge: no password copy in CT $EXISTING"; }
+    back="$(op item get "$title" --vault Infra --fields label=password --reveal 2>/dev/null)" || back=""
+    [[ "$back" == "$pw" ]] || { pw=""; back=""; fail 4 "the vault value does not match the container copy: copy NOT deleted"; }
+    P pct exec "$EXISTING" -- rm -f -- "$copy" </dev/null >/dev/null 2>&1 || { pw=""; back=""; fail 4 "stored, but could not delete $copy in CT $EXISTING: delete it by hand"; }
+    log "7/7 container copy $copy deleted: the secret now lives in 1Password and as a hash in ~/.paseo/config.json"
+  fi
+  pw=""; back=""
+}
+if (( STORE_PW )); then store_password; exit 0; fi
+
 RESUME=0
 if [[ -n "$EXISTING" ]]; then
   [[ -z "$CTID" || "$CTID" == "$EXISTING" ]] || fail 3 "a CT named $NAME already exists with id $EXISTING (not $CTID)"
@@ -433,8 +479,10 @@ else
     echo "       dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test"
     echo "  4. Log the agent in (as $ADMIN in the CT): $LOGIN"
     echo "  5. Register it on the dispatcher: bin/register-hosts.sh"
+    echo "  6. Optional, from an admin 1Password workstation: keep the generated daemon password in the vault:"
+    echo "       paseo-ct-new $NAME --flavor $FLAVOR --store-password --purge-password-copy${PVE:+ --pve $PVE}"
     case "$TAG_STATE" in
-      pending|failed) echo "  0b. Tailscale tag $TS_TAG is $TAG_STATE: save the ACL (tagOwners + grants), then re-run the SAME command (retag), or in the CT: sudo tailscale set --advertise-tags=$TS_TAG" ;;
+      pending|failed) echo "  0b. Tailscale tag $TS_TAG is $TAG_STATE: save the ACL (tagOwners + grants), then re-run the SAME command (retag), or tag the node in the Tailscale admin console (Machines, the node's ... menu, Edit ACL tags, choose $TS_TAG)" ;;
     esac
     [[ "$TS_STATE" != login-needed ]] || echo "  0. Tailscale login still needed: in the CT run 'sudo tailscale up' and open the URL"
   } >&2
