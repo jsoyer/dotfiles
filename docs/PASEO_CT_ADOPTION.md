@@ -280,8 +280,8 @@ then reinstall (`mise uninstall npm:opencode-ai && mise install`, see [MISE.md](
 ## 10. Register the container on the dispatcher
 
 The farm's own registration script lives in the user's private project, not in this repo; this is the command it has to
-run. Facts below come from the Paseo 0.21.6 documentation (`configuration.md`) and were not re-checked against the CLI
-here (unverified: `paseo host add --help` is authoritative).
+run. Facts below come from the Paseo 0.21.6 documentation (`configuration.md`) and were checked against the CLI
+on a real adoption (`paseo host add --help` is authoritative).
 
 - Connection form: `tcp://<ct-ip>:6767?password=<url-encoded password>`. The old `host:port?password=` form is
   rejected with `invalid_connection`.
@@ -296,7 +296,7 @@ pw_enc="$(secret-read 'op://Infra/Paseo daemon <ct>/password' \
   | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read().rstrip("\n"), safe=""))')"
 paseo host add "tcp://<ct-ip>:6767?password=${pw_enc}"
 unset pw_enc
-paseo host ls          # the new host must become online (unverified: subcommand name, see paseo host --help)
+paseo host ls          # the new host must become online
 ```
 
 Tradeoff: for the duration of that CLI process the password is in its argv (visible to local users via `ps`) on the
@@ -317,7 +317,7 @@ is firewalled to `lo` and `tailscale0`, so it is only reachable over the tailnet
 | Tailscale auto-update | `ssh <ct> "tailscale debug prefs \| grep -A3 AutoUpdate"` | `Check` and `Apply` true |
 | Tag | `ssh <ct> "tailscale status --json \| grep -c tag:paseo-ct"` | at least 1 (or the node shows the tag in the console) |
 | Alerts | `ssh <ct> agent-alert --test` | one status line per backend, exit 0 (sends a real message) |
-| Dispatcher | `paseo host ls` | the host is `online` (unverified subcommand name) |
+| Dispatcher | `paseo host ls` | the host is `online` |
 | Real agent | create an agent on that host from the Paseo app | it starts, answers, and runs as `agent` (`ps -u agent` in the CT) |
 
 Authenticated call without the password in argv: curl reads its config on stdin (`-K -`), and the password is read from
