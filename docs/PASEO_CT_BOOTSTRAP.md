@@ -74,7 +74,7 @@ Do the prerequisites of section 2 by hand, then run the one-liner of the table a
 2. **tailscale**: no `/dev/net/tun` and not yet joined: exit 3 with the exact LXC lines. Installs Tailscale with the official installer if missing. Already joined: untouched. With a key: `sudo tailscale up --auth-key=file:<0600 temp file>` (an old client without `file:` support: exit 3 rather than put the key in argv). Without a key: prints the login URL, continues (`tailscale=login-needed`).
 3. **op**: installs the 1Password CLI from the 1Password apt repo when `op` is absent (new keyring `/usr/share/keyrings/1password-archive-keyring.gpg` and `/etc/apt/sources.list.d/1password.list`).
 4. **chezmoi, config**: installs chezmoi into `~/.local/bin` if missing. Writes `~/.config/chezmoi/chezmoi.toml` ONLY if absent; an existing file is left untouched (so an old config keeps its old `op_backend`: check it, section 5).
-5. **init, apply**: clones/updates `~/.local/share/chezmoi` at `--ref` (an existing clone is force-checked-out detached at that ref: local edits in it are overwritten), runs `chezmoi init --no-tty`, then a selective `chezmoi apply --force` of exactly 9 files: `~/.local/bin/{secret-read,agent-host-setup,paseo-setup,paseo-version,agents-update,agent-alert,install-ai}`, `~/.config/secret-read/config`, `~/.local/share/agent-host/mise-agents.toml`. Existing copies of those files are overwritten with the repo version (no backup). No `run_*` script runs.
+5. **init, apply**: clones/updates `~/.local/share/chezmoi` at `--ref` (an existing clone is force-checked-out detached at that ref: local edits in it are overwritten), runs `chezmoi init --no-tty`, then a selective `chezmoi apply --force` of exactly 10 files: `~/.local/bin/{secret-read,agent-host-setup,paseo-setup,paseo-version,agents-update,agent-alert,install-ai,dotfiles-generated-config}`, `~/.config/secret-read/config`, `~/.local/share/agent-host/mise-agents.toml`. Existing copies of those files are overwritten with the repo version (no backup). No `run_*` script runs.
 6. **agent-host**: `agent-host-setup --paseo --agent <flavor>`:
    - prerequisites (`libatomic1 jq curl git`) and mise (`~/.local/bin/mise`) installed when missing;
    - the mise config `~/.config/mise/config.toml`: when it exists, only the missing tools of the template for THIS flavor are merged in (existing versions never changed). Backup before a change: `~/.config/mise/config.toml.bak-agent-host`;
@@ -99,11 +99,14 @@ Printed by `paseo-ct-new` (and the bootstrap), never run, because they need admi
    ```yaml
    <name>:
      tailnet_name: <name>
+     site: dijon
      kind: chezmoi-linux
+     critical: false
      ssh_user: <admin>
    ```
+   `tailnet_name`, `site`, `kind` and `critical` are required by the validator (`dot_local/share/fleet/lib/inventory.py`); `--site NAME` (default `dijon`) changes the printed site. Edit and validate the inventory with the runbook in [SECRETS.md](SECRETS.md#fleet-inventory-document).
 2. **Connect token**, from a workstation signed in to 1Password as admin (`eval $(op signin)`):
-   `connect-enroll --server satanas --url https://satanas.tail79ff1.ts.net:8443 <name>` (see [SECRETS.md](SECRETS.md)).
+   `connect-enroll --server pi-connect --url https://satanas.tail79ff1.ts.net:8443 <name>` (see [SECRETS.md](SECRETS.md)). `--server` is the 1Password Connect SERVER name (`op connect server list`, here `pi-connect`), not the host `satanas` that serves it; `paseo-ct-new --connect-server NAME` (env `CONNECT_SERVER`) changes the name it prints.
 3. **Agent login**, as the admin user in the CT (`pct exec <id> -- sudo -H -u <admin> bash -l`, or SSH over the tailnet): claude: `claude` (browser sign-in: the URL is printed, open it on your workstation); codex: `codex login` (browser or device code); other flavors: the CLI's own login (`copilot`, `grok`, `opencode auth login`, `gemini`, `vibe`...). Which of them need a browser: not verified for each CLI on a real host; assume all do except API-key setups.
 4. **Alerts**: `paseo-ct-new <name> --flavor <f> --post-enroll`, or by hand in the CT: `dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test` (the last sends a real Telegram message). This sets `/etc/agent-alert.conf`, read by `paseo-health` (root). Until then "Paseo is down" never reaches Telegram.
 5. **Paseo password**: `paseo daemon set-password` (section 3, step 7).

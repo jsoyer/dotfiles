@@ -234,8 +234,53 @@ class PaseoCtNew(unittest.TestCase):
         self.assertEqual((res["status"], res["ctid"], res["name"], res["pve"], res["tailscale"]),
                          ("ok", "105", "web1", "local", "login-needed"))
         self.assertEqual(res["alerts"], "pending")
-        self.assertIn("connect-enroll --server satanas", r.stderr)
+        self.assertIn("connect-enroll --server pi-connect --url https://satanas.tail79ff1.ts.net:8443 web1", r.stderr)
+        self.assertNotIn("--server satanas", r.stderr)
         self.assertIn("register-hosts.sh", r.stderr)
+
+    def snippet_validation_errors(self, r):
+        import sys
+        sys.path.insert(0, str(ROOT / "dot_local/share/fleet/lib"))
+        try:
+            import inventory
+        finally:
+            sys.path.pop(0)
+        lines = r.stderr.splitlines()
+        start = next(i for i, l in enumerate(lines) if "fleet inventory" in l) + 1
+        entry = []
+        for l in lines[start:]:
+            if not l.startswith("       "):
+                break
+            entry.append(l[5:])  # 2-space indent: an entry under hosts:
+        doc = "hosts:\n  other:\n    tailnet_name: other\n    site: dijon\n    kind: chezmoi-linux\n" \
+              "    critical: false\n" + "\n".join(entry) + "\n"
+        self.assertGreaterEqual(len(entry), 6, r.stderr)
+        return inventory.validate(inventory.parse_yaml_subset(doc)), entry
+
+    def test_inventory_snippet_validates_against_inventory_py(self):
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "122")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        errors, entry = self.snippet_validation_errors(r)
+        self.assertEqual(errors, [])
+        self.assertIn("    site: dijon", entry)
+        self.assertIn("    critical: false", entry)
+
+    def test_site_option(self):
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "123", "--site", "nice")
+        errors, entry = self.snippet_validation_errors(r)
+        self.assertEqual(errors, [])
+        self.assertIn("    site: nice", entry)
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "123", "--site", "Nice City")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_connect_server_option_and_env(self):
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "121", "--connect-server", "other-srv")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("connect-enroll --server other-srv --url", r.stderr)
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "121", env={"CONNECT_SERVER": "env-srv"})
+        self.assertIn("connect-enroll --server env-srv --url", r.stderr)
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "121", "--connect-server", "bad name;x")
+        self.assertEqual(r.returncode, 2, r.stderr)
 
     def test_tun_lines_appended_once_across_rerun(self):
         self.run_script("web1", "--flavor", "claude", "--ctid", "120")

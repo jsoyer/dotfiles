@@ -359,10 +359,10 @@ class Bootstrap(unittest.TestCase):
         apply = [c for c in self.calls() if c.startswith("chezmoi apply")][0]
         self.assertIn("--recursive=false", apply)
         for t in ("secret-read", "agent-host-setup", "paseo-setup", "paseo-version", "agents-update",
-                  "agent-alert", "install-ai", ".config/secret-read/config",
-                  ".local/share/agent-host/mise-agents.toml"):
+                  "agent-alert", "install-ai", "dotfiles-generated-config",
+                  ".config/secret-read/config", ".local/share/agent-host/mise-agents.toml"):
             self.assertIn(t, apply)
-        self.assertEqual(len([a for a in apply.split() if a.startswith(str(self.home))]), 15)
+        self.assertEqual(len([a for a in apply.split() if a.startswith(str(self.home))]), 16)
 
     def test_main_ref_warns_unpinned(self):
         self.assertIn("not pinned", self.ok("--no-tailscale").stderr)
