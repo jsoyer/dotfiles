@@ -61,8 +61,9 @@ case "$1" in
         exit "${FAKE_BS_RC:-0}" ;;
       *"mktemp -d /var/tmp/paseo-bs."*)
         cat > "$FAKE_ROOT/pushed"; printf %s "${FAKE_STAGE_PATH:-/var/tmp/paseo-bs.Ab12Cd/bootstrap-paseo-ct.sh}" ;;
-      *"cat /etc/paseo/daemon.env"*)
-        [ -f "$FAKE_ROOT/no-env" ] && exit 1; echo "PASEO_PASSWORD=$FAKE_PW" ;;
+      *"cat /etc/paseo/daemon.password"*)
+        [ -f "$FAKE_ROOT/no-env" ] && exit 1; echo "$FAKE_PW" ;;
+      *"rm -f -- /etc/paseo/daemon.password"*) touch "$FAKE_ROOT/copy-purged" ;;
       *"cat >"*) cat > "$FAKE_ROOT/pushed" ;;
     esac ;;
   *) exit 3 ;;
@@ -83,8 +84,15 @@ PATH="$FAKE_ROOT/pvebin:$PATH" exec bash -c "$1"
 echo "op $*" >> "$FAKE_ROOT/calls.log"
 case "$1 $2" in
   "whoami "*) exit 0 ;;
-  "item get") [ -f "$FAKE_ROOT/op-exists" ] && exit 0; exit 1 ;;
-  "item create") cat > "$FAKE_ROOT/op-stdin"; exit "${FAKE_OP_RC:-0}" ;;
+  "item get")
+    [ -f "$FAKE_ROOT/op-exists" ] || exit 1
+    case "$*" in
+      *--fields*) [ -f "$FAKE_ROOT/op-mismatch" ] && echo "something-else" || cat "$FAKE_ROOT/op-exists" ;;
+    esac
+    exit 0 ;;
+  "item create")
+    cat > "$FAKE_ROOT/op-stdin"; [ "${FAKE_OP_RC:-0}" = 0 ] || exit "$FAKE_OP_RC"
+    sed -n 's/.*"value":"\\([^"]*\\)".*/\\1/p' "$FAKE_ROOT/op-stdin" > "$FAKE_ROOT/op-exists"; exit 0 ;;
 esac
 exit 9
 """,
@@ -503,13 +511,13 @@ class PaseoCtNew(unittest.TestCase):
         e.update(env or {})
         return self.run_script("web1", "--flavor", "claude", "--store-password", *extra, env=e)
 
-    def test_store_password_creates_item_from_stdin_template(self):
+    def test_store_password_reads_the_root_copy_and_creates_item_from_stdin(self):
         r = self.store()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.result(r)["step"], "7")
         calls = self.calls()
+        self.assertIn("pct exec 111 -- cat /etc/paseo/daemon.password", calls)
         self.assertIn("op item create --vault Infra -", calls)
-        self.assertIn('op item get Paseo daemon web1 --vault Infra', calls)
         tpl = (self.tmp / "op-stdin").read_text()
         self.assertIn('"title":"Paseo daemon web1"', tpl)
         self.assertIn('"label":"password"', tpl)
@@ -517,21 +525,49 @@ class PaseoCtNew(unittest.TestCase):
         self.assert_no_leak(r, self.PW)
         self.assertNotIn("pct create", calls)
         self.assertNotIn("bootstrap-paseo-ct", calls)
+        self.assertFalse((self.tmp / "copy-purged").exists(), "no purge without the flag")
 
     def test_store_password_is_idempotent(self):
-        (self.tmp / "op-exists").write_text("")
+        (self.tmp / "op-exists").write_text(self.PW + "\n")
         r = self.store()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("op item create", self.calls())
-        self.assertNotIn("pct exec 111 -- cat", self.calls())
         self.assertIn("already", r.stderr)
+        self.assertFalse((self.tmp / "copy-purged").exists())
+
+    def test_purge_deletes_the_copy_only_after_the_vault_value_matches(self):
+        r = self.store("--purge-password-copy")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("op item get Paseo daemon web1 --vault Infra --fields label=password --reveal", self.calls())
+        self.assertIn("pct exec 111 -- rm -f -- /etc/paseo/daemon.password", self.calls())
+        self.assertTrue((self.tmp / "copy-purged").exists())
+        self.assert_no_leak(r, self.PW)
+
+    def test_purge_after_an_earlier_store_when_the_value_matches(self):
+        (self.tmp / "op-exists").write_text(self.PW + "\n")
+        r = self.store("--purge-password-copy")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("op item create", self.calls())
+        self.assertTrue((self.tmp / "copy-purged").exists())
+
+    def test_purge_refused_when_the_vault_value_differs(self):
+        (self.tmp / "op-exists").write_text(self.PW + "\n")
+        (self.tmp / "op-mismatch").write_text("")
+        r = self.store("--purge-password-copy")
+        self.assertEqual(r.returncode, 4)
+        self.assertFalse((self.tmp / "copy-purged").exists())
+        self.assert_no_leak(r, self.PW, "something-else")
+
+    def test_purge_needs_store_password(self):
+        r = self.run_script("web1", "--flavor", "claude", "--purge-password-copy")
+        self.assertEqual(r.returncode, 2)
 
     def test_store_password_dry_run_calls_nothing(self):
-        r = self.store("--dry-run")
+        r = self.store("--dry-run", "--purge-password-copy")
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = self.calls()
         self.assertNotIn("op ", calls)
-        self.assertNotIn("daemon.env", calls)
+        self.assertNotIn("daemon.password", calls)
         self.assert_no_leak(r, self.PW)
 
     def test_store_password_refused_with_connect_or_service_token(self):
@@ -545,20 +581,21 @@ class PaseoCtNew(unittest.TestCase):
         self.assertEqual(r.returncode, 3)
         self.assertNotIn("pct create", self.calls())
 
-    def test_store_password_without_env_file_fails_cleanly(self):
+    def test_store_password_without_the_copy_fails_cleanly(self):
         (self.tmp / "no-env").write_text("")
         r = self.store()
         self.assertEqual(r.returncode, 4)
         self.assertNotIn("op item create", self.calls())
 
-    def test_op_failure_is_reported_without_the_value(self):
-        r = self.store(env={"FAKE_OP_RC": "1"})
+    def test_op_failure_is_reported_without_the_value_and_keeps_the_copy(self):
+        r = self.store("--purge-password-copy", env={"FAKE_OP_RC": "1"})
         self.assertEqual(r.returncode, 4)
         self.assert_no_leak(r, self.PW)
+        self.assertFalse((self.tmp / "copy-purged").exists())
 
     def test_next_steps_list_the_store_password_step(self):
         r = self.run_script("web1", "--flavor", "claude")
-        self.assertIn("--store-password", r.stderr)
+        self.assertIn("--store-password --purge-password-copy", r.stderr)
 
 
 if __name__ == "__main__":

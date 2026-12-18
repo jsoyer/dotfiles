@@ -50,8 +50,7 @@ WITH_TAILSCALE=1; DRY_RUN=0; CHECK=0; KEY_STDIN=0
 STEP="usage"; TS_STATE="skipped"; HELP=0; ALERTS="pending"; TAG_STATE="skipped"; TS_TAG="tag:paseo-ct"
 OS_RELEASE="${BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 TUN_PATH="${BOOTSTRAP_TUN_PATH:-/dev/net/tun}"
-ENV_DIR="${BOOTSTRAP_PASEO_ENV_DIR:-/etc/paseo}"
-DROPIN_DIR="${BOOTSTRAP_PASEO_DROPIN_DIR:-/etc/systemd/system/paseo.service.d}"
+PW_DIR="${BOOTSTRAP_PASEO_PW_DIR:-/etc/paseo}"
 PW_STATE="none"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/bootstrap-paseo-ct"
 SRC_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/chezmoi"
@@ -190,32 +189,89 @@ ensure_autoupdate() {
   log "tailscale: auto-update enabled"
 }
 
-# Daemon password without a human: `paseo daemon set-password` needs a terminal. A random
-# PASEO_PASSWORD goes to a root-only env file (0600), wired by a NEW drop-in that only holds
-# EnvironmentFile= (never ExecStart). Never printed, never in argv (it travels on a pipe),
-# never rotated. Non-fatal: paseo-setup then waits for `paseo daemon set-password`.
+# Daemon password without a human. `paseo daemon set-password` only reads a terminal, so a
+# small python3 helper (stdlib pty) answers its two prompts. The daemon stores a bcrypt HASH in
+# config.json; the plaintext never enters an environment or an argv. A root-only copy
+# (/etc/paseo/daemon.password, 0600, no unit reads it) exists ONLY so that
+# `paseo-ct-new --store-password` can put it in 1Password; --purge-password-copy deletes it.
+# Never rotated; resumable (copy present but no hash yet: the hash is set from the copy).
+# Non-fatal: paseo-setup then waits for a manual `paseo daemon set-password`.
+read -r -d '' PW_HELPER <<'PY' || true
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+pw = sys.stdin.readline().rstrip("\n")
+paseo, home = sys.argv[1], sys.argv[2]
+if not pw:
+    sys.exit(2)
+pid, fd = pty.fork()
+if pid == 0:
+    try:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        os.execv(paseo, [paseo, "daemon", "set-password", "--home", home])
+    except Exception:
+        pass
+    os._exit(127)
+sent, since, deadline = 0, b"", time.time() + 90
+while time.time() < deadline:
+    ready, _, _ = select.select([fd], [], [], 0.5)
+    if ready:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        since += data
+        continue
+    low = since.lower()
+    if sent == 0 and b"password" in low:
+        pass
+    elif sent == 1 and (b"\xe2\x97\x86" in since or b"confirm" in low):
+        pass
+    else:
+        continue
+    os.write(fd, pw.encode() + b"\r")
+    sent, since = sent + 1, b""
+else:
+    os.kill(pid, signal.SIGTERM)
+    sys.exit(1)
+_, status = os.waitpid(pid, 0)
+sys.exit(0 if sent >= 1 and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else 1)
+PY
+
+find_paseo() {
+  local p; p="$(command -v paseo 2>/dev/null || true)"
+  [[ -n "$p" ]] || p="$({ npm prefix -g 2>/dev/null || true; } | tail -1)/bin/paseo"
+  [[ -x "$p" ]] || p="$HOME/.npm-global/bin/paseo"
+  [[ -x "$p" ]] && printf '%s' "$p"
+  return 0
+}
+
 ensure_password() {
-  local envf="$ENV_DIR/daemon.env" pw="" rc=0
-  if grep -qs '"password"' "$HOME/.paseo/config.json" 2>/dev/null; then
-    log "paseo already has a password (config.json): no env password generated"; return 0
-  fi
-  if (( DRY_RUN )); then echo "  + generate PASEO_PASSWORD into $envf (root 0600) + $DROPIN_DIR/password.conf" >&2; return 0; fi
-  if sudo -n grep -qs '^PASEO_PASSWORD=.' "$envf" 2>/dev/null; then
-    log "daemon password already in $envf: kept"
+  local copy="$PW_DIR/daemon.password" cfg="$HOME/.paseo/config.json" pw="" paseo="" rc=0
+  local hint="run 'paseo daemon set-password' by hand"
+  if grep -qs '"password"' "$cfg" 2>/dev/null; then log "paseo already has a password (config.json): left as is"; return 0; fi
+  if (( DRY_RUN )); then echo "  + generate the daemon password, set it through a pty (python3), root-only copy $copy (0600)" >&2; return 0; fi
+  have python3 || { warn "python3 is missing: $hint"; return 0; }
+  paseo="$(find_paseo)"
+  [[ -n "$paseo" ]] || { warn "paseo CLI not found: $hint"; return 0; }
+  if sudo -n grep -qs . "$copy" 2>/dev/null; then
+    pw="$(sudo -n head -1 "$copy" 2>/dev/null || true)"
+    log "daemon password copy found in $copy: setting the hash from it"
   else
     pw="$(head -c 48 /dev/urandom | base64 | tr -d '\n' || true)"
-    if [[ ${#pw} -lt 40 ]]; then warn "could not generate the daemon password: run 'paseo daemon set-password' by hand"; return 0; fi
-    printf 'PASEO_PASSWORD=%s\n' "$pw" | sudo -n sh -c \
+    if [[ ${#pw} -lt 40 ]]; then warn "could not generate the daemon password: $hint"; return 0; fi
+    printf '%s\n' "$pw" | sudo -n sh -c \
       'umask 077; [ -d "$1" ] || { mkdir -p "$1" && chmod 0755 "$1"; }; cat > "$2.tmp" && chmod 0600 "$2.tmp" && mv -f "$2.tmp" "$2"' \
-      _ "$ENV_DIR" "$envf" || rc=$?
-    pw=""
-    sudo -n grep -qs '^PASEO_PASSWORD=.' "$envf" 2>/dev/null || rc=1
-    if (( rc != 0 )); then warn "could not create the daemon password: run 'paseo daemon set-password' by hand"; return 0; fi
-    log "daemon password generated into $envf (root only, not shown)"
+      _ "$PW_DIR" "$copy" || rc=$?
+    if (( rc != 0 )) || ! sudo -n grep -qs . "$copy" 2>/dev/null; then pw=""; warn "could not store the root-only password copy: $hint"; return 0; fi
   fi
-  sudo -n sh -c 'umask 022; mkdir -p "$1" && printf "%s\n" "[Service]" "EnvironmentFile=$2" > "$1/password.conf"' \
-    _ "$DROPIN_DIR" "$envf" || { warn "could not write $DROPIN_DIR/password.conf"; return 0; }
-  PW_STATE="env"
+  PW_STATE="copy"
+  printf '%s\n' "$pw" | python3 -c "$PW_HELPER" "$paseo" "$HOME/.paseo" >/dev/null 2>&1 || rc=$?
+  pw=""
+  if (( rc != 0 )) || ! grep -qs '"password"' "$cfg" 2>/dev/null; then
+    warn "could not set the daemon password through a terminal (exit $rc): $hint (a copy stays in $copy)"; return 0
+  fi
+  log "daemon password set (hash in config.json; plaintext only in $copy, not shown)"
 }
 
 if (( CHECK )); then
@@ -252,7 +308,7 @@ fi
 STEP="prereq"
 log "1/7 apt prerequisites"
 run sudo -n apt-get update -qq
-run sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl git ca-certificates gnupg sudo
+run sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl git ca-certificates gnupg sudo python3
 
 # --- 2. Tailscale ---------------------------------------------------------------
 STEP="tailscale"
@@ -422,7 +478,7 @@ refresh_ts_state
   [[ "$TS_STATE" != login-needed ]] || echo "  - tailscale: finish the login with 'sudo tailscale up' (or re-run with TS_AUTHKEY)"
   echo "  - from a workstation: connect-enroll <this CT> (it must be in the fleet inventory)"
   [[ "$ALERTS" == ok ]] || echo "  - then, on this CT: dotfiles-generated-config alert && agent-alert --install-system  (root alerts: paseo-health)"
-  [[ "$PW_STATE" != env ]] || echo "  - daemon password: generated into $ENV_DIR/daemon.env (root only); to keep it in 1Password, from an admin workstation: paseo-ct-new <this CT> --store-password"
+  [[ "$PW_STATE" != copy ]] || echo "  - daemon password: hashed in ~/.paseo/config.json, plaintext copy in $PW_DIR/daemon.password (root only); keep it in 1Password from an admin workstation: paseo-ct-new <this CT> --flavor $FLAVOR --store-password --purge-password-copy"
   echo "  - log the agent in on this CT ($FLAVOR), then register it on the dispatcher"
 } >&2
 exit 0

@@ -35,8 +35,9 @@
 #   - the web UI stays ON (it is useful); it is protected by the firewall and
 #     the Paseo password, never by turning it off.
 #
-# Password (not created here): `paseo daemon set-password` as <user>, or PASEO_PASSWORD in
-# /etc/paseo/daemon.env (root 0600) + paseo.service.d/password.conf. None: no start, unless --allow-no-password.
+# The password is NOT handled here: run `paseo daemon set-password` as <user>
+# (it stores a bcrypt hash). The service refuses to start until one is set,
+# unless --allow-no-password is given.
 #
 # Usage (root):
 #   paseo-setup --user <name> [--port 6767] [--no-start] [--allow-no-password]
@@ -127,8 +128,6 @@ AGENT_PATH="${SVC_HOME}/.local/share/mise/shims:${SVC_HOME}/.local/bin:${SVC_HOM
 for d in "${SVC_HOME}/.npm-global/bin" /home/linuxbrew/.linuxbrew/bin; do
   [[ -d "$d" ]] && AGENT_PATH+=":${d}"
 done
-
-env_password() { grep -qs '^PASEO_PASSWORD=.' "${GUARD_DIR}/daemon.env" && grep -qs "^EnvironmentFile=${GUARD_DIR}/daemon.env" "${UNIT_DIR}/paseo.service.d/password.conf"; }
 
 # Run a command as the service user with the same environment as the unit.
 as_user() {
@@ -375,11 +374,12 @@ systemctl enable paseo.service paseo-health.timer >/dev/null 2>&1
 ok "Units installed: paseo-firewall (active), paseo (enabled), paseo-health.timer"
 
 # --- Start ----------------------------------------------------------------------
-has_password=0; { grep -q '"password"' "${SVC_HOME}/.paseo/config.json" 2>/dev/null || env_password; } && has_password=1
+has_password=0
+grep -q '"password"' "${SVC_HOME}/.paseo/config.json" 2>/dev/null && has_password=1
 if (( NO_START )); then
   ok "Not started (--no-start)."
 elif (( ! has_password && ! ALLOW_NO_PASSWORD )); then
-  warn "No Paseo password yet: not starting. As ${SVC_USER}: paseo daemon set-password (or PASEO_PASSWORD in /etc/paseo/daemon.env)"
+  warn "No Paseo password yet: not starting. As ${SVC_USER}: paseo daemon set-password"
   warn "then: sudo systemctl start paseo.service paseo-health.timer"
 else
   systemctl restart paseo.service

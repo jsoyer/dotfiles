@@ -160,22 +160,24 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 
 Right after the Tailscale step (also on an already-joined node), the bootstrap runs `sudo tailscale set --auto-update`, only when `tailscale set --help` lists `--auto-update`. It is never fatal (a warning on failure), idempotent, skipped with `--no-tailscale`, and does not change the `BOOTSTRAP_RESULT` line. Check with `tailscale debug prefs | grep -A3 AutoUpdate` (`Check` and `Apply` true).
 
-## 7c. Daemon password (generated, no typing)
+## 7c. Daemon password (generated, stored as a hash)
 
-`paseo daemon set-password` refuses non-terminal input, so the bootstrap generates the password itself (before `paseo-setup`), unless `~/.paseo/config.json` already holds one:
+`paseo daemon set-password` only reads a terminal (it refuses a pipe, and `script` does not help: the value is echoed and nothing is written). The bootstrap therefore drives its prompt through a real pseudo-terminal with a small python3 helper (stdlib `pty`, embedded in `bootstrap-paseo-ct.sh`, so `curl | bash` still works; `python3` is an apt prerequisite). The password is **never** put in the daemon's environment: agents run as the same unix user and inherit it (`env`, `/proc/<pid>/environ`), so an `EnvironmentFile` or a drop-in is not acceptable.
 
-- `/etc/paseo/daemon.env`: one line `PASEO_PASSWORD=<48 random bytes, base64>`, owned by root, mode 0600, written through a pipe (never in argv, logs or `BOOTSTRAP_RESULT`). Never rotated on re-run.
-- `/etc/systemd/system/paseo.service.d/password.conf`: `EnvironmentFile=/etc/paseo/daemon.env` only (a new file; other drop-ins are untouched, and no drop-in may ever set `ExecStart`). systemd reads it as root before dropping privileges.
-- `paseo-setup` counts that env password (file value non-empty and drop-in present) as "has a password" and starts the service. Verified on Paseo 0.18.0 with a scratch daemon: `PASEO_PASSWORD` set means `/api/status` answers 401 without credentials or with a wrong bearer, 200 with `Authorization: Bearer <password>`; `/api/health` stays open (used by the health check).
-- Generation failure is non-fatal: set it by hand with `paseo daemon set-password`.
+What happens, before `paseo-setup` (skipped if `~/.paseo/config.json` already has a password):
+
+- 48 random bytes (base64) are generated and written to `/etc/paseo/daemon.password`: root:root, mode 0600, through a pipe (never argv or logs), referenced by no systemd unit. It exists only so the optional 1Password step below can read it.
+- The helper reads the password on its stdin (never argv or environment), answers the two prompts of `paseo daemon set-password --home ~/.paseo`, and the daemon stores a **bcrypt hash** in `config.json`. `paseo-setup` already tests `config.json` for a password, so it then starts the service.
+- Never rotated on re-run. If the copy exists but `config.json` has no password yet (interrupted run), the hash is set from the copy. Everything is non-fatal: on any failure (no python3, no paseo CLI, helper error) the bootstrap warns to run `paseo daemon set-password` by hand.
+- Checked with the desktop Paseo 0.18.0 in a scratch home: helper exit 0, `config.json` got a `$2b$12$` hash (60 chars), a daemon started WITHOUT `PASEO_PASSWORD` answers `/api/status` 401 without credentials, 200 with `Authorization: Bearer <password>`, 401 with a wrong one. Not yet checked against the npm CLI 0.21.5 on a real container.
 
 Optional, from a workstation signed in to 1Password as **admin** (containers never write the vault):
 
 ```bash
-paseo-ct-new <name> --flavor <f> [--pve <host>] --store-password
+paseo-ct-new <name> --flavor <f> [--pve <host>] --store-password [--purge-password-copy]
 ```
 
-It reads the password from the CT as root over `pct exec`, then creates the item `Paseo daemon <name>` (field `password`) in vault `Infra` from a JSON template on stdin (`op item create --vault Infra -`; assignment statements would put the value in argv). It is idempotent (`op item get` first), refuses `OP_CONNECT_TOKEN` / `OP_SERVICE_ACCOUNT_TOKEN`, and `--dry-run` calls nothing. The real `op item create` path was not run (no admin session where this was written); only stubs were tested.
+It reads `/etc/paseo/daemon.password` as root over `pct exec`, creates the item `Paseo daemon <name>` (field `password`) in vault `Infra` from a JSON template on stdin (`op item create --vault Infra -`; assignment statements would put the value in argv), is idempotent (`op item get` first), refuses `OP_CONNECT_TOKEN` / `OP_SERVICE_ACCOUNT_TOKEN`, and `--dry-run` calls nothing. With `--purge-password-copy` it then deletes the root-only copy, but only after reading the value back from the vault and finding it identical; the secret then lives only in 1Password and as a hash in `config.json`. The real `op item create` path was not run (no admin session where this was written); only stubs were tested.
 
 ## 8. Retag an already-joined CT
 

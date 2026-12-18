@@ -9,11 +9,13 @@ the script stops (exit 3) instead of using argv.
 Python 3.9 compatible, stdlib only.
 """
 
+import hashlib
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,6 +99,30 @@ esac
     "op": LOGGER,
 }
 
+# Fake `paseo daemon set-password`: needs a terminal, prompts twice, never echoes secrets.
+# Records argv/environment (to prove the password is in neither) and a sha256 of the value.
+PASEO_STUB = f"""#!{sys.executable}
+import hashlib, json, os, sys
+root = os.environ["FAKE_ROOT"]
+open(root + "/paseo-argv", "w").write(" ".join(sys.argv[1:]) + "\\n")
+open(root + "/paseo-env", "w").write(repr(dict(os.environ)))
+if os.path.exists(root + "/paseo-fails") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+    sys.exit(13)
+def ask(label):
+    sys.stdout.write("\\u25c6  " + label + "\\r\\n\\u2502  _\\r\\n")
+    sys.stdout.flush()
+    return sys.stdin.readline().rstrip("\\r\\n")
+first = ask("New daemon password")
+second = ask("Confirm daemon password")
+if not first or first != second:
+    sys.exit(1)
+home = sys.argv[sys.argv.index("--home") + 1]
+os.makedirs(home, exist_ok=True)
+open(root + "/paseo-hash", "w").write(hashlib.sha256(first.encode()).hexdigest() + "\\n")
+open(home + "/config.json", "w").write(json.dumps({{"daemon": {{"password": "$2b$12$fakehashfakehash"}}}}, indent=2))
+print("Password written")
+"""
+
 REAL_TOOLS = ("bash", "sh", "env", "cat", "mktemp", "rm", "mkdir", "mv", "cp", "grep", "head",
               "sed", "dirname", "basename", "hostname", "touch", "chmod", "tr", "base64")
 HOME_TOOLS = ("agent-host-setup", "paseo-setup", "agents-update", "agent-alert")
@@ -116,6 +142,7 @@ class Bootstrap(unittest.TestCase):
             real = shutil.which(tool)
             if real:
                 (self.bin / tool).symlink_to(real)
+        (self.bin / "python3").symlink_to(sys.executable)
         for name, body in STUBS.items():
             self.put(self.bin / name, body)
         for name, body in STOCK.items():
@@ -134,8 +161,7 @@ class Bootstrap(unittest.TestCase):
             "FAKE_ROOT": str(self.tmp),
             "BOOTSTRAP_OS_RELEASE": str(self.osrel),
             "BOOTSTRAP_TUN_PATH": str(self.tun),
-            "BOOTSTRAP_PASEO_ENV_DIR": str(self.tmp / "etc-paseo"),
-            "BOOTSTRAP_PASEO_DROPIN_DIR": str(self.tmp / "paseo.service.d"),
+            "BOOTSTRAP_PASEO_PW_DIR": str(self.tmp / "etc-paseo"),
             "LANG": "C",
         }
 
@@ -544,89 +570,130 @@ class Bootstrap(unittest.TestCase):
         self.assertIn("+ " + self.AU, r.stderr)
         self.assertNotIn(self.AU, self.calls())
 
-    # --- daemon password (PASEO_PASSWORD in a root-only env file) --------------------
+    # --- daemon password: bcrypt hash set through a pty, plaintext only in a root-only copy ----
     @property
-    def envf(self):
-        return self.tmp / "etc-paseo" / "daemon.env"
+    def copy(self):
+        return self.tmp / "etc-paseo" / "daemon.password"
 
     @property
-    def dropin(self):
-        return self.tmp / "paseo.service.d" / "password.conf"
+    def cfg(self):
+        return self.home / ".paseo" / "config.json"
+
+    def install_paseo(self, fail=False):
+        self.put(self.bin / "paseo", PASEO_STUB)
+        if fail:
+            (self.tmp / "paseo-fails").write_text("")
 
     def secret(self):
-        line = self.envf.read_text().strip()
-        self.assertTrue(line.startswith("PASEO_PASSWORD="), "env file content")
-        return line.split("=", 1)[1]
+        return self.copy.read_text().strip()
 
     def assert_secret_hidden(self, r, secret):
         everything = r.stdout + r.stderr + "\n".join(self.calls())
         self.assertNotIn(secret, everything)
+        env_dump = self.tmp / "paseo-env"
+        if env_dump.exists():
+            self.assertNotIn(secret, env_dump.read_text())
+        argv = self.tmp / "paseo-argv"
+        if argv.exists():
+            self.assertNotIn(secret, argv.read_text())
 
-    def test_password_generated_0600_never_shown(self):
+    def test_password_set_via_pty_hash_in_config_copy_0600(self):
+        self.install_paseo()
         r = self.ok("--no-tailscale")
         pw = self.secret()
         self.assertGreaterEqual(len(pw), 43)  # >= 32 random bytes, base64
-        self.assertEqual(stat.S_IMODE(self.envf.stat().st_mode), 0o600)
-        self.assertEqual(len(self.envf.read_text().splitlines()), 1)
+        self.assertEqual(stat.S_IMODE(self.copy.stat().st_mode), 0o600)
+        cfg = self.cfg.read_text()
+        self.assertIn('"password": "$2b$12$', cfg)
+        self.assertNotIn(pw, cfg)  # a hash, not the plaintext
+        # the stub saw both prompts answered with the same value
+        self.assertEqual((self.tmp / "paseo-hash").read_text().strip(), hashlib.sha256(pw.encode()).hexdigest())
+        self.assertEqual((self.tmp / "paseo-argv").read_text().strip(), f"daemon set-password --home {self.home}/.paseo")
         self.assert_secret_hidden(r, pw)
-        self.assertNotIn("PASEO_PASSWORD", "".join(r.stdout))
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_no_drop_in_and_no_environment_file(self):
+        self.install_paseo()
+        self.ok("--no-tailscale")
+        self.assertFalse((self.tmp / "etc-paseo" / "daemon.env").exists())
+        self.assertFalse((self.tmp / "paseo.service.d").exists())
+        self.assertNotIn("PASEO_PASSWORD", (self.tmp / "paseo-env").read_text())
 
     def test_password_not_rotated_on_rerun(self):
+        self.install_paseo()
         self.ok("--no-tailscale")
-        first = self.envf.read_text()
+        first, cfg = self.copy.read_text(), self.cfg.read_text()
+        (self.tmp / "paseo-argv").unlink()
         self.ok("--no-tailscale")
-        self.assertEqual(self.envf.read_text(), first)
+        self.assertEqual(self.copy.read_text(), first)
+        self.assertEqual(self.cfg.read_text(), cfg)
+        self.assertFalse((self.tmp / "paseo-argv").exists(), "set-password must not run again")
 
-    def test_existing_env_password_is_kept(self):
-        self.envf.parent.mkdir()
-        self.envf.write_text("PASEO_PASSWORD=already-here\n")
+    def test_existing_config_password_means_nothing_is_generated(self):
+        self.install_paseo()
+        self.cfg.parent.mkdir(parents=True)
+        self.cfg.write_text('{"daemon": {"password": "$2b$12$manual"}}')
+        self.ok("--no-tailscale")
+        self.assertFalse(self.copy.exists())
+        self.assertFalse((self.tmp / "paseo-argv").exists())
+
+    def test_interrupted_run_sets_the_hash_from_the_existing_copy(self):
+        self.install_paseo()
+        self.copy.parent.mkdir()
+        self.copy.write_text("already-generated-secret-0123456789abcdef\n")
+        self.copy.chmod(0o600)
         r = self.ok("--no-tailscale")
-        self.assertEqual(self.envf.read_text(), "PASEO_PASSWORD=already-here\n")
-        self.assert_secret_hidden(r, "already-here")
-
-    def test_empty_env_password_is_replaced(self):
-        self.envf.parent.mkdir()
-        self.envf.write_text("PASEO_PASSWORD=\n")
-        self.ok("--no-tailscale")
-        self.assertGreaterEqual(len(self.secret()), 43)
-
-    def test_no_env_password_when_paseo_already_has_one(self):
-        cfg = self.home / ".paseo/config.json"
-        cfg.parent.mkdir(parents=True)
-        cfg.write_text('{"daemon": {"password": "hash"}}')
-        self.ok("--no-tailscale")
-        self.assertFalse(self.envf.exists())
-        self.assertFalse(self.dropin.exists())
-
-    def test_dropin_is_environmentfile_only_and_leaves_others_alone(self):
-        other = self.tmp / "paseo.service.d" / "selinux-exec.conf"
-        other.parent.mkdir()
-        other.write_text("[Service]\nExecStart=\nExecStart=/x\n")
-        self.ok("--no-tailscale")
-        self.assertEqual(self.dropin.read_text(), f"[Service]\nEnvironmentFile={self.envf}\n")
-        self.assertNotIn("ExecStart", self.dropin.read_text())
-        self.assertEqual(other.read_text(), "[Service]\nExecStart=\nExecStart=/x\n")
+        self.assertEqual(self.copy.read_text(), "already-generated-secret-0123456789abcdef\n")
+        self.assertEqual((self.tmp / "paseo-hash").read_text().strip(),
+                         hashlib.sha256(b"already-generated-secret-0123456789abcdef").hexdigest())
+        self.assert_secret_hidden(r, "already-generated-secret-0123456789abcdef")
 
     def test_password_is_ready_before_paseo_setup_runs(self):
+        self.install_paseo()
         r = self.ok("--no-tailscale")
         c = self.calls()
         self.assertLess(self.index("sudo sh -c", c), self.index("sudo " + str(self.home) + "/.local/bin/paseo-setup", c))
-        self.assertIn("paseo-ct-new", r.stderr)
         self.assertIn("--store-password", r.stderr)
+        self.assertIn("--purge-password-copy", r.stderr)
 
-    def test_password_failure_is_nonfatal(self):
+    def test_helper_failure_is_nonfatal_and_explained(self):
+        self.install_paseo(fail=True)
+        r = self.ok("--no-tailscale")
+        self.assertIn("paseo daemon set-password", r.stderr)
+        self.assertEqual(self.result(r)["status"], "ok")
+        self.assertNotIn('"password"', self.cfg.read_text() if self.cfg.exists() else "")
+        self.assert_secret_hidden(r, self.secret())  # the copy stays for the resume
+
+    def test_missing_python3_is_nonfatal(self):
+        self.install_paseo()
+        (self.bin / "python3").unlink()
+        r = self.ok("--no-tailscale")
+        self.assertIn("python3 is missing", r.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_missing_paseo_cli_is_nonfatal(self):
+        r = self.ok("--no-tailscale")
+        self.assertIn("paseo CLI not found", r.stderr)
+        self.assertEqual(self.result(r)["status"], "ok")
+
+    def test_generation_failure_is_nonfatal(self):
+        self.install_paseo()
         (self.bin / "base64").unlink()
         self.put(self.bin / "base64", "#!/bin/sh\nexit 1\n")
         r = self.ok("--no-tailscale")
-        self.assertIn("set-password", r.stderr)
-        self.assertEqual(self.result(r)["status"], "ok")
-        self.assertFalse(self.dropin.exists())
+        self.assertIn("could not generate", r.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_python3_is_an_apt_prerequisite(self):
+        self.ok("--no-tailscale")
+        self.assertTrue(any("apt-get install -y -qq curl git ca-certificates gnupg sudo python3" in c for c in self.calls()))
 
     def test_dry_run_creates_no_password(self):
+        self.install_paseo()
         r = self.run_script("--flavor", "claude", "--no-tailscale", "--dry-run")
-        self.assertFalse(self.envf.exists())
-        self.assertFalse(self.dropin.exists())
-        self.assertIn("PASEO_PASSWORD", r.stderr)
+        self.assertFalse(self.copy.exists())
+        self.assertFalse((self.tmp / "paseo-argv").exists())
+        self.assertIn("daemon password", r.stderr)
 
     def test_invalid_ts_tag_is_usage_error(self):
         r = self.run_script("--flavor", "claude", "--ts-tag", "paseo ct")
