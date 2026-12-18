@@ -425,7 +425,7 @@ fi
 run chezmoi init --no-tty
 
 STEP="apply"
-# Verified in a sandbox HOME: a targeted apply writes only these 9 files and
+# Verified in a sandbox HOME: a targeted apply writes only these 10 files and
 # runs no run_* script. Parent directories must be listed (non-recursive) or
 # chezmoi refuses a target whose parent does not exist.
 TARGETS=()
@@ -434,11 +434,12 @@ for d in .local .local/bin .local/share .local/share/agent-host .config .config/
 done
 for f in .local/bin/secret-read .local/bin/agent-host-setup .local/bin/paseo-setup \
          .local/bin/paseo-version .local/bin/agents-update .local/bin/agent-alert \
-         .local/bin/install-ai .config/secret-read/config \
+         .local/bin/install-ai .local/bin/dotfiles-generated-config \
+         .config/secret-read/config \
          .local/share/agent-host/mise-agents.toml; do
   TARGETS+=("$HOME/$f")
 done
-log "selective chezmoi apply (9 files)"
+log "selective chezmoi apply (10 files)"
 run chezmoi apply --no-tty --force --recursive=false "${TARGETS[@]}"
 
 # --- 6. Paseo -------------------------------------------------------------------
