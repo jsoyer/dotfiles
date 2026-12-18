@@ -32,6 +32,8 @@
 #   --ts-oauth-item ITEM 1Password item in the Infra vault (default "Tailscale OAuth", env
 #                        PASEO_TS_OAUTH_ITEM) with fields client-id and client-secret
 #   --ref REF --repo OWNER/NAME --connect-url URL   passed to the day-1 bootstrap
+#   --connect-server NAME  1Password Connect SERVER name for connect-enroll (env CONNECT_SERVER, default
+#                        pi-connect; `op connect server list`). Not the host name: --connect-url stays the satanas URL
 #   --post-enroll        after connect-enroll: install root alerts in the CT and test them
 #   --store-password     ONLY this: read the root-only password copy (/etc/paseo/daemon.password) from the
 #                        existing CT (as root, over pct exec) and save it as item "Paseo daemon <name>"
@@ -59,6 +61,7 @@ STORAGE="local-lvm"; CORES=2; MEMORY=2048; DISK=16; BRIDGE="vmbr0"
 ADMIN="agent"; USER_GIVEN=0; ADOPT=0; KEY_FILES=(); KEY_STDIN=0; TS_TAG="tag:paseo-ct"
 OAUTH_ITEM="${PASEO_TS_OAUTH_ITEM:-Tailscale OAuth}"
 REF=""; REPO="jsoyer/dotfiles"; CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
+CONNECT_SERVER="${CONNECT_SERVER:-pi-connect}"
 POST_ENROLL=0; DRY_RUN=0; STORE_PW=0; PURGE_COPY=""
 STEP=1; MODE=""; TS_STATE="unknown"; ALERTS="unknown"; TAG_STATE="unknown"; HELP=0
 TS_KEY=""; REMOTE_TMP=(); WORK=""
@@ -124,6 +127,7 @@ while [[ $# -gt 0 ]]; do
     --ref) need "$@"; REF="$2"; shift ;;
     --repo) need "$@"; REPO="$2"; shift ;;
     --connect-url) need "$@"; CONNECT_URL="$2"; shift ;;
+    --connect-server) need "$@"; CONNECT_SERVER="$2"; shift ;;
     --post-enroll) POST_ENROLL=1 ;;
     --store-password) STORE_PW=1 ;;
     --purge-password-copy) PURGE_COPY=1 ;;
@@ -152,6 +156,7 @@ for v in CORES MEMORY DISK; do [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || fail 2 "invalid
 [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail 2 "invalid --repo"
 [[ -z "$REF" || "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || fail 2 "invalid --ref"
 [[ "$CONNECT_URL" =~ ^https://[A-Za-z0-9._:-]+(/[A-Za-z0-9._/-]*)?$ ]] || fail 2 "--connect-url must be an https URL"
+[[ "$CONNECT_SERVER" =~ ^[A-Za-z0-9._-]+$ ]] || fail 2 "--connect-server must be a 1Password Connect server name"
 for f in ${KEY_FILES[@]+"${KEY_FILES[@]}"}; do
   [[ -r "$f" ]] || fail 2 "cannot read ssh key file $f"
   grep -qE '^(ssh-|ecdsa-|sk-)' "$f" || fail 2 "$f does not look like an SSH public key"
@@ -455,7 +460,7 @@ if (( POST_ENROLL )); then
     if P pct exec "$CTID" -- sudo -n -H -u "$ADMIN" bash -lc 'cd "$HOME" && dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test' </dev/null >&2; then
       ALERTS="ok"
     else
-      ALERTS="pending"; fail 4 "post-enroll failed: is the Connect token enrolled? (connect-enroll ... $NAME), then re-run with --post-enroll"
+      ALERTS="pending"; fail 4 "post-enroll failed: is the Connect token enrolled? (connect-enroll --server $CONNECT_SERVER --url $CONNECT_URL $NAME), then re-run with --post-enroll"
     fi
   fi
 else
@@ -474,7 +479,7 @@ else
     echo "         kind: chezmoi-linux"
     echo "         ssh_user: $ADMIN"
     echo "  2. From a workstation signed in to 1Password as admin:"
-    echo "       connect-enroll --server satanas --url $CONNECT_URL $NAME"
+    echo "       connect-enroll --server $CONNECT_SERVER --url $CONNECT_URL $NAME"
     echo "  3. Then re-run with --post-enroll, or in the CT:"
     echo "       dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test"
     echo "  4. Log the agent in (as $ADMIN in the CT): $LOGIN"

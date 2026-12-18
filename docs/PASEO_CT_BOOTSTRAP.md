@@ -103,7 +103,7 @@ Printed by `paseo-ct-new` (and the bootstrap), never run, because they need admi
      ssh_user: <admin>
    ```
 2. **Connect token**, from a workstation signed in to 1Password as admin (`eval $(op signin)`):
-   `connect-enroll --server satanas --url https://satanas.tail79ff1.ts.net:8443 <name>` (see [SECRETS.md](SECRETS.md)).
+   `connect-enroll --server pi-connect --url https://satanas.tail79ff1.ts.net:8443 <name>` (see [SECRETS.md](SECRETS.md)). `--server` is the 1Password Connect SERVER name (`op connect server list`, here `pi-connect`), not the host `satanas` that serves it; `paseo-ct-new --connect-server NAME` (env `CONNECT_SERVER`) changes the name it prints.
 3. **Agent login**, as the admin user in the CT (`pct exec <id> -- sudo -H -u <admin> bash -l`, or SSH over the tailnet): claude: `claude` (browser sign-in: the URL is printed, open it on your workstation); codex: `codex login` (browser or device code); other flavors: the CLI's own login (`copilot`, `grok`, `opencode auth login`, `gemini`, `vibe`...). Which of them need a browser: not verified for each CLI on a real host; assume all do except API-key setups.
 4. **Alerts**: `paseo-ct-new <name> --flavor <f> --post-enroll`, or by hand in the CT: `dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test` (the last sends a real Telegram message). This sets `/etc/agent-alert.conf`, read by `paseo-health` (root). Until then "Paseo is down" never reaches Telegram.
 5. **Paseo password**: `paseo daemon set-password` (section 3, step 7).

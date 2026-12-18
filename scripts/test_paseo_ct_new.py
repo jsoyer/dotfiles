@@ -234,8 +234,18 @@ class PaseoCtNew(unittest.TestCase):
         self.assertEqual((res["status"], res["ctid"], res["name"], res["pve"], res["tailscale"]),
                          ("ok", "105", "web1", "local", "login-needed"))
         self.assertEqual(res["alerts"], "pending")
-        self.assertIn("connect-enroll --server satanas", r.stderr)
+        self.assertIn("connect-enroll --server pi-connect --url https://satanas.tail79ff1.ts.net:8443 web1", r.stderr)
+        self.assertNotIn("--server satanas", r.stderr)
         self.assertIn("register-hosts.sh", r.stderr)
+
+    def test_connect_server_option_and_env(self):
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "121", "--connect-server", "other-srv")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("connect-enroll --server other-srv --url", r.stderr)
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "121", env={"CONNECT_SERVER": "env-srv"})
+        self.assertIn("connect-enroll --server env-srv --url", r.stderr)
+        r = self.run_script("web1", "--flavor", "claude", "--ctid", "121", "--connect-server", "bad name;x")
+        self.assertEqual(r.returncode, 2, r.stderr)
 
     def test_tun_lines_appended_once_across_rerun(self):
         self.run_script("web1", "--flavor", "claude", "--ctid", "120")
