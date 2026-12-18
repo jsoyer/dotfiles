@@ -1,5 +1,7 @@
 # Paseo container runbook (create, adopt, bootstrap, verify)
 
+See also: [PASEO_CT_ADOPTION.md](PASEO_CT_ADOPTION.md), the ordered end-to-end procedure (and troubleshooting) for adopting an existing container.
+
 A Paseo container is a Debian or Ubuntu Proxmox LXC (machine profile `debian-server` or `ubuntu-server`) running one agent CLI (the "flavor") and the
 Paseo daemon. Two scripts do the work, both idempotent, resumable and non-interactive:
 
