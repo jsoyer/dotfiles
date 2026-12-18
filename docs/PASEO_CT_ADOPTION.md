@@ -374,7 +374,7 @@ More exit-code detail: [PASEO_CT_BOOTSTRAP.md](PASEO_CT_BOOTSTRAP.md) section 6.
 | --- | --- | --- |
 | Daemon password | bcrypt hash in `~/.paseo/config.json` of the CT; plaintext in `/etc/paseo/daemon.password` (root, 0600) until purged; item `Paseo daemon <ct>` in vault `Infra` | the vault item: every host with a read-only Connect token on `Infra`, and admins. Containers never write the vault |
 | Connect token | installed by `secret-read --install-token connect` in the CT (exact path unverified), read-only on `Infra`, one token per container (named `<ct>`) | the CT user. Created and installed through a pipe by `connect-enroll`, never in argv, env or logs; revoke it in 1Password |
-| `Infra-Admin` vault | admin credentials (hypervisor, routers, registrar) | people only, on workstations. Never granted to Connect or a token; `secret-read` refuses it |
+| The administrator vault | admin credentials (hypervisor, routers, registrar) | people only, on workstations. Never granted to Connect or a token; `secret-read` refuses it |
 | One-time Tailscale key | minted by the OAuth client (item `Tailscale OAuth`, vault `Infra`), 1 h, single use, tag `tag:paseo-ct` | travels on stdin only |
 | ssh keys | only public keys are handled by the scripts (`--ssh-key FILE`) | private keys stay in the 1Password SSH agent |
 
