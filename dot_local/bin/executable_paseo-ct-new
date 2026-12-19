@@ -50,7 +50,7 @@
 # the login URL (tailscale=login-needed). The key travels on stdin only, never in argv or logs.
 #
 # Logs on stderr; ONE final stdout line:
-#   PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown>
+#   PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown> pw=<ok|pending|unknown>
 #   (tag: Tailscale tag tag:paseo-ct on the node; with --adopt an already-joined CT is retagged by the
 #   bootstrap via `tailscale set --advertise-tags` when supported, else the admin console; see docs/PASEO_CT_BOOTSTRAP.md)
 # Exit codes: 0 ok, 2 usage, 3 prerequisite, 4 a step failed. Re-run the same command to resume.
@@ -65,7 +65,7 @@ OAUTH_ITEM="${PASEO_TS_OAUTH_ITEM:-Tailscale OAuth}"
 REF=""; REPO="jsoyer/dotfiles"; CONNECT_URL="https://satanas.tail79ff1.ts.net:8443"
 CONNECT_SERVER="${CONNECT_SERVER:-pi-connect}"; SITE="dijon"
 POST_ENROLL=0; DRY_RUN=0; STORE_PW=0; PURGE_COPY=""
-STEP=1; MODE=""; TS_STATE="unknown"; ALERTS="unknown"; TAG_STATE="unknown"; HELP=0
+STEP=1; MODE=""; TS_STATE="unknown"; ALERTS="unknown"; TAG_STATE="unknown"; PW_STATE="unknown"; HELP=0
 TS_KEY=""; REMOTE_TMP=(); WORK=""
 TS_API="${PASEO_TS_API:-https://api.tailscale.com/api/v2}"
 RAW_URL="${PASEO_RAW_URL:-https://raw.githubusercontent.com}"
@@ -88,8 +88,8 @@ finish() {
   case "$rc" in 0|2|3|4) ;; *) rc=4 ;; esac
   local status=ok pve=local; (( rc == 0 )) || status=failed
   [[ "$MODE" != ssh ]] || pve="$PVE"
-  printf 'PASEO_CT_RESULT status=%s step=%s ctid=%s name=%s flavor=%s pve=%s tailscale=%s alerts=%s tag=%s\n' \
-    "$status" "$STEP" "${CTID:-none}" "${NAME:-none}" "${FLAVOR:-none}" "${pve:-local}" "$TS_STATE" "$ALERTS" "$TAG_STATE"
+  printf 'PASEO_CT_RESULT status=%s step=%s ctid=%s name=%s flavor=%s pve=%s tailscale=%s alerts=%s tag=%s pw=%s\n' \
+    "$status" "$STEP" "${CTID:-none}" "${NAME:-none}" "${FLAVOR:-none}" "${pve:-local}" "$TS_STATE" "$ALERTS" "$TAG_STATE" "$PW_STATE"
   exit "$rc"
 }
 trap finish EXIT
@@ -443,6 +443,8 @@ else
     ALERTS="$(printf '%s' "$RES" | sed -n 's/.* alerts=\([^ ]*\).*/\1/p')"
     TAG_STATE="$(printf '%s' "$RES" | sed -n 's/.* tag=\([^ ]*\).*/\1/p')"
     [[ -n "$TAG_STATE" ]] || TAG_STATE="unknown"
+    PW_STATE="$(printf '%s' "$RES" | sed -n 's/.* pw=\([^ ]*\).*/\1/p')"
+    [[ -n "$PW_STATE" ]] || PW_STATE="unknown"
     BS_STEP="$(printf '%s' "$RES" | sed -n 's/.* step=\([^ ]*\).*/\1/p')"
   else
     BS_STEP="unknown"
@@ -496,6 +498,7 @@ else
     case "$TAG_STATE" in
       pending|failed) echo "  0b. Tailscale tag $TS_TAG is $TAG_STATE: save the ACL (tagOwners + grants), then re-run the SAME command (retag), or tag the node in the Tailscale admin console (Machines, the node's ... menu, Edit ACL tags, choose $TS_TAG)" ;;
     esac
+    [[ "$PW_STATE" != pending ]] || echo "  0c. Daemon password NOT set (pw=pending, paseo-setup did not start the service): in the CT as $ADMIN run 'paseo daemon set-password', then 'sudo systemctl start paseo.service paseo-health.timer'"
     [[ "$TS_STATE" != login-needed ]] || echo "  0. Tailscale login still needed: in the CT run 'sudo tailscale up' and open the URL"
   } >&2
 fi

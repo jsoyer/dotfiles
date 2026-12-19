@@ -27,11 +27,13 @@
 #
 # Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host, password,
 # paseo, timer, alerts (non-fatal). Logs go to stderr; stdout carries ONE final line:
-#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending> tag=<ok|pending|failed|skipped>
+#   BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=<up|login-needed|skipped> op=<ok|missing> alerts=<ok|pending> tag=<ok|pending|failed|skipped> pw=<ok|pending>
 #   tag: the node carries the Tailscale tag tag:paseo-ct (ok); an already-joined node gets it
 #   with `tailscale set --advertise-tags` when this build lists it (never `up`, never a new login;
 #   recent builds do not: use the admin console, Edit ACL tags); pending = not applied
 #   yet (log in / ACL not saved / no such flag), failed = refused (tag not in tagOwners?), skipped = --no-tailscale.
+#   pw=pending: ~/.paseo/config.json holds no daemon password (CLI not found, helper failed): paseo-setup
+#   will not start the service; run 'paseo daemon set-password' as the admin user (status stays ok).
 #   alerts=pending: no ~/.config/agent-alert.conf yet (the 1Password Connect token is
 #   enrolled AFTER bootstrap), so /etc/agent-alert.conf (read by paseo-health) is not
 #   installed; after connect-enroll run: dotfiles-generated-config alert && agent-alert --install-system
@@ -68,6 +70,7 @@ run() {
 }
 
 mark() { (( DRY_RUN )) || { mkdir -p "$STATE_DIR"; : > "$STATE_DIR/$1.done"; }; }
+pw_result() { if grep -qs '"password"' "$HOME/.paseo/config.json" 2>/dev/null; then echo ok; else echo pending; fi; }
 op_state() { if have op; then echo ok; else echo missing; fi; }
 
 # One machine-readable line on stdout, always last. Unexpected failures are
@@ -79,8 +82,8 @@ finish() {
   (( HELP )) && exit "$rc"
   case "$rc" in 0|2|3|4) ;; *) rc=4 ;; esac
   local status=ok; (( rc == 0 )) || status=failed
-  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s alerts=%s tag=%s\n' \
-    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)" "$ALERTS" "$TAG_STATE"
+  printf 'BOOTSTRAP_RESULT status=%s step=%s flavor=%s host=%s tailscale=%s op=%s alerts=%s tag=%s pw=%s\n' \
+    "$status" "$STEP" "${FLAVOR:-none}" "$(hostname 2>/dev/null || echo unknown)" "$TS_STATE" "$(op_state)" "$ALERTS" "$TAG_STATE" "$(pw_result)"
   exit "$rc"
 }
 trap finish EXIT
@@ -238,11 +241,35 @@ _, status = os.waitpid(pid, 0)
 sys.exit(0 if sent >= 1 and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else 1)
 PY
 
+# The sudo-started script has the minimal system PATH: on a fresh container the CLI is only
+# reachable through mise (shims, or the node install's own bin), so look there explicitly.
+MISE_SHIMS="$HOME/.local/share/mise/shims"
+# First executable of: PATH, mise shim, ~/.local/bin, ~/.npm-global, newest mise node install.
+find_tool() {
+  local name="$1" c best="" p
+  p="$(command -v "$name" 2>/dev/null || true)"
+  if [[ -n "$p" && -x "$p" ]]; then printf '%s' "$p"; return 0; fi
+  for c in "$MISE_SHIMS/$name" "$HOME/.local/bin/$name" "$HOME/.npm-global/bin/$name"; do
+    if [[ -x "$c" ]]; then printf '%s' "$c"; return 0; fi
+  done
+  for c in "$HOME"/.local/share/mise/installs/node/*/bin/"$name"; do
+    if [[ -x "$c" && ( -z "$best" || "$c" -nt "$best" ) ]]; then best="$c"; fi
+  done
+  if [[ -n "$best" ]]; then printf '%s' "$best"; fi
+  return 0
+}
+
 find_paseo() {
-  local p; p="$(command -v paseo 2>/dev/null || true)"
-  [[ -n "$p" ]] || p="$({ npm prefix -g 2>/dev/null || true; } | tail -1)/bin/paseo"
-  [[ -x "$p" ]] || p="$HOME/.npm-global/bin/paseo"
-  [[ -x "$p" ]] && printf '%s' "$p"
+  local p npm prefix
+  p="$(find_tool paseo)"
+  if [[ -z "$p" ]]; then
+    npm="$(find_tool npm)"
+    if [[ -n "$npm" ]]; then
+      prefix="$({ PATH="$MISE_SHIMS:$PATH" "$npm" prefix -g 2>/dev/null || true; } | tail -1)"
+      if [[ -n "$prefix" && -x "$prefix/bin/paseo" ]]; then p="$prefix/bin/paseo"; fi
+    fi
+  fi
+  if [[ -n "$p" ]]; then printf '%s' "$p"; fi
   return 0
 }
 
@@ -266,7 +293,7 @@ ensure_password() {
     if (( rc != 0 )) || ! sudo -n grep -qs . "$copy" 2>/dev/null; then pw=""; warn "could not store the root-only password copy: $hint"; return 0; fi
   fi
   PW_STATE="copy"
-  printf '%s\n' "$pw" | python3 -c "$PW_HELPER" "$paseo" "$HOME/.paseo" >/dev/null 2>&1 || rc=$?
+  printf '%s\n' "$pw" | PATH="$MISE_SHIMS:$PATH" python3 -c "$PW_HELPER" "$paseo" "$HOME/.paseo" >/dev/null 2>&1 || rc=$?
   pw=""
   if (( rc != 0 )) || ! grep -qs '"password"' "$cfg" 2>/dev/null; then
     warn "could not set the daemon password through a terminal (exit $rc): $hint (a copy stays in $copy)"; return 0
@@ -479,6 +506,7 @@ refresh_ts_state
   [[ "$TS_STATE" != login-needed ]] || echo "  - tailscale: finish the login with 'sudo tailscale up' (or re-run with TS_AUTHKEY)"
   echo "  - from a workstation: connect-enroll <this CT> (it must be in the fleet inventory)"
   [[ "$ALERTS" == ok ]] || echo "  - then, on this CT: dotfiles-generated-config alert && agent-alert --install-system  (root alerts: paseo-health)"
+  [[ "$(pw_result)" == ok ]] || echo "  - daemon password NOT set (pw=pending): paseo-setup will not start the service. As $ADMIN on this CT: paseo daemon set-password, then: sudo systemctl start paseo.service paseo-health.timer"
   [[ "$PW_STATE" != copy ]] || echo "  - daemon password: hashed in ~/.paseo/config.json, plaintext copy in $PW_DIR/daemon.password (root only); keep it in 1Password from an admin workstation: paseo-ct-new <this CT> --flavor $FLAVOR --store-password --purge-password-copy"
   echo "  - log the agent in on this CT ($FLAVOR), then register it on the dispatcher"
 } >&2

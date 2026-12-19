@@ -94,8 +94,8 @@ is not on the tailnet, the Tailscale key comes from the OAuth client in 1Passwor
 Result lines (stdout of `paseo-ct-new`, last line; the day-1 line is relayed on stderr):
 
 ```text
-BOOTSTRAP_RESULT status=ok step=done flavor=<f> host=<ct> tailscale=up op=ok alerts=pending tag=pending
-PASEO_CT_RESULT status=ok step=6 ctid=<ctid> name=<ct> flavor=<f> pve=<pve-host> tailscale=up alerts=pending tag=pending
+BOOTSTRAP_RESULT status=ok step=done flavor=<f> host=<ct> tailscale=up op=ok alerts=pending tag=pending pw=ok
+PASEO_CT_RESULT status=ok step=6 ctid=<ctid> name=<ct> flavor=<f> pve=<pve-host> tailscale=up alerts=pending tag=pending pw=ok
 ```
 
 | Field | Values | Meaning |

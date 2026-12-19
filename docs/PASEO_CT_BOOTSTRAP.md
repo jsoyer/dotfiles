@@ -152,7 +152,7 @@ Troubleshooting by exit code (`BOOTSTRAP_RESULT` / `PASEO_CT_RESULT`; `paseo-ct-
 | 3 | prerequisite | `paseo-ct-new`: `--adopt` and no CT of that name (closest names listed), or several CTs with that name (pass `--ctid`). `step=prereq`: run as root or no passwordless sudo (`pct-bootstrap`), not Debian/Ubuntu. `step=tailscale`: `/dev/net/tun` missing (section 2), or a Tailscale client too old for `--auth-key=file:` (`sudo tailscale update`). `paseo-ct-new` `step=1`: no local `pct` and no `--pve`, no template (`pveam update && pveam download local <template>`), CT id conflict. `step=5` with exit 3: the CT-side prerequisite above |
 | 4 | a step failed | re-run the SAME command: every step is idempotent. `step=prereq`: apt lock held (`fuser /var/lib/dpkg/lock-frontend`, wait, re-run). `step=op`: the 1Password apt repo or key is unreachable (DNS/egress to `downloads.1password.com`). `step=tailscale`: `tailscale up` rejected the key (expired after 1 h, already used: one-time keys, tag not allowed). `step=init`: GitHub unreachable or bad `--ref`. `step=agent-host` or `paseo`: read the log above the result line (`journalctl -u paseo -e`). `paseo-ct-new` `step=2`/`3`: Proxmox error from `pct create` (storage, template) or `pct-bootstrap` |
 
-`BOOTSTRAP_RESULT` is the last stdout line of the bootstrap; `paseo-ct-new` relays it on stderr and ends with its own `PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown>`. `--dry-run` on either prints the plan and changes nothing.
+`BOOTSTRAP_RESULT` is the last stdout line of the bootstrap; `paseo-ct-new` relays it on stderr and ends with its own `PASEO_CT_RESULT status=ok|failed step=<n> ctid=<id> name=<name> flavor=<f> pve=<local|host> tailscale=<..> alerts=<..> tag=<ok|pending|failed|unknown> pw=<ok|pending|unknown>`. `pw=pending` means no daemon password was set (CLI not found or helper failed): the status stays ok but `paseo-setup` will not start the service; run `paseo daemon set-password` as the admin user. The bootstrap looks for the CLI on PATH, then in the mise shims, `~/.local/bin`, `~/.npm-global/bin` and the newest mise node install, because the sudo-started script has only the system PATH. `--dry-run` on either prints the plan and changes nothing.
 
 ## 7. Updating a container later
 
@@ -233,7 +233,7 @@ The key travels on stdin only (never in an argument, the output or a log; curl s
 | `--yes` | accepted for orchestrators; the script never prompts |
 
 Exit codes of the bootstrap: `0` ok, `2` bad usage, `3` prerequisite missing, `4` a step failed. Result line:
-`BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=up|login-needed|skipped op=ok|missing alerts=ok|pending`.
+`BOOTSTRAP_RESULT status=ok|failed step=<name> flavor=<f> host=<h> tailscale=up|login-needed|skipped op=ok|missing alerts=ok|pending tag=ok|pending|failed|skipped pw=ok|pending`.
 Steps: prereq, tailscale, op, chezmoi, config, init, apply, agent-host, paseo, timer, alerts. `--check` prints the same line (exit 4 and `step=` the first missing step when the CT is not fully bootstrapped).
 
 `paseo-ct-new` options: `--flavor --pve --pve-user --ctid --template --storage --cores --memory --disk --bridge --user --ssh-key --ts-authkey-stdin --ts-tag --ts-oauth-item --ref --repo --connect-url --post-enroll --dry-run` (see `paseo-ct-new --help`). Without `--ref`, the bootstrap and `pct-bootstrap` come from the local checkout when run inside the repo, else from `main` (unpinned, warned).
