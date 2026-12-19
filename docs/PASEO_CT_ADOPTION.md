@@ -2,7 +2,7 @@
 
 Ordered, copy-pasteable procedure to turn a Proxmox LXC that already exists into a Paseo agent container
 (one agent CLI, the "flavor", plus the Paseo daemon), registered on the dispatcher. It was proven end to end on a
-real container (flavor `opencode`). This page is the procedure and the troubleshooting guide; the reference tables
+two real containers (flavors `opencode` and `claude`; the second one, a FRESH container, exposed the gaps now covered in steps 2, 4, 6, 8 and 10). This page is the procedure and the troubleshooting guide; the reference tables
 (what each bootstrap step changes, exit codes, options, rollback) stay in [PASEO_CT_BOOTSTRAP.md](PASEO_CT_BOOTSTRAP.md)
 and are not repeated here. Secret handling rules: [SECRETS.md](SECRETS.md).
 
@@ -16,7 +16,7 @@ the unix user in the CT that runs the daemon and the agent (this runbook uses `a
 | Role | What it is | Needs |
 | --- | --- | --- |
 | ORCHESTRATOR | any tailnet machine with this repo's `~/.local/bin` | root ssh to the Proxmox host (key-based, host key pinned: step 1), `secret-read` (for the one-time Tailscale key via OAuth) |
-| ADMIN WORKSTATION | your own machine | `op whoami` works (admin 1Password session), Tailscale, `ssh`, the repo scripts (`connect-enroll`, `paseo-ct-new`) |
+| ADMIN WORKSTATION | your own machine | `op whoami` works (admin 1Password session), Tailscale, `ssh`, the repo scripts (`connect-enroll`, `paseo-ct-new`), and root ssh to the Proxmox host too: `ssh root@<pve-host> 'pct status <ctid>'` must work (step 8 drives `pct exec` through it) |
 | DISPATCHER | the machine whose Paseo daemon aggregates all hosts | the `paseo` CLI, `secret-read` |
 | CONTAINER | the LXC itself | Debian or Ubuntu with apt and systemd; the scripts handle the rest |
 
@@ -25,7 +25,7 @@ the unix user in the CT that runs the daemon and the agent (this runbook uses `a
 | 1 | ORCHESTRATOR | pin the Proxmox host key, list and start the CT |
 | 2 | ORCHESTRATOR | `paseo-ct-new <ct> --adopt ...` (dry run, then real) |
 | 3 | ADMIN WORKSTATION (Tailscale console) | tag the node `tag:paseo-ct` |
-| 4 | ADMIN WORKSTATION | pin the CT host key, ssh as `<admin-user>` |
+| 4 | ADMIN WORKSTATION | pin the CT host key, ssh as `<admin-user>` (its public key must have been given in step 2) |
 | 5 | ADMIN WORKSTATION | fleet inventory entry |
 | 6 | ADMIN WORKSTATION | `connect-enroll` |
 | 7 | ORCHESTRATOR | `paseo-ct-new ... --post-enroll` (root alerts) |
@@ -79,13 +79,30 @@ From then on you log in as `<admin-user>` and use `sudo`; the only root door is 
 is why the ssh key (`--ssh-key`, a PUBLIC key FILE, repeatable) must be given for `<admin-user>` now or on a re-run
 (step 4), otherwise nobody can ssh in.
 
+Pass the public key of EVERY machine that will ssh in, from the FIRST run: the orchestrator and each admin
+workstation (the one that runs `connect-enroll` in step 6 and `paseo-ct-new --store-password` in step 8). The script
+authorizes only the keys given with `--ssh-key <file>` (a FILE path, repeatable). If the admin workstation's key is
+missing, `connect-enroll` ends with `FAILED (ssh key refused)` and plain ssh asks for a password of `<admin-user>`,
+which does not exist. Keep each workstation's public key as a file on the orchestrator. For a 1Password SSH agent, read
+it on that workstation and save the one line:
+
+```bash
+# macOS socket shown; adapt on other systems
+SSH_AUTH_SOCK="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock" ssh-add -L
+# copy the line of the key you want into ~/.ssh/<admin-workstation>.pub on the orchestrator
+```
+
 ```bash
 # Dry run: read-only commands still run (pct list on the Proxmox host), nothing is changed
-paseo-ct-new <ct> --adopt --flavor <f> --user agent --pve <pve-host> --ssh-key ~/.ssh/<key>.pub --dry-run
+paseo-ct-new <ct> --adopt --flavor <f> --user agent --pve <pve-host> \
+  --ssh-key ~/.ssh/<orchestrator>.pub --ssh-key ~/.ssh/<admin-workstation>.pub --dry-run
 
 # Real run (several minutes: apt, Tailscale, 1Password CLI, chezmoi, mise, Paseo)
-paseo-ct-new <ct> --adopt --flavor <f> --user agent --pve <pve-host> --ssh-key ~/.ssh/<key>.pub
+paseo-ct-new <ct> --adopt --flavor <f> --user agent --pve <pve-host> \
+  --ssh-key ~/.ssh/<orchestrator>.pub --ssh-key ~/.ssh/<admin-workstation>.pub
 ```
+
+Forgot one? Re-run with the extra `--ssh-key`: it is idempotent and adds the key.
 
 Pin a reviewed script with `--ref <tag|sha>` (without it the bootstrap comes from `main`, with a warning). If the CT
 is not on the tailnet, the Tailscale key comes from the OAuth client in 1Password (`secret-read`), or from
@@ -106,6 +123,12 @@ PASEO_CT_RESULT status=ok step=6 ctid=<ctid> name=<ct> flavor=<f> pve=<pve-host>
 | `alerts` | `ok`, `pending` | `pending` is normal until step 7 |
 | `tag` | `ok`, `pending`, `failed` | `pending`: tag the node (step 3). `failed`: `tag:paseo-ct` is not in `tagOwners` or the ACL is not saved |
 
+On a FRESH container the Paseo CLI exists only as a mise shim (`~/.local/share/mise/shims/paseo`), and `npm -g` installs
+into mise's node prefix (`paseo-version` shows `Install : npm -g (<home>/.local/share/mise/installs/node/<ver>)`). A
+script started by `sudo` has only the minimal PATH and cannot find it by name, so the bootstrap looks through the shims
+and reports `pw=ok|pending`. If `pw=pending`, as `<admin-user>` in the CT run `paseo daemon set-password`, then
+`sudo systemctl start paseo.service paseo-health.timer`.
+
 Exit codes: 0 ok, 2 usage (for example several candidate users: add `--user`), 3 prerequisite (no CT of that name:
 the closest names are listed), 4 a step failed. Re-running with the same arguments resumes; the daemon password is
 not regenerated (step 8).
@@ -122,7 +145,9 @@ allows, and it can reach only what the ACL grants it (the Connect server).
    Use the admin console: Machines, the node's `...` menu, Edit ACL tags, choose `tag:paseo-ct`.
 3. Re-run the same `paseo-ct-new` command from step 2: it verifies the tag and the result line shows `tag=ok`.
 
-A node that joined with the one-time OAuth key already carries the tag. After tagging, the node leaves your
+The node may already be joined to the tailnet (for example by an earlier attempt). Then the tagged one-time key is not
+used and the result is `tag=pending` until the node is tagged in the admin console; re-run the same command to see
+`tag=ok`. A node that joined with the one-time OAuth key already carries the tag. After tagging, the node leaves your
 ownership: Tailscale SSH rules based on `autogroup:self` no longer apply, plain ssh on port 22 works through the
 members grant.
 
@@ -166,7 +191,8 @@ Host paseo-*
 ```
 
 Without `User agent`, ssh uses your local login and is refused. If the key was not given at adoption, add it with a
-re-run of step 2 plus `--ssh-key ~/.ssh/<key>.pub` (day 0 is idempotent and appends the key). Then:
+re-run of step 2 plus `--ssh-key ~/.ssh/<key>.pub` (day 0 is idempotent and appends the key). Then, on the ADMIN
+WORKSTATION itself, connect once to accept the host key (see step 6 for the comparison):
 
 ```bash
 ssh <ct> 'id -un; systemctl is-active paseo'     # agent, then active (once the password exists: step 8)
@@ -204,6 +230,19 @@ Delete the local copy afterwards (it is a private inventory).
 
 Gives the CT a read-only 1Password Connect token (vault `Infra`, `r`) so that it can use `secret-read`.
 
+Pre-step: `connect-enroll` ends with `FAILED (host key unknown: ssh <ct> once to accept it)` on a workstation that never
+connected to the container. From the ADMIN WORKSTATION connect once by hand (on macOS with the 1Password SSH agent
+socket in `SSH_AUTH_SOCK`, as in step 2):
+
+```bash
+ssh <admin-user>@<ct> hostname
+# compare the fingerprint ssh shows with the real one, read inside the CT through the hypervisor:
+ssh root@<pve-host> pct exec <ctid> -- ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Type `yes` only if the two fingerprints are identical. A different fingerprint is a STOP condition: do not continue,
+find out why before anything else. Then:
+
 ```bash
 op whoami                      # must work: admin session (eval $(op signin) if not)
 op connect server list         # the NAME column is what --server wants
@@ -217,9 +256,9 @@ Several containers in one command: `connect-enroll --server ... --url ... <ct1> 
 
 | Output | Cause | Fix |
 | --- | --- | --- |
-| `FAILED (ssh key refused (too many keys offered: set IdentitiesOnly))` | the ssh agent offers too many keys | `IdentitiesOnly yes` and `IdentityFile` in the `Host paseo-*` block (step 4) |
-| `FAILED (ssh key refused)` | wrong remote user | `User agent` in ssh config, or `ssh_user: agent` in the inventory entry (step 5) |
-| `FAILED (host key unknown: ssh <ct> once to accept it)` | host key not pinned | step 4 |
+| `FAILED (ssh key refused (too many keys offered: set IdentitiesOnly))` | the ssh agent offers many keys (`too many keys offered`) | `IdentityFile <pub file>` and `IdentitiesOnly yes` in a `Host <prefix>-*` block with `User <admin-user>` (step 4) |
+| `FAILED (ssh key refused)` | the workstation's public key was not authorized (plain ssh then asks for a password), or wrong remote user | re-run step 2 with `--ssh-key <workstation pub file>`; `User agent` in ssh config, or `ssh_user: agent` in the inventory entry (step 5) |
+| `FAILED (host key unknown: ssh <ct> once to accept it)` | the admin workstation never connected to the CT | `ssh <admin-user>@<ct> hostname` once, compare the fingerprint with the one read through the hypervisor, `yes` only if identical (this step) |
 | `FAILED (token create)` | wrong `--server` name, or no admin session | `op whoami`, `op connect server list` |
 | `FAILED (install token)` / `FAILED (...)` followed by "revoke it in 1Password" | the token was created but not installed | revoke that token in 1Password (name = `<ct>`), fix the cause, re-run |
 | `connect-enroll: not signed in to 1Password` | no admin session | `eval $(op signin)` |
@@ -254,7 +293,14 @@ paseo-ct-new <ct> --flavor <f> --pve <pve-host> --store-password --purge-passwor
 
 It reads the copy as root over `pct exec`, creates the item `Paseo daemon <ct>` (field `password`, vault `Infra`),
 and with `--purge-password-copy` deletes the copy only after reading the value back and finding it identical. It is
-idempotent. If a human set the password by hand instead (`paseo daemon set-password` as `<admin-user>`, then
+idempotent. Prerequisites: the admin workstation needs root ssh to the hypervisor (`ssh root@<pve-host> 'pct status
+<ctid>'` must work), and the container must be running: `pct exec` fails on a stopped one and the script then reports
+`no usable password copy`, so start it first (`ssh root@<pve-host> pct start <ctid>`).
+
+Observed on the first real run from an admin workstation: it printed `stored 'Paseo daemon <ct>' in vault Infra (value
+not shown)` and `container copy /etc/paseo/daemon.password deleted: the secret now lives in 1Password and as a hash in
+~/.paseo/config.json`. Afterwards the vault password opens the daemon (step 11 returns `200`) and the container keeps
+only the bcrypt hash. If a human set the password by hand instead (`paseo daemon set-password` as `<admin-user>`, then
 `sudo systemctl start paseo.service paseo-health.timer`), create the item manually with the same name and a `password`
 field, so that step 10 and the checks can read it. Rotating the password is not automated.
 
@@ -279,24 +325,36 @@ then reinstall (`mise uninstall npm:opencode-ai && mise install`, see [MISE.md](
 
 ## 10. Register the container on the dispatcher
 
-The farm's own registration script lives in the user's private project, not in this repo; this is the command it has to
-run. Facts below come from the Paseo 0.21.6 documentation (`configuration.md`) and were checked against the CLI
-on a real adoption (`paseo host add --help` is authoritative).
+The farm's own registration script lives in the user's private project, not in this repo; it was adapted the same way
+as below (default local daemon, `tcp://` URI). The dispatcher self-updates daily through `agents-update` (versions seen:
+0.21.4, 0.21.5, 0.21.6, 0.22.0) and registration changed with Paseo 0.22; `paseo host add --help` is authoritative.
 
-- Connection form: `tcp://<ct-ip>:6767?password=<url-encoded password>`. The old `host:port?password=` form is
-  rejected with `invalid_connection`.
-- `PASEO_PASSWORD` authenticates to the daemon selected with `--host` (the one you talk to), not to the host being added.
-- A wrong or missing credential leaves the host in `authentication_failed`; fix it with
-  `paseo host update <registration-id> --connection <new connection>`.
+- Talk to the dispatcher's own daemon WITHOUT `--host`: the CLI then uses the local owner socket. `--host
+  127.0.0.1:6767` (TCP) answers `Password required` on 0.22.0, while it worked unauthenticated on 0.21.6.
+- The REMOTE daemon's password goes in the connection string: `tcp://<ct-ip>:6767?password=<url-encoded password>`. The old
+  `host:port?password=` form is rejected with `invalid_connection`. A registration without credentials ends in
+  `authentication_failed`; fix it with `paseo host update <registration-id> --connection <new connection>`.
+- Never pass the password through `PASEO_PASSWORD` for the add: it authenticates to the daemon chosen by `--host`, not to
+  the host being added.
+- The label is the routing id (for example `claude`, `opencode`), not the container name.
 
 Read the password from the vault and url-encode it without echoing it (stdin only, `safe=""` so `+ / =` are encoded):
 
 ```bash
 pw_enc="$(secret-read 'op://Infra/Paseo daemon <ct>/password' \
   | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read().rstrip("\n"), safe=""))')"
-paseo host add "tcp://<ct-ip>:6767?password=${pw_enc}"
+paseo host add --label <routing-id> "tcp://<ct-ip>:6767?password=${pw_enc}"
 unset pw_enc
-paseo host ls          # the new host must become online
+paseo host ls          # the new host must show online
+```
+
+Before the vault step (step 8), the password can come from the container's root-only copy, read through the hypervisor
+and piped into the dispatcher over ssh stdin, never echoed (`<label>` as above):
+
+```bash
+ssh root@<pve-host> pct exec <ctid> -- head -1 /etc/paseo/daemon.password \
+  | ssh <dispatcher> 'pw_enc="$(python3 -c '"'"'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read().rstrip("\n"), safe=""))'"'"')"
+      paseo host add --label <routing-id> "tcp://<ct-ip>:6767?password=${pw_enc}"; unset pw_enc'
 ```
 
 Tradeoff: for the duration of that CLI process the password is in its argv (visible to local users via `ps`) on the
@@ -357,7 +415,11 @@ workstation). Then log in (step 9) and register (step 10) each one.
 | `opencode's postinstall script was not run` | mise's installer (aube) blocks postinstall scripts | `allow_builds` on the opencode entry (step 9), then `mise uninstall npm:opencode-ai && mise install` |
 | `unknown flag: --advertise-tags` / `tag=pending` on a joined node | `tailscale set` has no such flag, only `tailscale up` | admin console, Edit ACL tags (step 3) |
 | `tag=failed` | `tag:paseo-ct` is not in `tagOwners`, or the ACL is not saved | fix the ACL, re-run |
-| Host `authentication_failed` on the dispatcher | wrong or missing password in the connection, or the old `host:port?password=` form | `paseo host update <registration-id> --connection "tcp://<ct-ip>:6767?password=<encoded>"` (step 10) |
+| Host `authentication_failed` on the dispatcher | wrong or missing password in the connection | `paseo host update <registration-id> --connection "tcp://<ct-ip>:6767?password=<encoded>"` (step 10) |
+| `invalid_connection` on `paseo host add` | the old `host:port?password=` form | use `tcp://<ct-ip>:6767?password=<encoded>` (step 10) |
+| `Password required` from the dispatcher CLI (0.22.0) | `--host 127.0.0.1:6767` goes over TCP | drop `--host`: the CLI uses the local owner socket (step 10) |
+| `pw=pending` in the result line | the CLI was not found by the bootstrap, or the helper failed | as `<admin-user>`: `paseo daemon set-password`, then `sudo systemctl start paseo.service paseo-health.timer` (step 2) |
+| `tag=pending` although the node was just adopted | the node was already joined, so the tagged one-time key was not used | tag it in the admin console (step 3), re-run the same command: `tag=ok` |
 | `paseo.service` not running, log "No Paseo password yet: not starting" | the automatic password step failed (no python3 or paseo CLI) | as `<admin-user>`: `paseo daemon set-password`, then `sudo systemctl start paseo.service paseo-health.timer`; then create the vault item by hand (step 8) |
 | `Too many authentication failures` | the ssh agent offers many keys | `IdentitiesOnly yes` (step 4) |
 | Agent runs as root or as the wrong user | the service user is the one given to `paseo-setup --user`; with `--adopt` and no `--user` the detected admin user is used | re-run with `--user agent`; check `systemctl show paseo -p User` |

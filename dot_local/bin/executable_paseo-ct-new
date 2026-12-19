@@ -492,7 +492,9 @@ else
     echo "  3. Then re-run with --post-enroll, or in the CT:"
     echo "       dotfiles-generated-config alert && agent-alert --install-system && agent-alert --test"
     echo "  4. Log the agent in (as $ADMIN in the CT): $LOGIN"
-    echo "  5. Register it on the dispatcher: bin/register-hosts.sh"
+    echo "  5. Register it on the dispatcher (no --host: local daemon; password url-encoded from the vault, never echoed):"
+    echo "       paseo host add --label <routing-id> \"tcp://<ct-tailscale-ip>:6767?password=<url-encoded password>\""
+    echo "     then 'paseo host ls' must show online (docs/PASEO_CT_ADOPTION.md step 10)"
     echo "  6. Optional, from an admin 1Password workstation: keep the generated daemon password in the vault:"
     echo "       paseo-ct-new $NAME --flavor $FLAVOR --store-password --purge-password-copy${PVE:+ --pve $PVE}"
     case "$TAG_STATE" in

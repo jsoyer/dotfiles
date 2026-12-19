@@ -236,7 +236,9 @@ class PaseoCtNew(unittest.TestCase):
         self.assertEqual(res["alerts"], "pending")
         self.assertIn("connect-enroll --server pi-connect --url https://satanas.tail79ff1.ts.net:8443 web1", r.stderr)
         self.assertNotIn("--server satanas", r.stderr)
-        self.assertIn("register-hosts.sh", r.stderr)
+        self.assertNotIn("register-hosts.sh", r.stderr)
+        self.assertIn('paseo host add --label <routing-id> "tcp://<ct-tailscale-ip>:6767?password=', r.stderr)
+        self.assertNotIn("--host", r.stderr.split("paseo host add", 1)[1].splitlines()[0])
 
     def snippet_validation_errors(self, r):
         import sys
