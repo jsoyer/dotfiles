@@ -25,7 +25,7 @@ SCRIPT = ROOT / "scripts/bootstrap-paseo-ct.sh"
 KEY = "FAKE-SECRET-DO-NOT-LEAK"
 RESULT_RE = re.compile(
     r"^BOOTSTRAP_RESULT status=(ok|failed) step=\S+ flavor=\S+ host=\S+ "
-    r"tailscale=(up|login-needed|skipped) op=(ok|missing) alerts=(ok|pending) tag=(ok|pending|failed|skipped)$"
+    r"tailscale=(up|login-needed|skipped) op=(ok|missing) alerts=(ok|pending) tag=(ok|pending|failed|skipped) pw=(ok|pending)$"
 )
 
 LOGGER = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FAKE_ROOT/calls.log"\n'
@@ -675,6 +675,57 @@ class Bootstrap(unittest.TestCase):
         r = self.ok("--no-tailscale")
         self.assertIn("paseo CLI not found", r.stderr)
         self.assertEqual(self.result(r)["status"], "ok")
+
+    # --- the CLI under the sudo-started minimal PATH: mise shims only ---------------------------
+    def install_mise_shims(self, with_shim=True):
+        """paseo/npm/node only as mise launchers under $HOME, never on the sandbox PATH."""
+        mise = self.home / ".local/share/mise"
+        real = mise / "installs/node/26.15.0/bin"
+        (mise / "shims").mkdir(parents=True)
+        real.mkdir(parents=True)
+        self.put(real / "paseo", PASEO_STUB)
+        launcher = '#!/bin/sh\ncase ":$PATH:" in *":%s:"*) ;; *) echo "shim: node not on PATH" >&2; exit 127 ;; esac\nexec "%s" "$@"\n'
+        for tool in ("node", "npm"):
+            self.put(mise / "shims" / tool, "#!/bin/sh\nexit 0\n")
+        if with_shim:
+            self.put(mise / "shims" / "paseo", launcher % (mise / "shims", real / "paseo"))
+
+    def test_cli_found_through_mise_shims_off_the_sandbox_path(self):
+        self.install_mise_shims()
+        r = self.ok("--no-tailscale")
+        pw = self.secret()
+        self.assertIn('"password": "$2b$12$', self.cfg.read_text())
+        self.assertEqual((self.tmp / "paseo-hash").read_text().strip(), hashlib.sha256(pw.encode()).hexdigest())
+        self.assert_secret_hidden(r, pw)
+        self.assertEqual(self.result(r)["pw"], "ok")
+        c = self.calls()
+        self.assertLess(self.index("sudo sh -c", c), self.index("sudo " + str(self.home) + "/.local/bin/paseo-setup", c))
+        self.assertNotIn("not found", r.stderr)
+
+    def test_cli_found_in_node_installs_without_a_shim(self):
+        self.install_mise_shims(with_shim=False)
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["pw"], "ok")
+        self.assertTrue(self.cfg.exists())
+
+    def test_no_cli_anywhere_is_pending_and_says_what_to_run(self):
+        r = self.ok("--no-tailscale")
+        res = self.result(r)
+        self.assertEqual((res["status"], res["pw"]), ("ok", "pending"))
+        self.assertIn("paseo daemon set-password", r.stderr.split("Next steps:")[1])
+
+    def test_helper_failure_is_pending_too(self):
+        self.install_paseo(fail=True)
+        r = self.ok("--no-tailscale")
+        self.assertEqual(self.result(r)["pw"], "pending")
+
+    def test_password_ok_in_result_when_config_already_has_one(self):
+        self.cfg.parent.mkdir(parents=True)
+        self.cfg.write_text('{"daemon": {"password": "$2b$12$manual"}}')
+        r = self.ok("--no-tailscale")
+        res = self.result(r)
+        self.assertEqual(res["pw"], "ok")
+        self.assertNotIn("daemon set-password", r.stderr.split("Next steps:")[1])
 
     def test_generation_failure_is_nonfatal(self):
         self.install_paseo()
