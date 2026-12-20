@@ -89,23 +89,6 @@ jobs:
       - name: Claude hook safety tests
         run: bash dot_claude/hooks/tests/executable_test-block-tree-revert.sh
 
-      - name: Fleet unit tests
-        run: |
-          python3 -m unittest \
-            scripts/test_fleet_agent.py \
-            scripts/test_fleet_inventory.py \
-            scripts/test_fleet_selector.py \
-            scripts/test_fleet_report.py \
-            scripts/test_fleet_windows_contract.py \
-            scripts/test_fleet_orchestrate.py \
-            scripts/test_fleet_appliances.py \
-            scripts/test_fleet_pikvm_up.py \
-            scripts/test_fleet_bootstrap.py \
-            scripts/test_fleet_pin_keys.py \
-            scripts/test_fleet_console_keys.py \
-            scripts/test_fleet_kind_probe.py \
-            scripts/test_package_taildrop.py < /dev/null
-
       - name: Validate templates
         run: |
           # Verify all templates parse without errors
@@ -373,10 +356,6 @@ jobs:
       - name: Test history recovery
         if: runner.os != 'Linux'
         run: python scripts/test_chezmoi_autoupdate_epoch.py
-      - name: Parse Fleet agent with Windows PowerShell
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: '[void][ScriptBlock]::Create((Get-Content -Raw dot_local/share/fleet/agent/fleet-agent.ps1))'
       - name: Test package layers and native Scoop wrapper
         run: python scripts/test_package_layers.py
       # Stock /bin/bash 3.2 and /bin/sh, no setsid (the runner's job-control

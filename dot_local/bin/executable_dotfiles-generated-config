@@ -194,31 +194,83 @@ def read_item(ref: str) -> bytes:
     return read_secret(ref, "--item")
 
 
+def _fallback_parse_fleet(text: str) -> dict:
+    """Minimal fallback validator when homelab/fleet/lib/inventory.py is not installed."""
+    masters: list[str] = []
+    hosts: dict[str, dict] = {}
+    in_hosts = False
+    in_masters = False
+    cur_host = ""
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line.strip()
+        if indent == 0:
+            in_hosts = content == "hosts:"
+            in_masters = content == "masters:"
+            cur_host = ""
+            if content.startswith("masters:") and "[" in content and "]" in content:
+                inner = content.split("[", 1)[1].rsplit("]", 1)[0].strip()
+                if inner:
+                    masters = [m.strip().strip("'\"") for m in inner.split(",") if m.strip()]
+            continue
+        if in_masters and content.startswith("- "):
+            masters.append(content[2:].strip().strip("'\""))
+        elif in_hosts and indent == 2 and content.endswith(":"):
+            cur_host = content[:-1].strip()
+            hosts[cur_host] = {}
+        elif in_hosts and indent == 4 and cur_host and ":" in content:
+            k, v = content.split(":", 1)
+            hosts[cur_host][k.strip()] = v.strip()
+    return {"masters": masters, "hosts": hosts}
+
+
 def generate_fleet(
     home: Path, target: Path | None = None, *, if_master: bool = False
 ) -> None:
-    library = Path(__file__).resolve().parents[1] / "share/fleet/lib"
-    sys.path.insert(0, str(library))
-    try:
-        from inventory import InventoryError, load_inventory, parse_yaml_subset, validate
-    finally:
-        sys.path.pop(0)
     if target is None:
         data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
         fleet_dir = Path(os.environ.get("FLEET_DIR") or data_home / "fleet")
         target = Path(os.environ.get("FLEET_YML") or fleet_dir / "fleet.yml")
+
+    inventory_mod = None
+    for candidate in (
+        Path(os.environ.get("FLEET_DIR") or home / ".local/share/fleet") / "lib",
+        Path(__file__).resolve().parents[1] / "share/fleet/lib",
+    ):
+        if (candidate / "inventory.py").is_file():
+            sys.path.insert(0, str(candidate))
+            try:
+                import inventory as inventory_mod
+            finally:
+                sys.path.pop(0)
+            break
+
     if if_master:
-        try:
-            masters = load_inventory(str(target)).get("masters") or []
-        except InventoryError:
-            return
+        if inventory_mod is not None:
+            try:
+                masters = inventory_mod.load_inventory(str(target)).get("masters") or []
+            except inventory_mod.InventoryError:
+                return
+        else:
+            try:
+                masters = _fallback_parse_fleet(target.read_text(encoding="utf-8")).get("masters") or []
+            except (OSError, UnicodeError):
+                return
         hostname = (os.environ.get("FLEET_HOSTNAME") or socket.gethostname()).split(".")[0].lower()
         if hostname not in masters:
             return
     with locked(home):
         content = read_secret(FLEET_INVENTORY_REF, "--document")
         try:
-            problems = validate(parse_yaml_subset(content.decode("utf-8")))
+            decoded = content.decode("utf-8")
+            if inventory_mod is not None:
+                problems = inventory_mod.validate(inventory_mod.parse_yaml_subset(decoded))
+            else:
+                parsed = _fallback_parse_fleet(decoded)
+                problems = [] if parsed["hosts"] else ["no hosts defined"]
         except ValueError:
             raise ConfigError("Invalid Fleet inventory; existing file was preserved") from None
         if problems:

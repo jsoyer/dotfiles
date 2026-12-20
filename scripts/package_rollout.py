@@ -51,11 +51,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "dot_local/share/fleet/lib"))
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "dot_local/bin"))
-import inventory  # noqa: E402
+import _fleet_compat as inventory  # noqa: E402
+import _fleet_compat as schema  # noqa: E402
 import package_layers as layers  # noqa: E402
-import schema  # noqa: E402
 
 HOST_COLUMNS = (
     "hostname",

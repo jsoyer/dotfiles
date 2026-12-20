@@ -19,7 +19,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / ".chezmoiscripts/03-configure"
 CONSUMERS = {
     "generate-secrets": "run_after_generate-secrets.sh.tmpl",
-    "install-fleet-agent": "run_after_install-fleet-agent.sh.tmpl",
 }
 SECRET_TOKEN = "ops_SUPERSECRETTOKENVALUE123"
 MARKER_RE = re.compile(r"^# .*secret backend state: ([0-9a-f]{64})$", re.M)

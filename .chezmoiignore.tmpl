@@ -203,6 +203,16 @@ Library/
 .local/share/livesync-cli
 .local/share/livesync-cli/**
 
+# ── Fleet : extracted to jsoyer/homelab/fleet/ (HLAB-7) ──
+# Ignore so existing hosts keep ~/.local/bin/fleet*, ~/.local/share/fleet,
+# systemd user units and macOS LaunchAgent untouched on chezmoi apply.
+.local/bin/fleet
+.local/bin/fleet-pikvm-up
+.local/share/fleet
+.local/share/fleet/**
+.config/systemd/user/fleet-*
+Library/LaunchAgents/com.jsoyer.fleet-pull.plist
+
 # ── ~/.claude runtime / ephemeral state (never belongs in dotfiles) ──
 .claude/cache
 .claude/paste-cache

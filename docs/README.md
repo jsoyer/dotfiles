@@ -19,7 +19,7 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 - **[SECRETS.md](SECRETS.md)** — 1Password vaults, Connect, and `secret-read` unattended access
 - **[MISE.md](MISE.md)** — `mise` installation, managed tool templates, and update workflows
 - **[MCP_SERVERS.md](MCP_SERVERS.md)** — Tailnet MCP servers registered across agents via `mcp-add`
-- **[FLEET.md](FLEET.md)** — `fleet` tailnet updater (Linux hosts, appliances, workstations, pull mode, invariants in [`../INVARIANTS.md`](../INVARIANTS.md))
+- **Fleet** — Migrated to `jsoyer/homelab` (`fleet/docs/FLEET.md`, `fleet/install.sh`, HLAB-7)
 - **[PROXMOX_MCP.md](PROXMOX_MCP.md)** — Tailnet Proxmox MCP server: add it to every agent of a host with `proxmox-mcp-add`
 - **Paseo CT bootstrap & adoption** — Migrated to `jsoyer/homelab` (`paseo/ct-bootstrap.md`, `paseo/ct-adoption.md`, `paseo/bin/paseo-ct-new`, `paseo/bin/bootstrap-paseo-ct.sh`, HLAB-7)
 
