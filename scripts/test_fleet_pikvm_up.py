@@ -39,6 +39,9 @@ class Units(unittest.TestCase):
         for text in (self.svc, self.timer):
             self.assertNotRegex(text, r"(?i)token=|password=|op://")
 
+    def test_service_omits_private_tmp_for_user_unit_openssh_compat(self):
+        self.assertNotIn("PrivateTmp=yes", self.svc)
+
     @unittest.skipUnless(
         shutil.which("systemd-analyze"), "systemd-analyze not available"
     )

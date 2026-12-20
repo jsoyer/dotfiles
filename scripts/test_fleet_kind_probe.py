@@ -42,12 +42,26 @@ class KindProbeTest(unittest.TestCase):
             ("opnsense", 443),
             ("pikvm", 443),
             ("omv", 80),
+            ("chezmoi-macos", 22),
+            ("windows", 22),
         ):
             rec = Recorder(True)
             status, detail = inv.kind_probe(kind, "box", peers(), rec)
             self.assertEqual(status, "reachable")
             self.assertIn(NOTE, detail)
             self.assertEqual(rec.calls, [("100.64.0.7", port, 3)])
+
+    def test_windows_falls_back_to_rdp_when_ssh_closed(self):
+        tried = []
+
+        def connect(addr, port, timeout):
+            tried.append(port)
+            return port == 3389
+
+        status, detail = inv.kind_probe("windows", "box", peers(), connect)
+        self.assertEqual(status, "reachable")
+        self.assertIn("tcp 3389 open", detail)
+        self.assertEqual(tried, [22, 3389])
 
     def test_unreachable(self):
         status, detail = inv.kind_probe("omv", "box", peers(), Recorder(False))
