@@ -3,7 +3,7 @@
 How unattended reads of 1Password work on every host, and how to operate them.
 Item and field checklist: kept in the private notes repo. Generated
 files (shell secrets, agent-alert, SSH config): [GENERATED_CONFIG.md](GENERATED_CONFIG.md).
-Fleet consumers: [FLEET.md](FLEET.md). Host names below are placeholders
+Fleet consumers: `jsoyer/homelab` (`fleet/docs/FLEET.md`). Host names below are placeholders
 (`<host>`, `<connect-host>`); the real ones live in each host's chezmoi data.
 
 ## Fleet inventory document
@@ -256,4 +256,4 @@ Order matters; do not skip the canary.
    `Private` copies of the machine items (`Telegram`, `Fleet`, machine fields of
    `Shell Secrets`) and verify in the journal that no host still reads `Private` for them.
 8. Windows: rebuild the `TELEGRAM_TOKEN_FILE` from `op://Infra/Telegram/bot-token` if the
-   token rotates (procedure in [FLEET.md](FLEET.md)).
+   token rotates (procedure in `jsoyer/homelab` `fleet/docs/FLEET.md`).
