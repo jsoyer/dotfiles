@@ -33,7 +33,6 @@ LAYERED = ["install-layered-linux", "install-layered-alpine", "install-layered-f
 
 # Handled by their own self-healing design (exit 0 everywhere, run_after_ + stamp).
 EXEMPT = {
-    "run_after_install-fleet-agent.sh.tmpl",
     "run_after_generate-secrets.sh.tmpl",
 }
 

@@ -227,26 +227,6 @@ class TestVaultRules(RuleCase):
                 check_lines(rule, allowed, ["op://" + "Private/X/y"]), [], allowed
             )
 
-    def test_private_guard_mutation_on_fleet_yml(self):
-        """Re-introducing the Telegram token ref in fleet.yml must turn the guard red."""
-        label = "dot_local/share/fleet/fleet.example.yml"
-        real = os.path.join(REPO, label)
-        rule = RULES["private-vault"]
-        self.assertEqual(scan_file(rule, real, label), [])
-        with open(real, "r", encoding="utf-8") as handle:
-            original = handle.read()
-        mutated = write_temp(
-            self,
-            original.rstrip("\n")
-            + "\n  token_ref: op://"
-            + "Private/Telegram/bot-token\n",
-        )
-        found = scan_file(rule, mutated, label)
-        self.assertEqual(len(found), 1)
-        self.assertTrue(found[0].startswith(label + ":"), found)
-        self.assertIn(rule.name, found[0])
-        self.assertNotIn("Telegram", found[0])
-
 
 class TestTokenFormats(RuleCase):
     def test_no_secret_formats_in_repo(self):

@@ -94,6 +94,17 @@ class FakeSecretRead:
         config.write_text('OP_CLOUD_MODE="%s"\n' % mode)
 
 
+SAMPLE_FLEET_YML = (
+    b"masters: [sample-controller]\n"
+    b"hosts:\n"
+    b"  sample-worker:\n"
+    b"    tailnet_name: sample-worker\n"
+    b"    site: dijon\n"
+    b"    kind: chezmoi-linux\n"
+    b"    critical: false\n"
+)
+
+
 @unittest.skipUnless(os.name == "posix", "Unix file permissions required")
 class GeneratedFleet(FakeSecretRead, unittest.TestCase):
     def test_private_inventory_preserves_original_bytes_and_retains_previous_on_error(self):
@@ -102,7 +113,7 @@ class GeneratedFleet(FakeSecretRead, unittest.TestCase):
             home = Path(directory) / "home"
             output = home / ".local/share/fleet/fleet.yml"
             ref = generated.FLEET_INVENTORY_REF
-            content = (ROOT / "dot_local/share/fleet/fleet.example.yml").read_bytes()
+            content = SAMPLE_FLEET_YML
             self.serve(ref, content)
             with patch.dict(os.environ, {"XDG_DATA_HOME": "", "FLEET_DIR": "", "FLEET_YML": ""}):
                 generated.generate_fleet(home)
@@ -125,7 +136,7 @@ class GeneratedFleet(FakeSecretRead, unittest.TestCase):
             home = Path(directory) / "home"
             output = home / "fleet.yml"
             ref = generated.FLEET_INVENTORY_REF
-            original = (ROOT / "dot_local/share/fleet/fleet.example.yml").read_bytes()
+            original = SAMPLE_FLEET_YML
             updated = original + b"# reload\n"
             self.serve(ref, updated)
             with patch.dict(os.environ, {"FLEET_HOSTNAME": "sample-controller"}):

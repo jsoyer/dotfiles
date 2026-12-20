@@ -55,7 +55,7 @@ Unblock-File .\bootstrap.ps1
 
 Run `chezmoi-autoupdate` to bring managed files up to date. For a system and package upgrade, run `sysup`. The older `cmupgrade` command delegates to it. [Maintenance guide](docs/MAINTENANCE.md)
 
-For multiple machines, `fleet` uses an inventory to select hosts, check their status and coordinate updates. A standalone install needs no fleet enrollment. [Fleet guide](docs/FLEET.md)
+For multiple machines, `fleet` (maintained in `jsoyer/homelab` under `fleet/docs/FLEET.md`) uses an inventory to select hosts, check their status and coordinate updates. A standalone install needs no fleet enrollment.
 
 ## Where to go next
 

@@ -100,10 +100,63 @@ def load_secret_read():
     return None
 
 
+def _fallback_load_inventory(path):
+    """Minimal fleet.yml hosts parser used when homelab/fleet/lib/inventory.py is absent."""
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    hosts = {}
+    in_hosts = False
+    cur_alias = ""
+    cur_list_key = ""
+    for raw in lines:
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line.strip()
+        if indent == 0:
+            in_hosts = content == "hosts:"
+            cur_alias = ""
+            cur_list_key = ""
+            continue
+        if not in_hosts:
+            continue
+        if indent == 2 and content.endswith(":"):
+            cur_alias = content[:-1].strip()
+            hosts[cur_alias] = {}
+            cur_list_key = ""
+        elif indent == 4 and cur_alias and ":" in content:
+            key, val = content.split(":", 1)
+            key, val = key.strip(), val.strip()
+            if val == "":
+                hosts[cur_alias][key] = []
+                cur_list_key = key
+            elif val.startswith("[") and val.endswith("]"):
+                inner = val[1:-1].strip()
+                hosts[cur_alias][key] = [] if not inner else [
+                    x.strip().strip("'\"") for x in inner.split(",") if x.strip()
+                ]
+                cur_list_key = ""
+            else:
+                hosts[cur_alias][key] = val.strip("'\"")
+                cur_list_key = ""
+        elif indent >= 4 and cur_alias and cur_list_key and content.startswith("- "):
+            hosts[cur_alias][cur_list_key].append(content[2:].strip().strip("'\""))
+    if not hosts:
+        raise ValueError(f"{path}: no hosts defined")
+    return {"hosts": hosts}
+
+
 def load_inventory(path):
-    sys.path.insert(0, os.path.join(FLEET_DIR, "lib"))
-    import inventory  # noqa: E402
-    return inventory.load_inventory(path)
+    lib_dir = os.path.join(FLEET_DIR, "lib")
+    if os.path.isfile(os.path.join(lib_dir, "inventory.py")):
+        sys.path.insert(0, lib_dir)
+        try:
+            import inventory  # noqa: E402
+            return inventory.load_inventory(path)
+        finally:
+            sys.path.pop(0)
+    return _fallback_load_inventory(path)
 
 
 def select_hosts(data, wanted, use_all):

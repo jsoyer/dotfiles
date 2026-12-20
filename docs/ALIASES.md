@@ -19,7 +19,7 @@ Complete reference of all aliases and functions across Zsh, Bash, Fish, and Nush
 | **Editor** | `cat` | `bat` | All | Syntax-highlighted cat |
 | **HTTP** | `http` | `xh` | All | Modern curl replacement |
 | **Fleet** | `fup` | `fleet up` | Z/B | Update the whole fleet (extra flags pass through: `fup --dry-run`, `fup -l site=dijon`) |
-| **Fleet** | `fleet` | `~/.local/bin/fleet` | All | Fleet updates CLI (`ping`, `check`, `up`, `reboot --pending`, `report`, `hold`...); see [FLEET.md](FLEET.md) |
+| **Fleet** | `fleet` | `~/.local/bin/fleet` | All | Fleet updates CLI (`ping`, `check`, `up`, `reboot --pending`, `report`, `hold`...); see `jsoyer/homelab` (`fleet/docs/FLEET.md`) |
 
 ---
 
@@ -302,7 +302,7 @@ fleet report --last      # last run report
 ```
 
 Full reference (commands, selectors, statuses, key revocation, manual procedure):
-[FLEET.md](FLEET.md).
+`jsoyer/homelab` (`fleet/docs/FLEET.md`).
 
 ### `update-ai` — Update CLI AI Tools
 
