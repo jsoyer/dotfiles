@@ -61,11 +61,9 @@ jobs:
       - name: omp and herdr use official one-liners
         run: python3 scripts/test_omp_herdr_scope.py
 
-      - name: Host tool scripts (agent retirement, Paseo, Proxmox, sysup, misew)
+      - name: Host tool scripts (Paseo, Proxmox, sysup, misew)
         run: |
-          python3 scripts/test_retire_agent_stacks.py
           python3 scripts/test_nuke.py
-          python3 scripts/test_cursor_uninstall.py
           python3 scripts/test_t3_paseo.py
           python3 scripts/test_sshkeys.py
           python3 scripts/test_agent_alert.py
@@ -74,21 +72,11 @@ jobs:
           python3 scripts/test_connect_enroll.py
           python3 scripts/test_op_backend.py
           python3 scripts/test_pct_tools.py
-          python3 scripts/test_bootstrap_paseo_ct.py
-          python3 scripts/test_paseo_ct_new.py
           python3 scripts/test_paseo_setup.py
           python3 scripts/test_paseo_npm_global.py
           python3 scripts/test_agents_update_smoke.py
           python3 scripts/test_agents_update_launcher.py
           python3 scripts/test_obsidian_update.py
-          python3 scripts/test_livesync_update.py
-          python3 scripts/test_livesync_settings.py
-          python3 scripts/test_livesync_cli.py
-          python3 scripts/test_livesync_daemon.py
-          python3 scripts/test_livesync_setup_partial.py
-          python3 scripts/test_vault_git_backup.py
-          python3 scripts/test_livesync_chezmoi.py
-          python3 scripts/test_livesync_plugin_watch.py
           python3 scripts/test_agent_host_setup.py
           python3 scripts/test_zprofile_path.py
           python3 scripts/test_sysup_os_check.py
@@ -153,11 +141,6 @@ jobs:
             override_tmux  = false
             override_git   = false
             override_wm    = false
-          [data.livesync]
-            deny  = false
-            build = true
-            push_to = []
-            vaults = []
           EOF
           ERRORS=0
           while IFS= read -r f; do

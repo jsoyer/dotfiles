@@ -10,7 +10,7 @@ These scripts automate the bootstrap process across multiple platforms. They han
 
 ### bootstrap-paseo-ct.sh
 
-Day-1 bootstrap of a Paseo LXC container (Debian/Ubuntu), non-interactive, with a machine-readable `BOOTSTRAP_RESULT` line. See [`docs/PASEO_CT_BOOTSTRAP.md`](../docs/PASEO_CT_BOOTSTRAP.md).
+Migrated to `jsoyer/homelab` (`paseo/bin/bootstrap-paseo-ct.sh` and `paseo/ct-bootstrap.md`, HLAB-7).
 
 ### bootstrap.sh
 

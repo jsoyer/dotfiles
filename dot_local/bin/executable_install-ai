@@ -274,7 +274,7 @@ do_status() {
 
 case "$ONLY" in
   cursor|cursor-agent|orca|happy)
-    die "$ONLY is retired (2026-12-02): install-ai no longer installs it (see retire-agent-stacks)." ;;
+    die "$ONLY is retired (2026-12-02): install-ai no longer installs it." ;;
 esac
 
 OPT_OUT_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/install-ai/opt-out"

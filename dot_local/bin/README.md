@@ -1588,7 +1588,7 @@ Native `pacman` wrapper that tracks package layers and machine-local manifest sy
 Create a Paseo container (Proxmox LXC) end to end from any tailnet machine: `pct create`, day 0
 (`pct-bootstrap`), a one-time Tailscale key, day 1 (`scripts/bootstrap-paseo-ct.sh`). Runs locally when
 `pct` exists, else over SSH (`--pve <host>`). Idempotent by name; the key travels on stdin only.
-See [docs/PASEO_CT_BOOTSTRAP.md](../../docs/PASEO_CT_BOOTSTRAP.md).
+Migrated to `jsoyer/homelab` (`paseo/bin/paseo-ct-new`, `paseo/ct-bootstrap.md`, HLAB-7).
 
 ```bash
 paseo-ct-new paseo-claude-1 --flavor claude --pve pve1 --ssh-key ~/.ssh/id_ed25519.pub [--dry-run]
