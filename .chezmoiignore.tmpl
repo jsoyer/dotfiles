@@ -194,19 +194,14 @@ Library/
 .config/secret-read/
 {{- end }}
 
-{{/* Self-hosted LiveSync CLI: nothing on Windows; macOS keeps the CLI and livesync-update
-     (builds the workstation payload) but gets no Linux systemd units nor vault-git-backup */}}
-{{- if eq .chezmoi.os "windows" }}
+# ── Self-hosted LiveSync CLI & vault-git-backup : extracted to jsoyer/homelab/livesync/ ──
+# Ignore so existing hosts keep ~/.local/bin/livesync*, vault-git-backup and
+# ~/.local/share/livesync-cli untouched on chezmoi apply.
 .local/bin/livesync
 .local/bin/livesync-*
 .local/bin/vault-git-backup
 .local/share/livesync-cli
-{{- else if ne .chezmoi.os "linux" }}
-.local/bin/vault-git-backup
-.local/share/livesync-cli/*.service
-.local/share/livesync-cli/*.timer
-.local/share/livesync-cli/*.path
-{{- end }}
+.local/share/livesync-cli/**
 
 # ── ~/.claude runtime / ephemeral state (never belongs in dotfiles) ──
 .claude/cache

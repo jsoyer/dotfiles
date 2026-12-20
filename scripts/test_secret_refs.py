@@ -49,7 +49,6 @@ PRIVATE_ALLOW = frozenset(
         "dot_local/bin/executable_secret-read",
         "dot_shell_common/aliases.sh",
         "scripts/test_generated_config.py",
-        "scripts/test_livesync_settings.py",
         "scripts/test_secret_read.py",
         "scripts/test_secret_refs.py",
     )
