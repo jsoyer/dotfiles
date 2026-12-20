@@ -14,7 +14,8 @@ Environment="PATH=%h/.local/bin:%h/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local
 # or the 1Password session for `op read`. The leading "-" makes a missing file harmless.
 EnvironmentFile=-%h/.config/fleet/env
 NoNewPrivileges=yes
-PrivateTmp=yes
+# Omit PrivateTmp on user units: on Debian 13 it enters a user namespace where
+# UID 0 is unmapped (nobody), causing OpenSSH system config ownership checks to fail.
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=fleet-pikvm-up

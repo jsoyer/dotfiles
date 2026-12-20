@@ -460,9 +460,16 @@ def online_state(
 
 
 # ------------------------------------------------- agent-less kind probe
-# Secret-free, read-only: Tailscale state + one short TCP connect to the kind's
-# well-known service port. It says nothing about pending updates.
-KIND_PROBE_PORTS = {"homeassistant": 8123, "opnsense": 443, "pikvm": 443, "omv": 80}
+# Secret-free, read-only: Tailscale state + short TCP connect to the kind's
+# well-known service port(s). It says nothing about pending updates.
+KIND_PROBE_PORTS = {
+    "homeassistant": (8123,),
+    "opnsense": (443,),
+    "pikvm": (443,),
+    "omv": (80,),
+    "chezmoi-macos": (22,),
+    "windows": (22, 3389, 445),
+}
 PROBE_TIMEOUT = 3
 PROBE_NOTE = "no update info: agent-less kind"
 
@@ -488,18 +495,21 @@ def kind_probe(
     connect: Any = tcp_connect,
 ) -> Tuple[str, str]:
     """-> (status, detail) for a host whose kind has no agent."""
-    port = KIND_PROBE_PORTS.get(kind)
-    if port is None:
+    raw_ports = KIND_PROBE_PORTS.get(kind)
+    if raw_ports is None:
         return "unsupported", "no agent for kind %s yet" % kind
+    ports = (raw_ports,) if isinstance(raw_ports, int) else tuple(raw_ports)
     state, seen = peer_state(tailnet_name, peers)
     if state == "offline":
         return "offline", "last seen %s (%s)" % (seen or "-", PROBE_NOTE)
     if state == "absent":
         return "unreachable", "not in tailscale status (%s)" % PROBE_NOTE
     addr = tailnet_name if state == "unknown" else _probe_addr(tailnet_name, peers or {})
-    if connect(addr, port, PROBE_TIMEOUT):
-        return "reachable", "tcp %d open (%s)" % (port, PROBE_NOTE)
-    return "unreachable", "tcp %d closed or timed out (%s)" % (port, PROBE_NOTE)
+    for port in ports:
+        if connect(addr, port, PROBE_TIMEOUT):
+            return "reachable", "tcp %d open (%s)" % (port, PROBE_NOTE)
+    ports_label = "/".join(str(p) for p in ports)
+    return "unreachable", "tcp %s closed or timed out (%s)" % (ports_label, PROBE_NOTE)
 
 
 # ---------------------------------------------------------------- agent output
