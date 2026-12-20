@@ -11,8 +11,7 @@
 #                                   --mode daemon) + vault-git-backup@* timers; updates
 #                                   go through livesync-update
 #
-# Orca, cursor-worker and Happy are retired (2026-12-02): retire-agent-stacks
-# removes them, and agentsvc refuses them as targets.
+# Orca, cursor-worker and Happy were retired (2026-12-02): agentsvc refuses them as targets.
 #
 # Installing stays manual and explicit (moshi-setup / t3-setup / paseo-setup):
 # agentsvc only observes and drives what is already in place. No `enable` here.
@@ -38,7 +37,7 @@ usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; }
 
 case "$TARGET" in
   moshi|herdr|t3|paseo|livesync|all) : ;;
-  orca|cursor|happy) die "${TARGET} is retired (2026-12-02): remove leftovers with retire-agent-stacks" ;;
+  orca|cursor|happy) die "${TARGET} is retired (2026-12-02)" ;;
   *) die "Unknown target: ${TARGET} (moshi|herdr|t3|paseo|livesync|all)" ;;
 esac
 

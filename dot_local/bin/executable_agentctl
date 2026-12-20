@@ -21,8 +21,7 @@ Actions:
 
 Tools: t3, paseo, moshi, herdr
 
-Retired (2026-12-02): orca, happy, cursor. Only `uninstall` and `purge` still
-accept them; retire-agent-stacks removes them automatically.
+Retired (2026-12-02): orca, happy, cursor (uninstallers purged in HLAB-7).
 
 Install and configure are intentionally separate. `agentctl configure` refuses
 to proceed when the tool's executable is missing. Existing native commands such
@@ -42,8 +41,7 @@ TOOL="$1"; shift
 case "$TOOL" in
   t3|paseo|moshi|herdr) ;;
   orca|happy|cursor)
-    [[ "$ACTION" == uninstall || "$ACTION" == purge ]] \
-      || die "$TOOL is retired (2026-12-02): only 'agentctl uninstall $TOOL' is available (or run retire-agent-stacks)." ;;
+    die "$TOOL is retired (2026-12-02) and its uninstaller has been removed." ;;
   *) die "unknown tool '$TOOL' (see agentctl --help)" ;;
 esac
 
@@ -107,9 +105,6 @@ case "$ACTION" in
     case "$TOOL" in
       t3)     have t3-uninstall; exec t3-uninstall "${EXTRA[@]}" "$@" ;;
       paseo)  have paseo-uninstall; exec paseo-uninstall "${EXTRA[@]}" "$@" ;;
-      orca)   have orca-uninstall; exec orca-uninstall "${EXTRA[@]}" "$@" ;;
-      happy)  have happy-uninstall; exec sudo "$(command -v happy-uninstall)" --user "$(id -un)" "${EXTRA[@]}" "$@" ;;
-      cursor) have cursor-uninstall; exec cursor-uninstall "${EXTRA[@]}" "$@" ;;
       moshi)  have moshi-uninstall; exec moshi-uninstall "${EXTRA[@]}" "$@" ;;
       herdr)  have herdr-uninstall; exec herdr-uninstall "${EXTRA[@]}" "$@" ;;
     esac ;;

@@ -270,9 +270,7 @@ bin/**
 # ── Agent stacks (moshi / t3 / paseo) : Linux only ──
 # herdr is the exception: scripts deploy on every Unix host (binary via
 # Homebrew on macOS, herdr.dev one-liner on Linux). Ignore = do not re-apply.
-# cursor / orca / happy are retired (2026-12-02): only their uninstallers ship.
-# The three uninstallers deploy on every Unix host (retire-agent-stacks runs
-# them; it only calls happy-uninstall on Linux).
+# cursor / orca / happy were retired on 2026-12-02 and their uninstallers were purged (HLAB-7).
 {{ if ne .chezmoi.os "linux" }}
 .config/systemd
 .local/bin/agent-host-setup
