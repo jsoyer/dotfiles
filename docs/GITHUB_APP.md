@@ -35,8 +35,9 @@ Both scripts are deployed by chezmoi on **containers and servers only** (`packag
    owner) and pick the repositories. A repository outside that list stays unreachable.
 3. Store the App ID and the key in the 1Password `Infra` vault. GitHub accepts several
    private keys per App: use one per machine so one compromised host can be revoked alone.
-4. On a machine, provide `GH_APP_ID` in the environment and the key as
-   `~/.config/gh-app/key.pem` (mode 0600), then opt in:
+4. On a machine, provide the App ID (the `GH_APP_ID` environment variable, or a one-line
+   `~/.config/gh-app/app-id` file, which non-interactive agent shells find without any
+   profile) and the key as `~/.config/gh-app/key.pem` (mode 0600), then opt in:
 
 ```bash
 git config --global credential.https://github.com.useHttpPath true

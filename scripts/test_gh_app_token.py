@@ -116,6 +116,30 @@ class GhAppTokenTest(unittest.TestCase):
         env = dict(self.env, GH_APP_KEY_FILE=str(self.tmp / "missing.pem"))
         self.assertNotEqual(self.run_tool(TOKEN_BIN, "jsoyer", env=env).returncode, 0)
 
+    def test_app_id_falls_back_to_file_and_environment_wins(self):
+        env = {k: v for k, v in self.env.items() if k != "GH_APP_ID"}
+        cfg = self.home / ".config" / "gh-app"
+        cfg.mkdir(parents=True)
+        (cfg / "app-id").write_text("6324663\n")
+        out = self.run_tool(TOKEN_BIN, "--print-jwt", env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        payload = out.stdout.strip().split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(payload))["iss"], "6324663")
+        out = self.run_tool(TOKEN_BIN, "--print-jwt")  # env GH_APP_ID=12345 wins
+        payload = out.stdout.strip().split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(payload))["iss"], "12345")
+
+    def test_garbage_app_id_file_is_refused(self):
+        env = {k: v for k, v in self.env.items() if k != "GH_APP_ID"}
+        cfg = self.home / ".config" / "gh-app"
+        cfg.mkdir(parents=True)
+        (cfg / "app-id").write_text('1"; rm -rf /\n')
+        out = self.run_tool(TOKEN_BIN, "--print-jwt", env=env)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("alphanumeric", out.stderr)
+
     def make_helper_dir(self):
         d = self.tmp / "helper"
         d.mkdir()
