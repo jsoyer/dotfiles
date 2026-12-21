@@ -37,14 +37,20 @@ Both scripts are deployed by chezmoi on **containers and servers only** (`packag
    private keys per App: use one per machine so one compromised host can be revoked alone.
 4. On a machine, provide the App ID (the `GH_APP_ID` environment variable, or a one-line
    `~/.config/gh-app/app-id` file, which non-interactive agent shells find without any
-   profile) and the key as `~/.config/gh-app/key.pem` (mode 0600), then opt in:
+   profile) and the key as `~/.config/gh-app/key.pem` (mode 0600). On a CT or server profile
+   the managed `~/.gitconfig` already chains `git-credential-ghapp` before `gh auth
+   git-credential` (the helper prints nothing, and git falls through to `gh`, when no App
+   is configured), so there is nothing to opt into. Do not run `git config --global
+   credential...` on such a machine: it edits a chezmoi-managed file and `chezmoi-autoupdate`
+   then reports a target conflict. Check it:
 
 ```bash
-git config --global credential.https://github.com.useHttpPath true
-git config --global credential.https://github.com.helper '!git-credential-ghapp'
 gh-app-token <owner> | cut -c1-4        # ghs_
 git ls-remote https://github.com/<owner>/<repo> HEAD
 ```
+
+On a profile that does not get the managed helper (a client, a laptop), the regular `gh auth
+login` stays the way to authenticate git.
 
 For `gh` itself, use the `gh-app` wrapper: it picks the owner from `-R owner/repo`, else from
 the `origin` remote, and gives the token to that one command only (never exported, so the

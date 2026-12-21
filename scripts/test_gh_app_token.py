@@ -140,6 +140,14 @@ class GhAppTokenTest(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("alphanumeric", out.stderr)
 
+    def test_helper_is_silent_without_app_config_so_git_falls_through(self):
+        # The managed .gitconfig chains this helper before `gh auth git-credential`:
+        # without an App ID/key it must print nothing and exit 0 so git tries the next helper.
+        env = {k: v for k, v in self.env.items() if k not in ("GH_APP_ID", "GH_APP_KEY_FILE")}
+        out = self.run_tool(HELPER_BIN, "get", stdin="protocol=https\nhost=github.com\npath=jsoyer/x\n\n", env=env)
+        self.assertEqual(out.returncode, 0)
+        self.assertEqual(out.stdout, "")
+
     def make_helper_dir(self):
         d = self.tmp / "helper"
         d.mkdir()
