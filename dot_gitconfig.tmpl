@@ -123,9 +123,21 @@
 # block was omitted altogether and git failed with "Password authentication is
 # not supported" with no hint. Since the repo is public, only push breaks:
 # fetch and rebase work anonymously, masking the failure until the end.
+{{- /* CTs and servers: the GitHub App helper goes first. It prints nothing (exit 0) when no key or
+       App ID is configured or when the owner has no installation, so git falls through to the gh
+       helper below. useHttpPath lets it see the owner. Same profile test as .chezmoiignore.tmpl. */}}
+{{- $ghappMp := index . "machine_profile" | default "" }}
+{{- $ghappPp := index . "package_profile" | default "" }}
+{{- $ghapp := or (eq $ghappPp "server") (hasSuffix "-server" $ghappMp) (hasSuffix "-container" $ghappMp) }}
 [credential "https://github.com"]
 	helper =
+{{- if $ghapp }}
+	helper = !{{ .chezmoi.homeDir }}/.local/bin/git-credential-ghapp
+{{- end }}
 	helper = !gh auth git-credential
+{{- if $ghapp }}
+	useHttpPath = true
+{{- end }}
 [credential "https://gist.github.com"]
 	helper =
 	helper = !gh auth git-credential
