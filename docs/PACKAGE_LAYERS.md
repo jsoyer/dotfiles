@@ -3,7 +3,7 @@
 ## State (2026-12-17)
 
 - Migration done: 18 registered hosts in `dot_private/package-machines.json`, none on
-  `legacy` (8 `personal`, 6 `server`, 3 `base`, 1 `professional`). Runbook:
+  `legacy` (8 `personal`, 9 `server`, 0 `base`, 1 `professional`). Runbook:
   [Package rollout](PACKAGE_ROLLOUT.md).
 - Legacy mode is still in the code (an unregistered host or one without
   `package_profile` selects `legacy`). The 26 compatibility manifests it reads are

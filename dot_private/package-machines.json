@@ -63,17 +63,17 @@
     },
     "omv-dijon": {
       "machine_profile": "rpi",
-      "package_profile": "base",
+      "package_profile": "server",
       "target_kind": "host"
     },
     "omv-garage": {
       "machine_profile": "rpi",
-      "package_profile": "base",
+      "package_profile": "server",
       "target_kind": "host"
     },
     "omv-nice": {
       "machine_profile": "rpi",
-      "package_profile": "base",
+      "package_profile": "server",
       "target_kind": "host"
     },
     "synapse": {
