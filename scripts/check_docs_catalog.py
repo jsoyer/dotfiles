@@ -30,6 +30,8 @@ EXEMPT_BIN_FILES = frozenset(
         "brew-bundle-classify.py",
         "package_layers.py",
         # Windows PowerShell counterparts of cataloged executable_* scripts
+        "gh-app-token.ps1",
+        "git-credential-ghapp.ps1",
         "package-plan.ps1",
         "scoopw.ps1",
         "sysup-os-check.ps1",

@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# gh-app-token: print a short-lived GitHub App installation token for one owner.
+#
+# Usage: gh-app-token <owner>      token valid ~1 h (cached, refreshed 5 min before expiry)
+#        gh-app-token --print-jwt  App JWT only (diagnostic, no network)
+#
+# Why: `gh auth login` OAuth tokens are capped (10 per user/app/scope set, oldest silently
+# revoked), which breaks large fleets. App installation tokens have no such cap: every
+# machine mints its own from the App private key.
+#
+# Config (environment, never sourced from a file):
+#   GH_APP_ID        App ID (required)
+#   GH_APP_KEY_FILE  private key PEM (default ~/.config/gh-app/key.pem, mode 0600)
+# The token is only written to ~/.cache/gh-app-token/<owner>.json (0600). Never commit it.
+# Needs bash 3.2+, openssl, curl and python3 (stdlib only), all present on a stock Mac.
+set -euo pipefail
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+die() { echo "gh-app-token: $*" >&2; exit 1; }
+
+: "${GH_APP_ID:?GH_APP_ID is not set}"
+key="${GH_APP_KEY_FILE:-$HOME/.config/gh-app/key.pem}"
+[ -r "$key" ] || die "private key not readable: $key"
+
+make_jwt() {
+  local now header payload sig
+  now=$(date +%s)
+  header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+  payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$GH_APP_ID" | b64url)
+  sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64url)
+  printf '%s.%s.%s' "$header" "$payload" "$sig"
+}
+
+if [ "${1:-}" = "--print-jwt" ]; then make_jwt; echo; exit 0; fi
+owner="${1:-}"; [ -n "$owner" ] || die "usage: gh-app-token <owner>"
+case "$owner" in *[!A-Za-z0-9._-]*) die "invalid owner: $owner";; esac
+
+cache_dir="$HOME/.cache/gh-app-token"; cache="$cache_dir/$owner.json"
+umask 077; mkdir -p "$cache_dir"
+
+# Reuse the cached token while more than 5 minutes remain.
+if [ -f "$cache" ]; then
+  tok=$(python3 - "$cache" <<'PY'
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+    if d["expires"] - time.time() > 300:
+        print(d["token"])
+except Exception:
+    pass
+PY
+)
+  if [ -n "$tok" ]; then printf '%s\n' "$tok"; exit 0; fi
+fi
+
+jwt=$(make_jwt)
+api() {
+  curl -fsS -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+}
+
+# The installation id is found from the owner name: nothing else to configure.
+inst=$(api https://api.github.com/app/installations | python3 -c '
+import json, sys
+owner = sys.argv[1].lower()
+for i in json.load(sys.stdin):
+    if i["account"]["login"].lower() == owner:
+        print(i["id"])
+        break
+' "$owner")
+[ -n "$inst" ] || die "the App is not installed on '$owner'"
+
+resp=$(api -X POST "https://api.github.com/app/installations/$inst/access_tokens")
+printf '%s' "$resp" | python3 -c '
+import calendar, json, sys, time
+d = json.load(sys.stdin)
+exp = calendar.timegm(time.strptime(d["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+json.dump({"token": d["token"], "expires": exp}, open(sys.argv[1], "w"))
+print(d["token"])
+' "$cache"

@@ -68,6 +68,7 @@ jobs:
           python3 scripts/test_sshkeys.py
           python3 scripts/test_agent_alert.py
           python3 scripts/test_secret_read.py
+          python3 scripts/test_gh_app_token.py
           python3 scripts/test_secret_refs.py
           python3 scripts/test_connect_enroll.py
           python3 scripts/test_op_backend.py

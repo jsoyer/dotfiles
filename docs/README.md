@@ -17,6 +17,7 @@ Reference index for understanding, operating, and extending this chezmoi dotfile
 - **[PACKAGE_MANIFEST_INVENTORY.md](PACKAGE_MANIFEST_INVENTORY.md)** — Inventory of tracked manifests in `dot_private/`
 - **[GENERATED_CONFIG.md](GENERATED_CONFIG.md)** — Ownership and atomic regeneration of SSH config and 1Password shell secrets
 - **[SECRETS.md](SECRETS.md)** — 1Password vaults, Connect, and `secret-read` unattended access
+- **[GITHUB_APP.md](GITHUB_APP.md)** — GitHub App access for every machine: `gh-app-token`, `git-credential-ghapp`, opt-in setup
 - **[MISE.md](MISE.md)** — `mise` installation, managed tool templates, and update workflows
 - **[MCP_SERVERS.md](MCP_SERVERS.md)** — Tailnet MCP servers registered across agents via `mcp-add`
 - **Fleet** — Migrated to `jsoyer/homelab` (`fleet/docs/FLEET.md`, `fleet/install.sh`, HLAB-7)
