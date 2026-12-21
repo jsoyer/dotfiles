@@ -8,8 +8,10 @@
 # revoked), which breaks large fleets. App installation tokens have no such cap: every
 # machine mints its own from the App private key.
 #
-# Config (environment, never sourced from a file):
-#   GH_APP_ID        App ID (required)
+# Config:
+#   GH_APP_ID        App ID (required). Falls back to the one-line file ~/.config/gh-app/app-id
+#                    (read as data, never sourced) so non-interactive agent shells find it
+#                    without any profile. The environment wins when both are set.
 #   GH_APP_KEY_FILE  private key PEM (default ~/.config/gh-app/key.pem, mode 0600)
 # The token is only written to ~/.cache/gh-app-token/<owner>.json (0600). Never commit it.
 # Needs bash 3.2+, openssl, curl and python3 (stdlib only), all present on a stock Mac.
@@ -18,7 +20,11 @@ set -euo pipefail
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 die() { echo "gh-app-token: $*" >&2; exit 1; }
 
-: "${GH_APP_ID:?GH_APP_ID is not set}"
+if [ -z "${GH_APP_ID:-}" ] && [ -r "$HOME/.config/gh-app/app-id" ]; then
+  GH_APP_ID=$(tr -d '[:space:]' < "$HOME/.config/gh-app/app-id")
+fi
+: "${GH_APP_ID:?GH_APP_ID is not set (environment or ~/.config/gh-app/app-id)}"
+case "$GH_APP_ID" in *[!0-9A-Za-z]*) die "GH_APP_ID must be alphanumeric" ;; esac
 key="${GH_APP_KEY_FILE:-$HOME/.config/gh-app/key.pem}"
 [ -r "$key" ] || die "private key not readable: $key"
 

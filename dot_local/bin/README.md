@@ -369,7 +369,7 @@ chezmoi-autoupdate --rollback  # Force rollback to previous commit
 
 ### gh-app-token
 
-Prints a short-lived (1 h, cached) GitHub App installation token for one owner, minted from the App private key (`GH_APP_ID`, `~/.config/gh-app/key.pem`). No cap on the number of machines, unlike `gh auth login` OAuth tokens. See [GITHUB_APP.md](../../docs/GITHUB_APP.md).
+Prints a short-lived (1 h, cached) GitHub App installation token for one owner, minted from the App private key (`GH_APP_ID` or `~/.config/gh-app/app-id`, `~/.config/gh-app/key.pem`). No cap on the number of machines, unlike `gh auth login` OAuth tokens. See [GITHUB_APP.md](../../docs/GITHUB_APP.md).
 
 ```bash
 gh-app-token <owner>        # token for a personal account or an organisation
