@@ -78,8 +78,14 @@ memory/
 .config/dotfiles/package-shell.ps1
 .local/bin/scoopw.ps1
 .local/bin/package-plan.ps1
-.local/bin/gh-app-token.ps1
-.local/bin/git-credential-ghapp.ps1
+{{- end }}
+
+{{/* GitHub App tools: only on CT and servers; clients keep the regular gh login */}}
+{{- $ghappMp := index . "machine_profile" | default "" }}
+{{- $ghappPp := index . "package_profile" | default "" }}
+{{- if not (or (eq $ghappPp "server") (hasSuffix "-server" $ghappMp) (hasSuffix "-container" $ghappMp)) }}
+.local/bin/gh-app-token
+.local/bin/git-credential-ghapp
 {{- end }}
 
 {{- if ne .chezmoi.os "darwin" }}

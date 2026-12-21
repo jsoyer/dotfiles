@@ -1,6 +1,6 @@
 # GitHub App access (`gh-app-token`)
 
-Short-lived GitHub access for every machine (laptops, PCs, containers) without `gh auth login`.
+Short-lived GitHub access for containers and servers without `gh auth login`.
 
 ## Why
 
@@ -20,9 +20,9 @@ for large organisations). `git clone` and `git push` do not use it.
 | `gh-app-token <owner>` | Prints an installation token for `<owner>` (cached, refreshed 5 minutes before expiry). `--print-jwt` prints the App JWT only. |
 | `git-credential-ghapp` | git credential helper: picks the token of the repository owner. Prints nothing for other hosts or owners, so git falls through to its next helper. |
 
-Windows uses the `.ps1` counterparts (PowerShell 7+, `RSA.ImportFromPem` is missing from
-Windows PowerShell 5.1). Both pairs are installed by chezmoi but **nothing enables them**:
-they are inert until a machine opts in.
+Both scripts are deployed by chezmoi on **containers and servers only** (`package_profile`
+`server`, or a machine profile ending in `-server` / `-container`); clients keep the regular
+`gh auth login`. Nothing enables them: they stay inert until a machine opts in.
 
 ## Setup
 
@@ -33,7 +33,7 @@ they are inert until a machine opts in.
 2. Install it on each owner (a personal account, an organisation: needs an organisation
    owner) and pick the repositories. A repository outside that list stays unreachable.
 3. Store the App ID and the key in the 1Password `Infra` vault. GitHub accepts several
-   private keys per App: use one per machine so a lost laptop can be revoked alone.
+   private keys per App: use one per machine so one compromised host can be revoked alone.
 4. On a machine, provide `GH_APP_ID` in the environment and the key as
    `~/.config/gh-app/key.pem` (mode 0600), then opt in:
 
@@ -43,8 +43,6 @@ git config --global credential.https://github.com.helper '!git-credential-ghapp'
 gh-app-token <owner> | cut -c1-4        # ghs_
 git ls-remote https://github.com/<owner>/<repo> HEAD
 ```
-
-On Windows the helper is `'!pwsh -NoProfile -File ~/.local/bin/git-credential-ghapp.ps1'`.
 
 For `gh` itself, use the token per command and never export it, so the keyring login stays
 authoritative (`scripts/test_github_token_guard.py`):
@@ -61,4 +59,3 @@ through `gh` appear as `<app-name>[bot]`.
 - A token covers a single owner: the helper asks for one per repository owner.
 - The private key is a plaintext secret on disk, like the files `secret-read` generates:
   mode 0600, never committed, one key per machine.
-- The Windows scripts are not covered by CI (no PowerShell in the Ubuntu runner).
