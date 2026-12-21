@@ -380,6 +380,15 @@ gh-app-token --print-jwt    # App JWT only, no network
 
 The matching git credential helper (opt-in, per machine, enabled with `git config`). It answers for `github.com` only and prints nothing otherwise, so git falls through to its next helper. Both scripts are deployed on containers and servers only (`package_profile` `server`, or a `-server` / `-container` machine profile); clients keep the regular `gh auth login`.
 
+### gh-app
+
+Runs `gh` with the GitHub App token of the repository owner (from `-R owner/repo`, else the `origin` remote). `gh` has no native App support, so the token is given to the child process only and never exported. Same deployment scope as `gh-app-token`.
+
+```bash
+gh-app pr create --fill
+gh-app -R noxys-eu/some-repo issue list
+```
+
 ### Configuration Validation
 
 **`chezmoi-validate`** (Pre-apply validation)

@@ -86,6 +86,7 @@ memory/
 {{- if not (or (eq $ghappPp "server") (hasSuffix "-server" $ghappMp) (hasSuffix "-container" $ghappMp)) }}
 .local/bin/gh-app-token
 .local/bin/git-credential-ghapp
+.local/bin/gh-app
 {{- end }}
 
 {{- if ne .chezmoi.os "darwin" }}

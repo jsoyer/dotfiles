@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN_BIN = ROOT / "dot_local/bin/executable_gh-app-token"
 HELPER_BIN = ROOT / "dot_local/bin/executable_git-credential-ghapp"
+WRAPPER_BIN = ROOT / "dot_local/bin/executable_gh-app"
 HAVE_OPENSSL = shutil.which("openssl") is not None
 
 FAKE_CURL = """#!/usr/bin/env bash
@@ -141,6 +142,52 @@ class GhAppTokenTest(unittest.TestCase):
         self.assertNotIn("BEGIN", text)
         self.assertNotIn("GITHUB_TOKEN", text)
         self.assertNotIn("GH_TOKEN", text)
+
+
+class GhAppWrapperTest(unittest.TestCase):
+    """gh-app: owner detection and token hand-off, with fake gh and gh-app-token."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="gh-app-wrapper-test."))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.dir = self.tmp / "bin"
+        self.dir.mkdir()
+        shutil.copy(str(WRAPPER_BIN), str(self.dir / "gh-app"))
+        (self.dir / "gh-app-token").write_text('#!/bin/sh\necho "token-for-$1"\n')
+        (self.dir / "gh").write_text(
+            '#!/bin/sh\necho "GH_TOKEN=$GH_TOKEN args=$*"\n')
+        for f in self.dir.iterdir():
+            f.chmod(0o755)
+        self.env = {"PATH": str(self.dir) + os.pathsep + os.environ["PATH"],
+                    "HOME": str(self.tmp)}
+
+    def run_wrapper(self, *args, cwd=None):
+        return subprocess.run([str(self.dir / "gh-app"), *args], capture_output=True,
+                              text=True, env=self.env, cwd=str(cwd or self.tmp))
+
+    def test_owner_from_repo_flag_forms(self):
+        for args in (["-R", "noxys-eu/x", "issue", "list"], ["--repo", "noxys-eu/x", "issue", "list"],
+                     ["issue", "list", "--repo=noxys-eu/x"]):
+            out = self.run_wrapper(*args)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertTrue(out.stdout.startswith("GH_TOKEN=token-for-noxys-eu args="), out.stdout)
+            self.assertIn("issue list", out.stdout)
+
+    def test_owner_from_origin_remote(self):
+        for url, owner in (("https://github.com/jsoyer/homelab", "jsoyer"),
+                           ("git@github.com:noxys-eu/y.git", "noxys-eu")):
+            repo = self.tmp / owner
+            repo.mkdir(exist_ok=True)
+            subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+            subprocess.run(["git", "remote", "add", "origin", url], cwd=str(repo), check=True)
+            out = self.run_wrapper("pr", "list", cwd=repo)
+            self.assertTrue(out.stdout.startswith("GH_TOKEN=token-for-%s " % owner), out.stdout)
+
+    def test_unknown_owner_is_refused_and_token_not_exported(self):
+        out = self.run_wrapper("pr", "list")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("-R owner/repo", out.stderr)
+        self.assertNotIn("export GH_TOKEN", WRAPPER_BIN.read_text())
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ for large organisations). `git clone` and `git push` do not use it.
 | Script | Role |
 |---|---|
 | `gh-app-token <owner>` | Prints an installation token for `<owner>` (cached, refreshed 5 minutes before expiry). `--print-jwt` prints the App JWT only. |
+| `gh-app [-R owner/repo] <gh args>` | Runs `gh` with the token of the repository owner. |
 | `git-credential-ghapp` | git credential helper: picks the token of the repository owner. Prints nothing for other hosts or owners, so git falls through to its next helper. |
 
 Both scripts are deployed by chezmoi on **containers and servers only** (`package_profile`
@@ -44,11 +45,13 @@ gh-app-token <owner> | cut -c1-4        # ghs_
 git ls-remote https://github.com/<owner>/<repo> HEAD
 ```
 
-For `gh` itself, use the token per command and never export it, so the keyring login stays
-authoritative (`scripts/test_github_token_guard.py`):
+For `gh` itself, use the `gh-app` wrapper: it picks the owner from `-R owner/repo`, else from
+the `origin` remote, and gives the token to that one command only (never exported, so the
+keyring login stays authoritative: `scripts/test_github_token_guard.py`):
 
 ```bash
-GH_TOKEN="$(gh-app-token <owner>)" gh pr create ...
+gh-app pr create --fill
+gh-app -R <owner>/<repo> issue list
 ```
 
 Commits keep the author from `user.name` / `user.email`. Pull requests and issues created

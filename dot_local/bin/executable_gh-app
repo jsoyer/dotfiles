@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# gh-app: run `gh` with the GitHub App installation token of the repository owner.
+#
+# Usage: gh-app [-R owner/repo | --repo owner/repo] <gh arguments...>
+#   gh-app pr create --fill
+#   gh-app -R noxys-eu/some-repo issue list
+#
+# `gh` has no native GitHub App support, so the token is passed to the child process only
+# (GH_TOKEN, never exported to your shell), which keeps the keyring login authoritative
+# everywhere else (see scripts/test_github_token_guard.py). The owner comes from -R/--repo,
+# else from the `origin` remote of the current directory. See docs/GITHUB_APP.md.
+# Needs bash 3.2+, gh and gh-app-token.
+set -euo pipefail
+
+die() { echo "gh-app: $*" >&2; exit 1; }
+
+owner=""
+i=1
+while [ "$i" -le "$#" ]; do
+  arg="${!i}"
+  case "$arg" in
+    -R|--repo)
+      i=$((i + 1))
+      [ "$i" -le "$#" ] || die "$arg needs a value"
+      repo="${!i}"; owner="${repo%%/*}";;
+    --repo=*) repo="${arg#--repo=}"; owner="${repo%%/*}";;
+  esac
+  i=$((i + 1))
+done
+
+if [ -z "$owner" ]; then
+  url=$(git remote get-url origin 2>/dev/null || true)
+  case "$url" in
+    https://github.com/*) rest="${url#https://github.com/}";;
+    git@github.com:*) rest="${url#git@github.com:}";;
+    ssh://git@github.com/*) rest="${url#ssh://git@github.com/}";;
+    *) rest="";;
+  esac
+  owner="${rest%%/*}"
+fi
+[ -n "$owner" ] || die "cannot find the repository owner: use -R owner/repo"
+
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$here/gh-app-token" ]; then tool="$here/gh-app-token"; else tool="$(command -v gh-app-token || true)"; fi
+[ -n "$tool" ] || die "gh-app-token not found"
+token=$("$tool" "$owner") || die "no App token for '$owner'"
+GH_TOKEN="$token" exec gh "$@"
