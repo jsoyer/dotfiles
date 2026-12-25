@@ -1,5 +1,5 @@
 {{- /* Global mise config: language toolchains, plus (Intel macOS) CLI tools.
-       Not deployed on servers / Windows; Debian / RPi get it with an empty [tools] (see .chezmoiignore.tmpl).
+       Not deployed on servers / Windows; Debian gets it with an empty [tools], 64-bit RPi with atuin only (see .chezmoiignore.tmpl).
        Global languages only where mise is the toolchain source: the work Mac
        (mac-pro) and Intel Macs (no Homebrew bottles). Personal Apple Silicon
        Macs get them from Homebrew, Linux desktops from the native package
@@ -38,6 +38,12 @@ ruby = "latest"
 # (27.x) has no macOS metadata yet and would fail, so bump "temurin-26" when
 # a newer series ships for macOS (check `mise lock --platform macos-x64`).
 java = ["lts", "temurin-26"]
+{{- end }}
+{{- if and (not $base) (eq $mp "rpi") (ne .chezmoi.arch "arm") }}
+# atuin: Debian's apt package is too old to open a history.db written by 18.13+
+# ("migration 20260224000100 was previously applied but is missing"). Upstream
+# ships no 32-bit ARM binary. run_after_remove-apt-atuin drops the apt copy.
+"aqua:atuinsh/atuin" = "latest"
 {{- end }}
 {{ if $intel }}
 # Intel macOS is Homebrew Tier 3: no bottles, brew would compile from source

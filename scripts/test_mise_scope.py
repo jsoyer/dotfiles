@@ -5,10 +5,13 @@ work Mac (mac-pro) and Intel macOS. Personal Apple Silicon Macs use Homebrew,
 Linux desktops the native package manager; they keep an empty [tools].
 """
 
+import os
 import shutil
 import json
 import subprocess
+import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,8 +144,11 @@ class RenderedGating(unittest.TestCase):
             "arch-server",
         ):
             with self.subTest(profile=profile):
+                # RPi takes atuin alone from mise (apt's is too old).
+                expected = {"aqua:atuinsh/atuin"} if profile == "rpi" else set()
                 self.assertEqual(
-                    tools_keys(render(MISE_CONFIG, profile, "linux", "arm64")), set()
+                    tools_keys(render(MISE_CONFIG, profile, "linux", "arm64")),
+                    expected,
                 )
                 self.assertIn(
                     "prune --yes", render(INSTALL_SCRIPT, profile, "linux", "arm64")
@@ -169,6 +175,79 @@ class RenderedGating(unittest.TestCase):
         self.assertIn(
             '"name": "mise"', (ROOT / "dot_private/Scoopfile.json").read_text()
         )
+
+
+REMOVE_APT_ATUIN = (
+    ROOT / ".chezmoiscripts/03-configure/run_after_remove-apt-atuin.sh.tmpl"
+)
+
+
+class AtuinOnRaspberryPi(unittest.TestCase):
+    """apt's atuin (18.6.1 on trixie) cannot open a history.db migrated by 18.13+."""
+
+    def test_no_rpi_apt_manifest_lists_atuin(self):
+        registry = json.loads((ROOT / "dot_private/package-machines.json").read_text())
+        # Aptfile_rpi itself is frozen byte for byte for unmigrated (legacy)
+        # machines (test_package_layers); the removal script covers them.
+        names = [
+            host
+            for host, data in registry["machines"].items()
+            if data["machine_profile"] == "rpi"
+        ]
+        for name in names:
+            path = ROOT / f"dot_private/Aptfile_{name}"
+            if path.exists():
+                with self.subTest(file=path.name):
+                    self.assertNotIn("atuin", path.read_text().split())
+
+    @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi not installed")
+    def test_no_mise_atuin_on_32_bit(self):
+        # upstream ships no armv7 binary
+        self.assertEqual(tools_keys(render(MISE_CONFIG, "rpi", "linux", "arm")), set())
+
+    @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi not installed")
+    def test_removal_script_renders_only_on_64_bit_rpi(self):
+        for profile, arch in [("rpi", "arm"), ("debian", "amd64")]:
+            with self.subTest(profile=profile, arch=arch):
+                out = render(REMOVE_APT_ATUIN, profile, "linux", arch)
+                self.assertEqual(out.strip(), "")
+
+    @unittest.skipUnless(shutil.which("chezmoi"), "chezmoi not installed")
+    def test_apt_atuin_removed_only_once_mise_provides_it(self):
+        # can-sudo is evaluated at render time; force it on hosts without sudo
+        with unittest.mock.patch.dict(os.environ, {"CHEZMOI_ASSUME_SUDO": "1"}):
+            script = render(REMOVE_APT_ATUIN, "rpi", "linux", "arm64")
+        for mise_has_atuin, installed, removed in [
+            (True, True, True),
+            (False, True, False),
+            (True, False, False),
+        ]:
+            with self.subTest(mise=mise_has_atuin, apt=installed):
+                with tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp)
+                    bindir = home / "bin"
+                    log = home / "sudo.log"
+                    fakes = {
+                        "mise": f"exit {0 if mise_has_atuin else 1}",
+                        "dpkg-query": "echo 'install ok installed'"
+                        if installed
+                        else "exit 1",
+                        "sudo": f'echo "$*" >>"{log}"',
+                    }
+                    bindir.mkdir()
+                    for name, body in fakes.items():
+                        (bindir / name).write_text(f"#!/bin/sh\n{body}\n")
+                        (bindir / name).chmod(0o755)
+                    res = subprocess.run(
+                        ["bash"],
+                        input=script,
+                        text=True,
+                        capture_output=True,
+                        env={"HOME": tmp, "PATH": f"{bindir}:/usr/bin:/bin"},
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    calls = log.read_text() if log.exists() else ""
+                    self.assertEqual("apt-get remove -y atuin" in calls, removed, calls)
 
 
 class LinuxbrewDefault(unittest.TestCase):
