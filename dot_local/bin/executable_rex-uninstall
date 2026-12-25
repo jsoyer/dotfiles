@@ -110,7 +110,9 @@ remove_binaries() {
         [[ -e "$f" || -L "$f" ]] || continue
         run $sudo_cmd rm -f "$f"
     done
-    [[ ! -L "$dir/rex-open" ]] || run $sudo_cmd rm -f "$dir/rex-open"
+    case "$(readlink "$dir/rex-open" 2>/dev/null)" in
+        rex|"$dir/rex") run $sudo_cmd rm -f "$dir/rex-open" ;;
+    esac
     for f in "$dir"/rex-net-*; do
         case "${f##*/}" in rex-net-tailscale|rex-net-pair|'rex-net-*') continue ;; esac
         warn "Left ${f}: not a helper shipped by Rex."
@@ -162,7 +164,8 @@ while IFS= read -r bin; do
 done <<< "$BINS"
 
 if [[ "$OS" == Darwin && -d "$APP" ]]; then
-    if grep -qi superlogical "$APP/Contents/Info.plist" 2>/dev/null; then
+    id="$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist" 2>/dev/null)" || id=""
+    if [[ "$id" == com.superlogical.rex ]]; then
         log "Removing ${APP} (quit Rex first if it is running)."
         run rm -rf "$APP"
     else

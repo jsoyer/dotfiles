@@ -12,7 +12,7 @@ SETUP = BIN / "executable_rex-setup"
 UNINSTALL = BIN / "executable_rex-uninstall"
 BASH = shutil.which("bash")
 TOOLS = ("bash sh cat chmod cp dirname grep head id ln mkdir mktemp rm rmdir sed tr "
-         "tail uname env touch awk").split()
+         "tail uname env touch awk readlink").split()
 FLAG = "--extra-listen tailnet://:7297"
 ADDRESS = "http://box.example.ts.net:7297"
 
@@ -69,6 +69,7 @@ cp "$FAKE_INSTALLER" "$out"''')
 [ -f "$u" ] || u="$PACKAGED"
 cmd() { cat "$u" "$HOME"/.config/systemd/user/rex.service.d/*.conf 2>/dev/null | sed -n 's/^ExecStart=\(..*\)/\1/p' | tail -n 1; }
 case "$*" in
+  *is-enabled*) echo "${ENABLED:-enabled}" ;;
   *"show -p FragmentPath"*) echo "$u" ;;
   *"show -p ExecStart"*) echo "{ path=rex ; argv[]=$(cmd) ; ignore_errors=no ; }" ;;
   *"show -p MainPID"*) if [ -f "$REX_PROC_DIR/4242/cmdline" ]; then echo 4242; else echo 0; fi ;;
@@ -93,6 +94,7 @@ exit 0''')
 JSON
   ;;
   status*) exit %d ;;
+  ip) echo 100.64.0.1 ;;
 esac''' % (extra, 0 if up else 1))
 
     def tool(self, name, body, where=None):
@@ -213,6 +215,41 @@ class LinuxSetup(Base):
     def test_port_held_by_someone_else(self):
         self.tool("ss", 'echo "LISTEN 0 128 0.0.0.0:7297 0.0.0.0:* users:((x,pid=7,fd=3))"')
         self.assertNotEqual(self.setup_rex().returncode, 0)
+
+    def test_no_user_manager_over_existing_server_fails(self):
+        self.ok(self.setup_rex("--allow-identified"))
+        self.tool("systemctl", "exit 1")
+        r = self.setup_rex("--no-allow-identified", "--no-install")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("NOT reconfigured", r.stderr)
+
+    def test_embedded_node_turned_off(self):
+        self.ok(self.setup_rex())
+        self.log.write_text("")
+        self.ok(self.setup_rex("--no-install"))
+        self.assertIn("rex server tailscale off", self.calls())
+        self.assertNotIn("restart", self.calls())
+
+    def test_listener_without_owner_info_keeps_sessions(self):
+        self.ok(self.setup_rex())
+        self.tool("ss", 'echo "LISTEN 0 128 100.64.0.1:7297 0.0.0.0:*"')
+        self.log.write_text("")
+        r = self.ok(self.setup_rex("--no-install"))
+        self.assertNotIn("restart", self.calls())
+        self.assertNotIn("server stop", self.calls())
+        self.assertEqual(r.returncode, 0)
+
+    def test_listener_on_lan_address_fails(self):
+        self.tool("ss", 'echo \'LISTEN 0 128 192.168.1.5:7297 0.0.0.0:* users:(("rex",pid=4242,fd=3))\'')
+        self.assertNotEqual(self.setup_rex().returncode, 0)
+
+    def test_update_keeps_disabled_service_and_linger(self):
+        self.ok(self.setup_rex("--user"))
+        self.tool("loginctl", 'echo "loginctl $*" >> "$LOG"; echo Linger=no')
+        self.log.write_text("")
+        self.ok(self.setup_rex("--update", ENABLED="disabled"))
+        self.assertIn("systemctl --user disable rex.service", self.calls())
+        self.assertIn("loginctl disable-linger tester", self.calls())
 
     def test_update_refused_from_inside_rex(self):
         self.ok(self.setup_rex("--user"))
@@ -384,6 +421,7 @@ class LinuxUninstall(Base):
         for name in ("rex-net-tailscale", "rex-net-pair", "rex-net-mine"):
             self.tool(name, "true", self.local_rex.parent)
         (self.local_rex.parent / "rex-open").symlink_to("rex")
+        self.tool("plutil", 'cat "$6"')
         for d in (".config/rex", ".local/state/rex"):
             (self.home / d).mkdir(parents=True)
         self.log.write_text("")
@@ -434,6 +472,7 @@ class MacOS(Base):
     def setUp(self):
         super().setUp()
         self.tool("sw_vers", "echo 15.1")
+        self.tool("plutil", 'case "$6" in */mnt/*) echo com.superlogical.rex ;; *) cat "$6" ;; esac')
         self.tool("hdiutil", '''echo "hdiutil $*" >> "$LOG"
 if [ "$1" = attach ]; then
   while [ $# -gt 0 ]; do [ "$1" = -mountpoint ] && mkdir -p "$2/Rex.app"; shift; done
@@ -490,6 +529,18 @@ fi''')
         plist = self.apps / "Rex.app/Contents/Info.plist"
         plist.parent.mkdir(parents=True)
         plist.write_text("com.superlogical.rex")
+
+    def test_wrong_bundle_identifier_not_installed(self):
+        self.tool("plutil", "echo org.other.rex")
+        self.assertNotEqual(self.setup_rex().returncode, 0)
+        self.assertFalse((self.apps / "Rex.app").exists())
+
+    def test_foreign_rex_open_kept(self):
+        self.tool("rex", REX, self.home / ".local/bin")
+        link = self.home / ".local/bin/rex-open"
+        link.symlink_to("/usr/bin/xdg-open")
+        self.ok(self.run_script(UNINSTALL, "-y"))
+        self.assertTrue(link.is_symlink())
 
     def test_uninstall_keeps_unknown_app(self):
         (self.apps / "Rex.app").mkdir()

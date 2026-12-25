@@ -196,6 +196,8 @@ case "$(uname -s)" in
 esac
 
 # --- Install ------------------------------------------------------------------
+bundle_id() { plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null; }
+
 # HTTPS only, redirects included, ignoring ~/.curlrc (-q must come first).
 fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$2" "$1"; }
 
@@ -215,8 +217,14 @@ install_linux() {
   fi
   refuse_inside_rex
   command -v curl >/dev/null 2>&1 || die "curl is required to install Rex."
-  local had_unit=0
+  local had_unit=0 disabled="" linger="" u
   [[ ! -e "$UNIT" ]] || had_unit=1
+  if [[ "$DO_SERVICE" -eq 0 ]]; then
+    for u in rex.service rex.socket; do
+      [[ "$(systemctl --user is-enabled "$u" 2>/dev/null)" != disabled ]] || disabled="$disabled $u"
+    done
+    linger="$(loginctl show-user "$(id -un)" -p Linger 2>/dev/null)" || linger=""
+  fi
   TMP="$(mktemp -d)"
   fetch "$INSTALLER_URL" "${TMP}/install.sh" || die "Download of ${INSTALLER_URL} failed."
   [[ -s "${TMP}/install.sh" ]] || die "Downloaded installer is empty."
@@ -228,6 +236,12 @@ install_linux() {
     local bin; bin="$(find_rex)" || die "rex not found after installation."
     log "--no-service: removing the server set up by the installer."
     "$bin" server uninstall || warn "Could not remove the server: run 'rex server uninstall'."
+  fi
+  for u in $disabled; do
+    [[ "$had_unit" -eq 0 ]] || systemctl --user disable "$u" >/dev/null 2>&1 || warn "Could not disable ${u} again."
+  done
+  if [[ "$linger" == "Linger=no" ]]; then
+    loginctl disable-linger "$(id -un)" || warn "Could not turn lingering off again."
   fi
 }
 
@@ -255,6 +269,8 @@ install_macos() {
   # No checksum is published: the signature and Gatekeeper are the only proof.
   codesign --verify --deep --strict "${MOUNT}/Rex.app" || die "Code signature check failed — not installing."
   spctl --assess --type execute "${MOUNT}/Rex.app" || die "Gatekeeper rejected Rex.app — not installing."
+  [[ "$(bundle_id "${MOUNT}/Rex.app")" == com.superlogical.rex ]] \
+    || die "Unexpected bundle identifier — not installing."
   ditto "${MOUNT}/Rex.app" "$APP" || { rm -rf "$APP"; die "Could not copy Rex.app to ${APP_DIR}."; }
   ok "Installed ${APP}."
 }
@@ -335,12 +351,27 @@ running_ok() {
   policy_ok "${cmd% }"
 }
 
-# 0: the server itself listens on a non-wildcard address; 1: it does not; 2: no ss.
+# `rex server tailscale on` adds an embedded node at runtime, outside the flags
+# checked above: turn it off (sessions keep running, repeating it is harmless).
+embedded_off() {
+  "$1" server tailscale off >/dev/null 2>&1 \
+    || die "Could not turn off Rex's embedded Tailscale node: run 'rex server tailscale off'."
+}
+
+# 0: the server itself listens on the host's Tailscale address (or loopback, with
+# userspace networking); 1: it does not; 2: cannot tell.
 listening() {
   command -v ss >/dev/null 2>&1 || return 2
-  local pid; pid="$(main_pid)" || return 1
-  ss -ltnp 2>/dev/null | awk -v port=":${PORT}" -v pid="pid=${pid}," '
-    index($0, pid) && $4 ~ (port "$") && $4 !~ /^(0\.0\.0\.0|\*|\[::\]):/ { found = 1 }
+  local pid out addrs
+  pid="$(main_pid)" || return 1
+  out="$(ss -ltnp 2>/dev/null | awk -v port=":${PORT}" '$4 ~ (port "$")')"
+  [[ -n "$out" ]] || return 1
+  # Sockets listed without any owner: the probe cannot answer.
+  [[ "$out" == *"pid="* ]] || return 2
+  addrs=" $(tailscale ip 2>/dev/null | tr '\n' ' ') 127.0.0.1 ::1 "
+  printf '%s\n' "$out" | awk -v pid="pid=${pid}," -v port=":${PORT}" -v ok="$addrs" '
+    index($0, pid) { a = $4; sub(port "$", "", a); gsub(/[][]/, "", a); sub(/%.*/, "", a)
+                     if (index(ok, " " a " ")) found = 1 }
     END { exit !found }'
 }
 
@@ -352,6 +383,9 @@ setup_service() {
     warn_if_tagged
   fi
   if ! have_systemd_user; then
+    if [[ -f "$STATE" || -f "$DROPIN" || -f "$UNIT" ]]; then
+      die "systemd --user unreachable: the existing server was NOT reconfigured. Run from a normal login session."
+    fi
     warn "systemd --user unavailable (container?). Start the server by hand: $bin server start ${flags[*]-}"
     return 0
   fi
@@ -377,7 +411,7 @@ setup_service() {
 
   local up=0
   [[ "$TAILSCALE" -eq 0 ]] || listening || up=$?
-  if running_ok && [[ "$up" -ne 1 ]]; then return 0; fi
+  if running_ok && [[ "$up" -ne 1 ]]; then embedded_off "$bin"; return 0; fi
 
   # Options only apply to a new server, and socket activation would leave the
   # listener closed until a local client connects: restart the service.
@@ -393,9 +427,10 @@ setup_service() {
     sleep 1
   done
   running_ok || die "The running server does not match the requested access (journalctl --user -u rex.service)."
+  embedded_off "$bin"
   case "$rc" in
     1) die "The Rex server is not listening on port ${PORT} (journalctl --user -u rex.service)." ;;
-    2) warn "'ss' not found: could not verify the listener on port ${PORT}." ;;
+    2) warn "Could not verify the listener on port ${PORT} ('ss' missing or without process owners)." ;;
   esac
 }
 
