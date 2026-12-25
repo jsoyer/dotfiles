@@ -1,0 +1,7 @@
+{
+  "scripts": {
+    "test": {
+      "command": "for t in scripts/test_*.py; do python3 -B \"$t\" || exit 1; done"
+    }
+  }
+}
