@@ -105,9 +105,15 @@ remove_package() {
 remove_binaries() {
     local dir="$1" sudo_cmd="" f
     [[ -w "$dir" ]] || sudo_cmd="sudo"
-    for f in "$dir/rex" "$dir/rex-open" "$dir"/rex-net-*; do
+    # Only what the vendor installs: other rex-net-* helpers are the user's.
+    for f in "$dir/rex" "$dir/rex-net-tailscale" "$dir/rex-net-pair"; do
         [[ -e "$f" || -L "$f" ]] || continue
         run $sudo_cmd rm -f "$f"
+    done
+    [[ ! -L "$dir/rex-open" ]] || run $sudo_cmd rm -f "$dir/rex-open"
+    for f in "$dir"/rex-net-*; do
+        case "${f##*/}" in rex-net-tailscale|rex-net-pair|'rex-net-*') continue ;; esac
+        warn "Left ${f}: not a helper shipped by Rex."
     done
 }
 
@@ -156,8 +162,12 @@ while IFS= read -r bin; do
 done <<< "$BINS"
 
 if [[ "$OS" == Darwin && -d "$APP" ]]; then
-    log "Removing ${APP} (quit Rex first if it is running)."
-    run rm -rf "$APP"
+    if grep -qi superlogical "$APP/Contents/Info.plist" 2>/dev/null; then
+        log "Removing ${APP} (quit Rex first if it is running)."
+        run rm -rf "$APP"
+    else
+        warn "Left ${APP}: could not confirm it is Superlogical's Rex. Remove it yourself."
+    fi
 fi
 
 if [[ "$PURGE" -eq 1 ]]; then

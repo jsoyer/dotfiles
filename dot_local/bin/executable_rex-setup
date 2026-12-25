@@ -37,6 +37,7 @@ set -euo pipefail
 INSTALLER_URL="https://pkgs.superlogical.com/rex/install.sh"
 DMG_URL="https://blob.superlogical.com/download/rex-app/stable/latest.dmg"
 APP_DIR="${REX_APP_DIR:-/Applications}"
+PROC_DIR="${REX_PROC_DIR:-/proc}"
 APP="${APP_DIR}/Rex.app"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT="${UNIT_DIR}/rex.service"
@@ -142,11 +143,6 @@ warn_if_tagged() {
   fi
 }
 
-listening() {
-  command -v ss >/dev/null 2>&1 || return 2
-  ss -ltn 2>/dev/null | grep -q ":${PORT}[[:space:]]"
-}
-
 # --- Option parsing -----------------------------------------------------------
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -200,6 +196,9 @@ case "$(uname -s)" in
 esac
 
 # --- Install ------------------------------------------------------------------
+# HTTPS only, redirects included, ignoring ~/.curlrc (-q must come first).
+fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$2" "$1"; }
+
 # Download to a file first, never curl|sh: a truncated download must not run.
 install_linux() {
   local args=()
@@ -214,11 +213,12 @@ install_linux() {
     run sh '<tmp>/install.sh' ${args[@]+"${args[@]}"}
     return 0
   fi
+  refuse_inside_rex
   command -v curl >/dev/null 2>&1 || die "curl is required to install Rex."
   local had_unit=0
   [[ ! -e "$UNIT" ]] || had_unit=1
   TMP="$(mktemp -d)"
-  curl -fsSL -o "${TMP}/install.sh" "$INSTALLER_URL" || die "Download of ${INSTALLER_URL} failed."
+  fetch "$INSTALLER_URL" "${TMP}/install.sh" || die "Download of ${INSTALLER_URL} failed."
   [[ -s "${TMP}/install.sh" ]] || die "Downloaded installer is empty."
   sh "${TMP}/install.sh" ${args[@]+"${args[@]}"} || die "The Rex installer failed."
 
@@ -247,7 +247,7 @@ install_macos() {
     return 0
   fi
   TMP="$(mktemp -d)"
-  curl -fsSL -o "${TMP}/Rex.dmg" "$DMG_URL" || die "Download of ${DMG_URL} failed."
+  fetch "$DMG_URL" "${TMP}/Rex.dmg" || die "Download of ${DMG_URL} failed."
   mkdir "${TMP}/mnt"
   MOUNT="${TMP}/mnt"
   hdiutil attach "${TMP}/Rex.dmg" -nobrowse -readonly -quiet -mountpoint "$MOUNT" \
@@ -275,29 +275,73 @@ exec_start() {
        END { print last }' "$1"
 }
 
-unit_state() { cat "$UNIT" "$DROPIN" 2>/dev/null || true; }
+unit_prop() { systemctl --user show -p "$1" --value rex.service 2>/dev/null || true; }
 
-# Does the unit itself (written by `rex server install`) carry exactly the
-# wanted flags?
-unit_has_flags() {
-  local line; line="$(exec_start "$UNIT") "
-  if [[ "$TAILSCALE" -eq 0 ]]; then
-    [[ "$line" != *"tailnet://:${PORT}"* ]]
-    return
-  fi
-  [[ "$line" == *"$LISTEN "* ]] || return 1
-  if [[ "$ALLOW_IDENTIFIED" -eq 1 ]]; then [[ "$line" == *" $ALLOW "* ]]
-  else [[ "$line" != *" $ALLOW "* ]]; fi
+# The Debian/Fedora packages ship the unit under /usr/lib/systemd/user; a
+# --user install writes it under ~/.config.
+unit_file() {
+  local f; f="$(unit_prop FragmentPath)"
+  if [[ -n "$f" && -f "$f" ]]; then echo "$f"
+  elif [[ -f "$UNIT" ]]; then echo "$UNIT"
+  else return 1; fi
 }
 
+# Does this command line carry exactly the wanted network access, nothing more?
+policy_ok() {
+  local line=" $1 "
+  if [[ "$TAILSCALE" -eq 1 ]]; then
+    [[ "$line" == *" $LISTEN "* ]] || return 1
+    line="${line/ $LISTEN / }"
+    if [[ "$ALLOW_IDENTIFIED" -eq 1 ]]; then
+      [[ "$line" == *" $ALLOW "* ]] || return 1
+      line="${line/ $ALLOW / }"
+    fi
+  fi
+  case "$line" in
+    *tailnet*|*--extra-listen*|*--tailscale*|*--allow-*) return 1 ;;
+  esac
+}
+
+# `rex server install` takes no server flags on Linux: they go in a drop-in.
 write_dropin() {
-  local line flags="$LISTEN"
-  [[ "$ALLOW_IDENTIFIED" -eq 0 ]] || flags="$flags $ALLOW"
-  line="$(exec_start "$UNIT")"
-  [[ -n "$line" ]] || die "No ExecStart in ${UNIT}: cannot add the Tailscale listener."
-  line="$(printf '%s\n' "$line" | sed "s| *${LISTEN}||g; s| *${ALLOW}||g")"
+  local unit="$1" base line flags=""
+  base="$(exec_start "$unit")"
+  line="$(printf '%s\n' "$base" | sed "s| *${LISTEN}||g; s| *${ALLOW}||g")"
+  if [[ "$TAILSCALE" -eq 1 ]]; then
+    flags=" $LISTEN"
+    [[ "$ALLOW_IDENTIFIED" -eq 0 ]] || flags="$flags $ALLOW"
+  elif [[ "$line" == "$base" ]]; then
+    rm -f "$DROPIN"
+    return 0
+  fi
+  [[ -n "$line" ]] || die "No ExecStart in ${unit}: cannot set the Tailscale listener."
   mkdir -p "${DROPIN%/*}"
-  printf '# Written by rex-setup.\n[Service]\nExecStart=\nExecStart=%s %s\n' "$line" "$flags" > "$DROPIN"
+  printf '# Written by rex-setup.\n[Service]\nExecStart=\nExecStart=%s%s\n' "$line" "$flags" > "$DROPIN"
+}
+
+# What systemd would start, all drop-ins applied.
+effective_cmd() { unit_prop ExecStart | sed -n 's/.*argv\[\]=//; s/ ;.*//p' | head -n 1; }
+
+main_pid() {
+  local p; p="$(unit_prop MainPID)"
+  [[ "$p" =~ ^[1-9][0-9]*$ ]] && echo "$p"
+}
+
+# Is the server that is running right now the one that was asked for?
+running_ok() {
+  local pid cmd
+  pid="$(main_pid)" || return 1
+  cmd="$(tr '\0' ' ' < "${PROC_DIR}/${pid}/cmdline" 2>/dev/null)" || return 1
+  policy_ok "${cmd% }"
+}
+
+# 0: the server itself listens on a non-wildcard address; 1: it does not; 2: no ss.
+listening() {
+  command -v ss >/dev/null 2>&1 || return 2
+  local pid; pid="$(main_pid)" || return 1
+  ss -ltnp 2>/dev/null | awk -v port=":${PORT}" -v pid="pid=${pid}," '
+    index($0, pid) && $4 ~ (port "$") && $4 !~ /^(0\.0\.0\.0|\*|\[::\]):/ { found = 1 }
+    END { exit !found }'
 }
 
 setup_service() {
@@ -308,63 +352,62 @@ setup_service() {
     warn_if_tagged
   fi
   if ! have_systemd_user; then
-    warn "systemd --user unavailable (container?). Start the server by hand: rex server start ${flags[*]-}"
+    warn "systemd --user unavailable (container?). Start the server by hand: $bin server start ${flags[*]-}"
     return 0
   fi
 
-  local before; before="$(unit_state)"
-  # `server install -- FLAGS` is only documented for Windows; on Linux it is
-  # tried, then checked against the unit. A bare `--` drops earlier flags.
-  run "$bin" server install -- ${flags[@]+"${flags[@]}"} \
-    || run "$bin" server install || die "'rex server install' failed."
+  run "$bin" server install || die "'rex server install' failed."
   enable_linger
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    [[ "$TAILSCALE" -eq 0 ]] || log "Would ensure ${UNIT} serves ${flags[*]} (drop-in ${DROPIN} if needed)."
+    [[ "$TAILSCALE" -eq 0 ]] || log "Would ensure rex.service serves ${flags[*]} (drop-in ${DROPIN})."
     return 0
   fi
-  [[ -f "$UNIT" ]] || die "'rex server install' did not create ${UNIT}."
-  if unit_has_flags; then rm -f "$DROPIN"
-  elif [[ "$TAILSCALE" -eq 1 ]]; then write_dropin
-  else rm -f "$DROPIN"; fi
-
-  local changed=0
-  [[ "$(unit_state)" == "$before" ]] || changed=1
-  if [[ "$TAILSCALE" -eq 1 ]]; then
-    local up=0
-    listening || up=$?
-    [[ "$up" -ne 1 ]] || changed=1
-  fi
+  # Remember the request first: a rerun after a failure must move towards it,
+  # never back to a wider access.
   mkdir -p "${STATE%/*}"
   printf 'tailscale=%s\nallow_identified=%s\n' "$TAILSCALE" "$ALLOW_IDENTIFIED" > "$STATE"
-  [[ "$changed" -eq 1 ]] || return 0
+
+  local unit; unit="$(unit_file)" || die "'rex server install' did not set up rex.service."
+  write_dropin "$unit"
+  systemctl --user daemon-reload || die "systemctl --user daemon-reload failed: the server was not changed."
+  policy_ok "$(effective_cmd)" \
+    || die "rex.service would not start with the requested access: check 'systemctl --user cat rex.service'."
+  systemctl --user enable rex.service >/dev/null 2>&1 || warn "Could not enable rex.service at boot."
+
+  local up=0
+  [[ "$TAILSCALE" -eq 0 ]] || listening || up=$?
+  if running_ok && [[ "$up" -ne 1 ]]; then return 0; fi
 
   # Options only apply to a new server, and socket activation would leave the
   # listener closed until a local client connects: restart the service.
   warn "Restarting the Rex server (running sessions end)."
-  systemctl --user daemon-reload
   "$bin" server stop >/dev/null 2>&1 || true
-  systemctl --user enable rex.service >/dev/null 2>&1 || warn "Could not enable rex.service at boot."
-  systemctl --user restart rex.service || die "rex.service did not start (rex server logs)."
+  systemctl --user restart rex.service || die "rex.service did not start (journalctl --user -u rex.service)."
 
-  [[ "$TAILSCALE" -eq 1 ]] || return 0
   local rc=0
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    rc=0; listening || rc=$?
-    [[ "$rc" -eq 1 ]] || break
+    rc=0
+    [[ "$TAILSCALE" -eq 0 ]] || listening || rc=$?
+    if running_ok && [[ "$rc" -ne 1 ]]; then break; fi
     sleep 1
   done
+  running_ok || die "The running server does not match the requested access (journalctl --user -u rex.service)."
   case "$rc" in
-    1) die "Nothing listens on port ${PORT} (see: rex server logs)." ;;
+    1) die "The Rex server is not listening on port ${PORT} (journalctl --user -u rex.service)." ;;
     2) warn "'ss' not found: could not verify the listener on port ${PORT}." ;;
   esac
 }
 
+# Installing or updating can reconfigure, and so end, the server we run in.
+refuse_inside_rex() {
+  [[ -z "${REX_SERVER:-}${REX_BLOCK:-}" ]] \
+    || die "Run this outside Rex (plain ssh or console): it can restart the Rex server."
+}
+
 do_install() {
   # Reconfiguring stops the server, which would kill this script with it.
-  if [[ "$MODE" == headless && "$DO_SERVICE" -eq 1 && -n "${REX_SERVER:-}${REX_BLOCK:-}" ]]; then
-    die "Run this outside Rex (plain ssh or console): configuring restarts the Rex server."
-  fi
+  if [[ "$MODE" == headless && "$DO_SERVICE" -eq 1 ]]; then refuse_inside_rex; fi
   # Fail before touching anything if the server could not be served.
   if [[ "$MODE" == headless && "$DO_SERVICE" -eq 1 && "$TAILSCALE" -eq 1 ]]; then
     tailscale_up || die "Tailscale is required: install it and run 'tailscale up' (or use --no-tailscale)."
@@ -427,7 +470,7 @@ do_status() {
   fi
   printf '  Binary   : %s (%s)\n' "$bin" "$("$bin" version 2>/dev/null | sed -n '1s/^rex //p')"
   if [[ "$MODE" == headless ]]; then
-    if unit_state | grep -q "tailnet://:${PORT}"; then
+    if effective_cmd | grep -q "tailnet://:${PORT}"; then
       printf '  Tailnet  : %s (%s)\n' "$(tailnet_url)" "$(listening && echo listening || echo 'not listening')"
     else
       printf '  Tailnet  : not configured\n'

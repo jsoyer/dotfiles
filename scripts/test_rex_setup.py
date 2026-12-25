@@ -21,11 +21,11 @@ echo "rex $*" >> "$LOG"
 d="$HOME/.config/systemd/user"
 case "$*" in
   version) echo "rex 1.2.3" ;;
-  "server install"*)
-    mkdir -p "$d"
-    extra=""
-    case "$*" in *" -- "*) [ -n "$PERSIST" ] && extra=" ${*#*-- }" ;; esac
-    printf '[Service]\nExecStart=%s server run%s\n' "$0" "$extra" > "$d/rex.service" ;;
+  "server install")
+    if [ -z "$PACKAGED" ]; then
+      mkdir -p "$d"; printf '[Service]\nExecStart=%s server run\n' "$0" > "$d/rex.service"
+    fi ;;
+  "server install "*) echo "server flags are not supported on Linux" >&2; exit 1 ;;
   "server uninstall") rm -f "$d/rex.service" ;;
 esac
 '''
@@ -63,14 +63,26 @@ class Base(unittest.TestCase):
         self.tool("curl", '''echo "curl $*" >> "$LOG"
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
 cp "$FAKE_INSTALLER" "$out"''')
-        self.tool("systemctl", 'echo "systemctl $*" >> "$LOG"')
+        self.proc = self.tmp / "proc"
+        (self.proc / "4242").mkdir(parents=True)
+        self.tool("systemctl", r'''u="$HOME/.config/systemd/user/rex.service"
+[ -f "$u" ] || u="$PACKAGED"
+cmd() { cat "$u" "$HOME"/.config/systemd/user/rex.service.d/*.conf 2>/dev/null | sed -n 's/^ExecStart=\(..*\)/\1/p' | tail -n 1; }
+case "$*" in
+  *"show -p FragmentPath"*) echo "$u" ;;
+  *"show -p ExecStart"*) echo "{ path=rex ; argv[]=$(cmd) ; ignore_errors=no ; }" ;;
+  *"show -p MainPID"*) if [ -f "$REX_PROC_DIR/4242/cmdline" ]; then echo 4242; else echo 0; fi ;;
+  *daemon-reload*) echo "systemctl $*" >> "$LOG"; [ -z "$FAIL_RELOAD" ] ;;
+  *"restart rex.service"*) echo "systemctl $*" >> "$LOG"; cmd | tr ' ' '\0' > "$REX_PROC_DIR/4242/cmdline" ;;
+  *) echo "systemctl $*" >> "$LOG" ;;
+esac''')
         self.tool("loginctl", 'echo "loginctl $*" >> "$LOG"; echo Linger=yes')
         self.tool("sudo", 'echo "sudo $*" >> "$LOG"; "$@"')
         self.tool("sleep", "exit 0")
         self.tailscale()
         # The port is "open" once a unit or drop-in asks for it.
-        self.tool("ss", '''grep -rqs 7297 "$HOME/.config/systemd/user" && \
-echo "LISTEN 0 128 100.64.0.1:7297 0.0.0.0:*"
+        self.tool("ss", '''grep -qs 7297 "$REX_PROC_DIR/4242/cmdline" && \
+echo 'LISTEN 0 128 100.64.0.1:7297 0.0.0.0:* users:(("rex",pid=4242,fd=3))'
 exit 0''')
 
     def tailscale(self, tags=False, up=True):
@@ -97,7 +109,8 @@ esac''' % (extra, 0 if up else 1))
             "HOME": str(self.home), "LOG": str(self.log),
             "PATH": "%s:%s" % (self.fake, self.sys),
             "FAKE_INSTALLER": str(self.tmp / "installer.sh"),
-            "FAKE_REX": str(self.tmp / "rex.fake"), "PERSIST": "",
+            "FAKE_REX": str(self.tmp / "rex.fake"), "PACKAGED": "",
+            "FAIL_RELOAD": "", "REX_PROC_DIR": str(self.proc),
             "REX_APP_DIR": str(self.apps), "TMPDIR": str(self.tmp),
         }
         environ.update(env)
@@ -149,7 +162,7 @@ class LinuxSetup(Base):
         r = self.ok(self.setup_rex("--user", "--channel", "preview"))
         calls = self.calls()
         self.assertIn("installer --channel preview --user", calls)
-        self.assertIn("rex server install -- " + FLAG, calls)
+        self.assertIn("rex server install\n", calls)
         self.assertIn("rex skill setup", calls)
         self.assertIn("systemctl --user restart rex.service", calls)
         self.assertNotIn("allow-anonymous", calls)
@@ -159,10 +172,54 @@ class LinuxSetup(Base):
         self.assertIn("ExecStart=\nExecStart=%s server run %s\n" % (self.local_rex, FLAG), text)
         self.assertIn(ADDRESS, r.stdout)
 
-    def test_persisted_by_install_needs_no_dropin(self):
-        self.ok(self.setup_rex("--user", PERSIST="1"))
-        self.assertFalse(self.dropin.exists())
-        self.assertIn(FLAG, self.unit.read_text())
+    def packaged_unit(self):
+        unit = self.tmp / "usr" / "rex.service"
+        unit.parent.mkdir()
+        self.tool("rex", REX, self.sys)
+        unit.write_text("[Service]\nExecStart=%s server run\n" % (self.sys / "rex"))
+        return str(unit)
+
+    def test_packaged_unit(self):
+        self.ok(self.setup_rex("--no-install", PACKAGED=self.packaged_unit()))
+        self.assertIn("server run " + FLAG, self.dropin.read_text())
+        self.assertFalse(self.unit.exists())
+
+    def test_failed_reload_does_not_leave_access_open(self):
+        self.ok(self.setup_rex("--allow-identified"))
+        r = self.setup_rex("--no-allow-identified", FAIL_RELOAD="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.log.write_text("")
+        self.ok(self.setup_rex("--no-install"))
+        self.assertIn("restart rex.service", self.calls())
+        self.assertNotIn("allow-identified", (self.proc / "4242/cmdline").read_text())
+
+    def test_no_tailscale_strips_flags_from_unit(self):
+        self.ok(self.setup_rex())
+        self.unit.write_text("[Service]\nExecStart=%s server run %s --tailnet-allow-identified\n"
+                             % (self.local_rex, FLAG))
+        self.tool("rex", REX.replace('"server install")', '"server-install-noop")'), self.local_rex.parent)
+        self.ok(self.setup_rex("--no-tailscale", "--no-install"))
+        self.assertNotIn("tailnet", (self.proc / "4242/cmdline").read_text())
+
+    def test_foreign_override_is_rejected(self):
+        d = self.dropin.parent
+        d.mkdir(parents=True)
+        (d / "99-mine.conf").write_text(
+            "[Service]\nExecStart=\nExecStart=/x server run --extra-listen tcp://0.0.0.0:9\n")
+        r = self.setup_rex()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("requested access", r.stderr)
+
+    def test_port_held_by_someone_else(self):
+        self.tool("ss", 'echo "LISTEN 0 128 0.0.0.0:7297 0.0.0.0:* users:((x,pid=7,fd=3))"')
+        self.assertNotEqual(self.setup_rex().returncode, 0)
+
+    def test_update_refused_from_inside_rex(self):
+        self.ok(self.setup_rex("--user"))
+        self.log.write_text("")
+        r = self.setup_rex("--update", REX_BLOCK="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("installer", self.calls())
 
     def test_rerun_does_not_restart(self):
         self.ok(self.setup_rex("--user"))
@@ -261,7 +318,7 @@ class LinuxSetup(Base):
 
     def test_dry_run(self):
         r = self.ok(self.setup_rex("--dry-run", "--user"))
-        self.assertIn("server install -- " + FLAG, r.stdout)
+        self.assertIn(FLAG, r.stdout)
         # Only read-only probes may run.
         for line in self.calls().splitlines():
             self.assertTrue(line.startswith("loginctl show-user"), line)
@@ -324,7 +381,7 @@ class LinuxSetup(Base):
 class LinuxUninstall(Base):
     def install_user(self):
         self.ok(self.setup_rex("--user"))
-        for name in ("rex-net-tailscale", "rex-net-pair"):
+        for name in ("rex-net-tailscale", "rex-net-pair", "rex-net-mine"):
             self.tool(name, "true", self.local_rex.parent)
         (self.local_rex.parent / "rex-open").symlink_to("rex")
         for d in (".config/rex", ".local/state/rex"):
@@ -336,7 +393,7 @@ class LinuxUninstall(Base):
         self.ok(self.run_script(UNINSTALL, "-y"))
         calls = self.calls()
         self.assertLess(calls.index("rex skill remove"), calls.index("rex server uninstall"))
-        self.assertEqual(list(self.local_rex.parent.iterdir()), [])
+        self.assertEqual([p.name for p in self.local_rex.parent.iterdir()], ["rex-net-mine"])
         self.assertFalse(self.dropin.exists())
         self.assertTrue((self.home / ".config/rex").exists())
         self.assertTrue((self.home / ".local/state/rex").exists())
@@ -394,6 +451,7 @@ fi''')
         r = self.ok(self.setup_rex())
         calls = self.calls()
         self.assertIn("latest.dmg", calls)
+        self.assertIn("-q -fsSL --proto =https --proto-redir =https", calls)
         self.assertLess(calls.index("codesign --verify --deep --strict"), calls.index("ditto"))
         self.assertLess(calls.index("spctl --assess"), calls.index("ditto"))
         self.assertIn("hdiutil detach", calls)
@@ -428,8 +486,18 @@ fi''')
         self.assertNotIn("rex server", self.calls())
         self.assertNotIn("curl", self.calls())
 
-    def test_uninstall(self):
+    def vendor_app(self):
+        plist = self.apps / "Rex.app/Contents/Info.plist"
+        plist.parent.mkdir(parents=True)
+        plist.write_text("com.superlogical.rex")
+
+    def test_uninstall_keeps_unknown_app(self):
         (self.apps / "Rex.app").mkdir()
+        self.ok(self.run_script(UNINSTALL, "-y"))
+        self.assertTrue((self.apps / "Rex.app").exists())
+
+    def test_uninstall(self):
+        self.vendor_app()
         data = self.home / "Library/Application Support/rex"
         data.mkdir(parents=True)
         self.ok(self.run_script(UNINSTALL, "-y"))

@@ -749,7 +749,7 @@ rex-setup [--headless|--gui] [--user] [--channel NAME] [--no-tailscale] [--[no-]
 rex-setup --status | --update | --uninstall
 agentctl install rex           # binary/app only (rex-setup --no-service)
 agentctl configure rex         # server and agent skill (rex-setup --no-install)
-agentsvc logs rex              # rex server logs --follow
+agentsvc logs rex              # journalctl --user -u rex.service -f
 ```
 
 Restarting the server ends every program running in its sessions, so

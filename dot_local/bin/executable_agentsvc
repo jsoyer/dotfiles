@@ -176,13 +176,15 @@ cmd_status() {
 }
 
 cmd_update() {
+  local rc=0
   want moshi  && { printf '%s> moshi%s\n'  "$c_b" "$c_0"; update-moshi         || true; }
   want herdr  && { printf '%s> herdr%s\n'  "$c_b" "$c_0"; update-herdr         || true; }
   # Skipped when absent: rex-setup must not act on a machine without Rex.
-  want rex    && [[ -n "$(rex_bin)" ]] && { printf '%s> rex%s\n' "$c_b" "$c_0"; rex-setup --update || true; }
+  want rex    && [[ -n "$(rex_bin)" ]] && { printf '%s> rex%s\n' "$c_b" "$c_0"; rex-setup --update || rc=1; }
   want t3     && { printf '%s> t3%s\n'     "$c_b" "$c_0"; update-t3            || true; }
   want paseo  && { printf '%s> paseo%s\n'  "$c_b" "$c_0"; update-paseo         || true; }
   want livesync && { printf '%s> livesync%s\n' "$c_b" "$c_0"; livesync-update     || true; }
+  return "$rc"
 }
 
 cmd_restart() {
@@ -192,7 +194,9 @@ cmd_restart() {
   want livesync && systemctl --user restart 'livesync-mirror@*.service' && printf 'livesync mirrors restarted\n'
   # Restarting the Rex server ends every program in its sessions: explicit target only.
   if [[ "$TARGET" == "rex" ]]; then
-    systemctl --user restart rex.service && printf 'rex restarted (programs in its sessions were ended)\n'
+    [[ -z "${REX_SERVER:-}${REX_BLOCK:-}" ]] || die "Run this outside Rex: restarting ends this session."
+    systemctl --user restart rex.service || die "rex.service did not restart."
+    printf 'rex restarted (programs in its sessions were ended)\n'
   fi
   # No herdr restart: the server holds your panes and is not managed by systemd.
   # A blunt restart would lose them — update-herdr does the handoff properly.
@@ -208,11 +212,7 @@ cmd_logs() {
   case "$TARGET" in
     moshi)  exec journalctl --user -u moshi-hook.service -f ;;
     herdr)  exec journalctl --user -u herdr-update.service -f ;;
-    rex)
-      local rex
-      rex="$(rex_bin)"
-      [[ -n "$rex" ]] || die "rex is not installed."
-      exec "$rex" server logs --follow ;;
+    rex)    exec journalctl --user -u rex.service -f ;;
     t3)     exec journalctl --user -u t3code.service -f ;;
     paseo)  exec journalctl -u paseo.service -f ;;
     livesync) exec journalctl --user -u 'livesync-mirror@*' -f ;;
