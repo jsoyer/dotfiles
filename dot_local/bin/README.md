@@ -660,8 +660,8 @@ runs it on every change of the script.
 
 ## Self-hosted Agent Stacks
 
-Four independent agent tools with different runtime scopes and service managers.
-**Moshi / T3 / Paseo are not enabled automatically**:
+Five independent agent tools with different runtime scopes and service managers.
+**Moshi / Rex / T3 / Paseo are not enabled automatically**:
 `chezmoi apply` only drops the files on disk. Run `agentctl install <tool>` and
 then `agentctl configure <tool>` on machines that should host them. **herdr is
 the exception**:
@@ -673,10 +673,11 @@ the exception**:
 |-------|---------------|---------|-----------|----------------|
 | **Moshi** (mobile terminal) | `--user` (+ launchd on macOS) | `agentctl install moshi` | `agentctl configure moshi` | `moshi-hook.service`, `moshi-update.{service,timer}` |
 | **herdr** (multiplexer) | `--user` | `agentctl install herdr` | `agentctl configure herdr` | `herdr-update.{service,timer}` (Linux) |
+| **Rex** (terminal + multiplexer) | `--user` on Linux (headless); app on macOS | `agentctl install rex` | `agentctl configure rex` | `rex.service` (created by `rex server install`) |
 | **T3 Code** (headless server) | `--user` (+ linger), Linux only | `agentctl install t3` | `agentctl configure t3`; `agentctl connect t3` | `t3code.service`, update and health timers |
 | **Paseo** (agent server) | **system** (root), Linux only | `agentctl install paseo` (`npm install -g`) | `agentctl configure paseo` | `paseo.service`, firewall, health timer |
 
-`agentctl` is the user-facing lifecycle entry point for all four. It keeps
+`agentctl` is the user-facing lifecycle entry point for all five. It keeps
 software installation separate from configuring a machine as a server:
 
 ```bash
@@ -690,7 +691,7 @@ agentctl uninstall t3           # remove the CLI/service; keep data by default
 agentctl purge t3               # uninstall and erase local T3 data
 ```
 
-Targets are `t3`, `paseo`, `moshi` and `herdr` (`orca`, `happy` and `cursor`
+Targets are `t3`, `paseo`, `moshi`, `herdr` and `rex` (`orca`, `happy` and `cursor`
 only for `uninstall`/`purge`: they are retired).
 For Paseo, `agentctl install paseo` runs `npm install -g @getpaseo/cli@latest`
 (Paseo is a real npm global, not a mise tool: the daemon UI "Update" button
@@ -731,6 +732,35 @@ moshi-setup --status
 moshi-setup --no-service       # binaries only
 moshi pair                     # pair the phone app (after install)
 ```
+
+### rex-setup
+
+Installs and configures [Rex](https://www.superlogical.com/rex): a headless
+personal server on Linux (`rex.service`, `systemd --user`), the graphical app on
+macOS. Headless mode uses Tailscale by default and requires it unless
+`--no-tailscale` is given: the server listens on the
+tailnet (`tailnet://:7297`) and clients connect to
+`http://<host>.<tailnet>.ts.net:7297`; SSH works too. There is no pairing step
+through `agentctl`.
+
+```bash
+rex-setup [--headless|--gui] [--user] [--channel NAME] [--no-tailscale] [--[no-]allow-identified]
+          [--no-service] [--no-install] [--no-skill] [--dry-run] [-y]
+rex-setup --status | --update | --uninstall
+agentctl install rex           # binary/app only (rex-setup --no-service)
+agentctl configure rex         # server and agent skill (rex-setup --no-install)
+agentsvc logs rex              # rex server logs --follow
+```
+
+Restarting the server ends every program running in its sessions, so
+`agentsvc restart` (all targets) skips Rex: use `agentsvc restart rex`. For the
+same reason `rex-setup` and `rex-uninstall` refuse to run inside a Rex terminal.
+The Tailscale access choice is kept in `~/.config/rex-setup/state`.
+
+### rex-uninstall
+
+Removes Rex (`rex-uninstall [-y] [--purge]`); `--purge` also erases local state.
+Also reachable as `agentctl uninstall rex` / `agentctl purge rex`.
 
 ### Retired stacks: cursor-agent, Orca, Happy
 
@@ -1159,7 +1189,7 @@ agentsvc status herdr
 | Alias | Action |
 |-------|--------|
 | `asvcs` / `asvcu` | `agentsvc status` / `agentsvc update` |
-| `<stack>-install` | run the setup script (moshi, herdr, t3, paseo) |
+| `<stack>-install` | run the setup script (moshi, herdr, rex, t3, paseo) |
 | `<stack>-status` | state of binary, service/timer, auth |
 | `<stack>-update` | run the updater (herdr's does a pane handoff) |
 | `<stack>-logs` | follow the relevant journal |
@@ -1407,11 +1437,11 @@ Idempotent installer for the shared headless agent CLI mise set (`mise-agents.to
 
 ### agentctl
 
-Unified lifecycle entry point (`install`, `configure`, `connect`, `hub`, `pair`, `status`, `update`, `uninstall`, `purge`) for hosted agent tools (`t3`, `paseo`, `moshi`, `herdr`).
+Unified lifecycle entry point (`install`, `configure`, `connect`, `hub`, `pair`, `status`, `update`, `uninstall`, `purge`) for hosted agent tools (`t3`, `paseo`, `moshi`, `herdr`, `rex`).
 
 ### agentsvc
 
-Service-level entry point for self-hosted agent stacks (`moshi`, `herdr`, `t3`, `paseo`, `livesync`).
+Service-level entry point for self-hosted agent stacks (`moshi`, `herdr`, `rex`, `t3`, `paseo`, `livesync`).
 
 ### apkw
 

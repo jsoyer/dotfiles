@@ -1613,6 +1613,11 @@ alias "herdr-install" = herdr-setup
 alias "herdr-status" = herdr-setup --status
 alias "herdr-update" = update-herdr
 
+# Rex — Linux (headless server) and macOS (graphical app)
+alias "rex-install" = agentctl install rex
+alias "rex-status" = agentctl status rex
+alias "rex-update" = agentctl update rex
+
 # ============================================================================
 # Self-hosted agent stacks (moshi; orca/cursor/happy retired 2026-12-02) — Linux only
 # ============================================================================
@@ -1630,6 +1635,9 @@ if $nu.os-info.name != "macos" {
     alias "moshi-update" = update-moshi
     def "moshi-logs" [] { ^journalctl --user -u moshi-hook.service -f }
     def "moshi-restart" [] { ^systemctl --user restart moshi-hook.service }
+
+    alias "rex-logs" = agentsvc logs rex
+    alias "rex-restart" = agentsvc restart rex
 }
 
 source ~/.cache/atuin/init.nu

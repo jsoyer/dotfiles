@@ -65,6 +65,9 @@ LIVE='{
           "'"$BASELINE_ENV_KEY"'": "live-value"},
   "somethingNew": true,
   "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "/home/u/.local/bin/rex agent-hook"}]}
+    ],
     "Stop": [
       {"hooks": [{"type": "command", "command": "/opt/vendor/bin/vendor-hook run"}]},
       {"hooks": [{"type": "command", "command": "/opt/vendor/bin/other-hook run"}]}
@@ -88,6 +91,12 @@ check "other-hook survived" "True"  "$(q 'any("other-hook"  in h["command"] for 
 # 4: both live groups share matcher None → one foreign group, not two
 check "foreign groups collapsed into one" "1" \
   "$(q 'sum(1 for g in d["hooks"]["Stop"] if any("vendor" in h["command"] or "other-hook" in h["command"] for h in g["hooks"]))')"
+
+# `rex skill setup` adds a SessionStart hook (command string is illustrative)
+check "rex SessionStart hook survives in its own group" "True" \
+  "$(q 'any([h["command"] for h in g["hooks"]] == ["/home/u/.local/bin/rex agent-hook"] for g in d["hooks"]["SessionStart"])')"
+check "our SessionStart hook is still there" "True" \
+  "$(q 'any("session-start.sh" in h["command"] for g in d["hooks"]["SessionStart"] for h in g["hooks"])')"
 
 # 5 + 6: pre-existing guarantees still hold
 check "live autocompact value wins" "62" "$(q 'd["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]')"
