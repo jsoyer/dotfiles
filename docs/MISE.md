@@ -25,8 +25,15 @@ The global chezmoi config is [dot_config/mise/config.toml.tmpl](../dot_config/mi
 | Intel Mac | Same language runtimes plus CLI tools | mise core, `aqua`, and `conda` |
 | Personal Apple Silicon Mac | Empty global tool list | Homebrew supplies the global runtimes and tools |
 | Linux desktop | Empty global tool list | Native package manager supplies global tools |
-| Debian, Raspberry Pi, and Linux servers | Empty global tool list | System packages; mise remains available for projects |
+| 64-bit Raspberry Pi (not `base`) | atuin | System packages, plus atuin from mise (`aqua`) |
+| Debian, 32-bit Raspberry Pi, and Linux servers | Empty global tool list | System packages; mise remains available for projects |
 | Windows | Empty global tool list | Scoop supplies global tools |
+
+Debian's apt atuin is too old to open a `history.db` written by atuin 18.13+
+(`migration 20260224000100 was previously applied but is missing`), so 64-bit
+Pis take atuin from mise and `run_after_remove-apt-atuin` removes the apt
+package once `mise which atuin` works. Upstream ships no 32-bit ARM binary.
+Keep `history.db`: a current atuin reads it as is.
 
 An empty `[tools]` means these dotfiles do not install global tool versions on
 that host. A project can still declare its own versions in `mise.toml` or

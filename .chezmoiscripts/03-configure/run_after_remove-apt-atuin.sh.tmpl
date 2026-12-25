@@ -1,0 +1,31 @@
+{{- if and (eq .chezmoi.os "linux") (eq (includeTemplate "machine-profile" .) "rpi") (ne .chezmoi.arch "arm") (ne (index . "package_profile" | default "legacy") "base") (eq (includeTemplate "can-sudo" .) "true") -}}
+#!/usr/bin/env bash
+[ -r "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" ] && . "{{ .chezmoi.sourceDir }}/.chezmoitemplates/script-guard.sh" && guard_start 'run_after_remove-apt-atuin.sh'
+# =============================================================================
+# Raspberry Pi: remove the apt atuin once mise provides a current one
+# =============================================================================
+# The apt copy (/usr/bin/atuin) is older than the history.db schema and would
+# still be picked up by the shells before `mise activate`. ~/.local/share/atuin
+# is never touched. Runs on every apply (cheap) so that a first pass where mise
+# was not ready yet is retried. Failures are non-fatal.
+
+set -uo pipefail
+
+dpkg-query -W -f='${Status}' atuin 2>/dev/null | grep -q 'ok installed' || exit 0
+
+MISE="$HOME/.local/bin/mise"
+[[ -x "$MISE" ]] || MISE="$(command -v mise 2>/dev/null || true)"
+if [[ -z "$MISE" ]] || ! "$MISE" which atuin >/dev/null 2>&1; then
+    echo "atuin: keeping the apt package (mise does not provide atuin yet)."
+    exit 0
+fi
+
+if sudo apt-get remove -y atuin; then
+    # Cached shell init files may hold the old binary's hooks.
+    rm -f "$HOME"/.cache/shell/atuin.* "$HOME"/.cache/atuin/init.* "$HOME"/.cache/atuin/meta
+    echo "atuin: removed the apt package (mise provides atuin). Open a new shell."
+else
+    echo "atuin: warning: 'apt-get remove atuin' failed (non-fatal)."
+fi
+exit 0
+{{- end }}
