@@ -1,0 +1,548 @@
+#!/usr/bin/env bash
+#
+# rex-setup — Install and configure Rex (superlogical.com/rex) over Tailscale.
+#
+# Linux is a headless server only (there is no Linux GUI client); macOS is the
+# graphical app, which runs its own server. Idempotent — safe to re-run.
+#
+# The Linux server is served on the host's existing tailscaled, port 7297 (no
+# extra tailnet device, no auth key). By default only the Tailscale user who
+# owns the machine is let in.
+#
+# Usage:
+#   rex-setup                    install (+ server and agent skill)
+#   rex-setup --headless         Linux server (default on Linux)
+#   rex-setup --gui              macOS app (default on macOS)
+#   rex-setup --user             Linux: into ~/.local/bin, no sudo
+#   rex-setup --channel NAME     Linux: stable, preview or snapshot
+#   rex-setup --tailscale        the default, kept for compatibility
+#   rex-setup --no-tailscale     Linux: unix socket / ssh access only
+#   rex-setup --allow-identified Linux: let in anyone Tailscale identifies on
+#                                the tailnet (needed on tagged machines)
+#   rex-setup --no-allow-identified
+#                                back to owner only
+#   rex-setup --no-service       binary/app only (no server, no skill)
+#   rex-setup --no-skill         do not write the agent skill and hooks
+#   rex-setup --no-install       only configure server + skill
+#   rex-setup --status           binary, server, address and skill state
+#   rex-setup --update           re-run the Linux installer
+#   rex-setup --uninstall        run rex-uninstall
+#   rex-setup --dry-run          print without executing
+#   rex-setup -y                 passed on to rex-uninstall
+#   rex-setup -h, --help         this help
+#
+set -euo pipefail
+
+# --- Configuration ------------------------------------------------------------
+INSTALLER_URL="https://pkgs.superlogical.com/rex/install.sh"
+DMG_URL="https://blob.superlogical.com/download/rex-app/stable/latest.dmg"
+APP_DIR="${REX_APP_DIR:-/Applications}"
+PROC_DIR="${REX_PROC_DIR:-/proc}"
+APP="${APP_DIR}/Rex.app"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNIT="${UNIT_DIR}/rex.service"
+DROPIN="${UNIT_DIR}/rex.service.d/10-rex-setup-tailscale.conf"
+PORT=7297
+# Last applied access choice, so a rerun without flags does not revert it.
+STATE="${XDG_CONFIG_HOME:-$HOME/.config}/rex-setup/state"
+LISTEN="--extra-listen tailnet://:${PORT}"
+ALLOW="--tailnet-allow-identified"
+
+MODE=""
+USER_MODE=0
+CHANNEL=""
+TAILSCALE=""
+ALLOW_IDENTIFIED=""
+DO_INSTALL=1
+DO_SERVICE=1
+DO_SKILL=1
+ASSUME_YES=0
+DRY_RUN=0
+ACTION="install"
+
+# --- Helpers ------------------------------------------------------------------
+c_b=$'\033[1;34m'; c_g=$'\033[1;32m'; c_y=$'\033[1;33m'; c_r=$'\033[1;31m'; c_0=$'\033[0m'
+log()  { printf '%s[rex-setup]%s %s\n' "$c_b" "$c_0" "$*"; }
+ok()   { printf '%s[rex-setup]%s %s\n' "$c_g" "$c_0" "$*"; }
+warn() { printf '%s[rex-setup]%s %s\n' "$c_y" "$c_0" "$*" >&2; }
+die()  { printf '%s[rex-setup]%s %s\n' "$c_r" "$c_0" "$*" >&2; exit 1; }
+
+# Run a command, or just print it under --dry-run.
+run() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '  %s+%s %s\n' "$c_y" "$c_0" "$*"
+    return 0
+  fi
+  "$@"
+}
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//; /^set -euo/d'; }
+
+TMP=""
+MOUNT=""
+cleanup() {
+  [[ -z "$MOUNT" ]] || hdiutil detach "$MOUNT" -quiet >/dev/null 2>&1 || true
+  [[ -z "$TMP" ]] || rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+# Debian and Fedora ship an unrelated `rex` ((R)?ex, a Perl script). Never run
+# that one: it would treat "version" as a task of a local Rexfile.
+is_rex() {
+  local f="$1" out
+  [[ -f "$f" && -x "$f" ]] || return 1
+  if head -n 1 "$f" 2>/dev/null | LC_ALL=C grep -q '^#!.*perl'; then return 1; fi
+  out="$(cd / && "$f" version </dev/null 2>/dev/null)" || return 1
+  printf '%s\n' "$out" | head -n 1 | grep -q '^rex [0-9]'
+}
+
+# First genuine Rex: ~/.local/bin, the directory Rex exports to its own
+# terminals, then PATH.
+find_rex() {
+  local d IFS=:
+  for d in "$HOME/.local/bin" ${REX_BIN_DIR:-} $PATH; do
+    if is_rex "${d}/rex"; then echo "${d}/rex"; return 0; fi
+  done
+  return 1
+}
+
+perl_rex_present() {
+  local d IFS=:
+  for d in $PATH; do
+    if [[ -x "${d}/rex" ]] && ! is_rex "${d}/rex"; then return 0; fi
+  done
+  return 1
+}
+
+have_systemd_user() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  [[ "$DRY_RUN" -eq 1 ]] && return 0
+  systemctl --user show-environment >/dev/null 2>&1
+}
+
+# --- Tailscale ----------------------------------------------------------------
+tailscale_up() {
+  command -v tailscale >/dev/null 2>&1 && tailscale status >/dev/null 2>&1
+}
+
+# This machine only, whitespace stripped, so grep can read it without jq.
+self_json() { tailscale status --self --json --peers=false 2>/dev/null | tr -d ' \t\r\n'; }
+
+tailnet_url() {
+  local name
+  name="$(self_json | grep -o '"DNSName":"[^"]*"' | head -n 1 | sed 's/^"DNSName":"//; s/\.*"$//')" || name=""
+  echo "http://${name:-<host>.<tailnet>.ts.net}:${PORT}"
+}
+
+# A tagged machine has no owner, so the default access rule admits nobody.
+warn_if_tagged() {
+  [[ "$ALLOW_IDENTIFIED" -eq 0 ]] || return 0
+  if self_json | grep -q '"Tags":\["'; then
+    warn "This machine is tagged, so it has no owner: nobody can connect over Tailscale."
+    warn "Re-run with --allow-identified to let in anyone Tailscale identifies on the tailnet."
+  fi
+}
+
+# --- Option parsing -----------------------------------------------------------
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --headless)   [[ "$MODE" != gui ]] || die "--headless and --gui are exclusive."; MODE=headless ;;
+    --gui)        [[ "$MODE" != headless ]] || die "--headless and --gui are exclusive."; MODE=gui ;;
+    --user)       USER_MODE=1 ;;
+    --channel)    [[ $# -ge 2 ]] || die "--channel needs a value."; CHANNEL="$2"; shift ;;
+    --tailscale)  TAILSCALE=1 ;;
+    --no-tailscale) TAILSCALE=0 ;;
+    --allow-identified) ALLOW_IDENTIFIED=1 ;;
+    --no-allow-identified) ALLOW_IDENTIFIED=0 ;;
+    --no-service) DO_SERVICE=0; DO_SKILL=0 ;;
+    --no-skill)   DO_SKILL=0 ;;
+    --no-install) DO_INSTALL=0 ;;
+    --status)     ACTION="status" ;;
+    --update)     ACTION="update" ;;
+    --uninstall)  ACTION="uninstall" ;;
+    --dry-run)    DRY_RUN=1 ;;
+    -y|--yes)     ASSUME_YES=1 ;;
+    -h|--help)    usage; exit 0 ;;
+    *)            die "Unknown option: $1 (see --help)" ;;
+  esac
+  shift
+done
+
+case "$CHANNEL" in
+  ""|stable|preview|snapshot) ;;
+  *) die "Unknown channel '${CHANNEL}' (stable, preview or snapshot)." ;;
+esac
+saved() { [[ -f "$STATE" ]] || return 0; sed -n "s/^$1=//p" "$STATE" | head -n 1; }
+[[ -n "$TAILSCALE" ]] || TAILSCALE="$(saved tailscale)"
+[[ -n "$TAILSCALE" ]] || TAILSCALE=1
+[[ -n "$ALLOW_IDENTIFIED" || "$TAILSCALE" == 0 ]] || ALLOW_IDENTIFIED="$(saved allow_identified)"
+[[ -n "$ALLOW_IDENTIFIED" ]] || ALLOW_IDENTIFIED=0
+[[ "$TAILSCALE" -eq 1 || "$ALLOW_IDENTIFIED" -eq 0 ]] \
+  || die "--allow-identified needs Tailscale (drop --no-tailscale)."
+
+[[ "$(id -u)" -ne 0 ]] || die "Do not run as root: the Rex server belongs to your own account."
+
+case "$(uname -s)" in
+  Linux)
+    MODE="${MODE:-headless}"
+    [[ "$MODE" == headless ]] || die "--gui is not available on Linux: Rex has no Linux GUI client."
+    ;;
+  Darwin)
+    MODE="${MODE:-gui}"
+    [[ "$MODE" == gui ]] || die "--headless is not supported on macOS (no documented launchd server); the app runs its own server."
+    [[ "$ALLOW_IDENTIFIED" -eq 0 ]] || die "--allow-identified applies to the Linux headless server only."
+    ;;
+  *) die "Unsupported platform (Linux and macOS only)." ;;
+esac
+
+# --- Install ------------------------------------------------------------------
+bundle_id() { plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null; }
+
+# HTTPS only, redirects included, ignoring ~/.curlrc (-q must come first).
+fetch() { curl -q -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$2" "$1"; }
+
+# Download to a file first, never curl|sh: a truncated download must not run.
+install_linux() {
+  local args=()
+  [[ -z "$CHANNEL" ]] || args+=(--channel "$CHANNEL")
+  [[ "$USER_MODE" -eq 0 ]] || args+=(--user)
+
+  if [[ "$USER_MODE" -eq 0 ]] && perl_rex_present; then
+    die "An unrelated 'rex' ((R)?ex, Perl) is installed and the Rex package would replace it. Use --user, or remove it yourself."
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    run curl -fsSL -o '<tmp>/install.sh' "$INSTALLER_URL"
+    run sh '<tmp>/install.sh' ${args[@]+"${args[@]}"}
+    return 0
+  fi
+  refuse_inside_rex
+  command -v curl >/dev/null 2>&1 || die "curl is required to install Rex."
+  local had_unit=0 disabled="" linger="" u
+  [[ ! -e "$UNIT" ]] || had_unit=1
+  if [[ "$DO_SERVICE" -eq 0 ]]; then
+    for u in rex.service rex.socket; do
+      [[ "$(systemctl --user is-enabled "$u" 2>/dev/null)" != disabled ]] || disabled="$disabled $u"
+    done
+    linger="$(loginctl show-user "$(id -un)" -p Linger 2>/dev/null)" || linger=""
+  fi
+  TMP="$(mktemp -d)"
+  fetch "$INSTALLER_URL" "${TMP}/install.sh" || die "Download of ${INSTALLER_URL} failed."
+  [[ -s "${TMP}/install.sh" ]] || die "Downloaded installer is empty."
+  sh "${TMP}/install.sh" ${args[@]+"${args[@]}"} || die "The Rex installer failed."
+
+  # In --user mode (also forced on image-based systems) the installer runs
+  # `rex server install` itself and has no option to skip it: undo that.
+  if [[ "$DO_SERVICE" -eq 0 && "$had_unit" -eq 0 && -e "$UNIT" ]]; then
+    local bin; bin="$(find_rex)" || die "rex not found after installation."
+    log "--no-service: removing the server set up by the installer."
+    "$bin" server uninstall || warn "Could not remove the server: run 'rex server uninstall'."
+  fi
+  for u in $disabled; do
+    [[ "$had_unit" -eq 0 ]] || systemctl --user disable "$u" >/dev/null 2>&1 || warn "Could not disable ${u} again."
+  done
+  if [[ "$linger" == "Linger=no" ]]; then
+    loginctl disable-linger "$(id -un)" || warn "Could not turn lingering off again."
+  fi
+}
+
+install_macos() {
+  if [[ -d "$APP" ]]; then
+    ok "${APP} already installed (the app updates itself)."
+    return 0
+  fi
+  local version; version="$(sw_vers -productVersion)"
+  [[ "${version%%.*}" -ge 15 ]] || die "Rex needs macOS 15 or newer (found ${version})."
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    run curl -fsSL -o '<tmp>/Rex.dmg' "$DMG_URL"
+    run hdiutil attach '<tmp>/Rex.dmg'
+    run codesign --verify --deep --strict '<mount>/Rex.app'
+    run spctl --assess --type execute '<mount>/Rex.app'
+    run ditto '<mount>/Rex.app' "$APP"
+    return 0
+  fi
+  TMP="$(mktemp -d)"
+  fetch "$DMG_URL" "${TMP}/Rex.dmg" || die "Download of ${DMG_URL} failed."
+  mkdir "${TMP}/mnt"
+  MOUNT="${TMP}/mnt"
+  hdiutil attach "${TMP}/Rex.dmg" -nobrowse -readonly -quiet -mountpoint "$MOUNT" \
+    || die "Could not mount the disk image."
+  # No checksum is published: the signature and Gatekeeper are the only proof.
+  codesign --verify --deep --strict "${MOUNT}/Rex.app" || die "Code signature check failed — not installing."
+  spctl --assess --type execute "${MOUNT}/Rex.app" || die "Gatekeeper rejected Rex.app — not installing."
+  [[ "$(bundle_id "${MOUNT}/Rex.app")" == com.superlogical.rex ]] \
+    || die "Unexpected bundle identifier — not installing."
+  ditto "${MOUNT}/Rex.app" "$APP" || { rm -rf "$APP"; die "Could not copy Rex.app to ${APP_DIR}."; }
+  ok "Installed ${APP}."
+}
+
+# --- Server and skill ---------------------------------------------------------
+enable_linger() {
+  local u; u="$(id -un)"
+  command -v loginctl >/dev/null 2>&1 || return 0
+  if loginctl show-user "$u" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then return 0; fi
+  run loginctl enable-linger "$u" \
+    || warn "Linger not enabled: the server stops at logout. Run: sudo loginctl enable-linger ${u}"
+}
+
+# Last ExecStart= of a unit file, continuation lines joined.
+exec_start() {
+  awk '{ while (sub(/\\$/, "")) { if ((getline n) <= 0) break; $0 = $0 n } }
+       /^ExecStart=./ { last = substr($0, 11) }
+       END { print last }' "$1"
+}
+
+unit_prop() { systemctl --user show -p "$1" --value rex.service 2>/dev/null || true; }
+
+# The Debian/Fedora packages ship the unit under /usr/lib/systemd/user; a
+# --user install writes it under ~/.config.
+unit_file() {
+  local f; f="$(unit_prop FragmentPath)"
+  if [[ -n "$f" && -f "$f" ]]; then echo "$f"
+  elif [[ -f "$UNIT" ]]; then echo "$UNIT"
+  else return 1; fi
+}
+
+# Does this command line carry exactly the wanted network access, nothing more?
+policy_ok() {
+  local line=" $1 "
+  if [[ "$TAILSCALE" -eq 1 ]]; then
+    [[ "$line" == *" $LISTEN "* ]] || return 1
+    line="${line/ $LISTEN / }"
+    if [[ "$ALLOW_IDENTIFIED" -eq 1 ]]; then
+      [[ "$line" == *" $ALLOW "* ]] || return 1
+      line="${line/ $ALLOW / }"
+    fi
+  fi
+  case "$line" in
+    *tailnet*|*--extra-listen*|*--tailscale*|*--allow-*) return 1 ;;
+  esac
+}
+
+# `rex server install` takes no server flags on Linux: they go in a drop-in.
+write_dropin() {
+  local unit="$1" base line flags=""
+  base="$(exec_start "$unit")"
+  line="$(printf '%s\n' "$base" | sed "s| *${LISTEN}||g; s| *${ALLOW}||g")"
+  if [[ "$TAILSCALE" -eq 1 ]]; then
+    flags=" $LISTEN"
+    [[ "$ALLOW_IDENTIFIED" -eq 0 ]] || flags="$flags $ALLOW"
+  elif [[ "$line" == "$base" ]]; then
+    rm -f "$DROPIN"
+    return 0
+  fi
+  [[ -n "$line" ]] || die "No ExecStart in ${unit}: cannot set the Tailscale listener."
+  mkdir -p "${DROPIN%/*}"
+  printf '# Written by rex-setup.\n[Service]\nExecStart=\nExecStart=%s%s\n' "$line" "$flags" > "$DROPIN"
+}
+
+# What systemd would start, all drop-ins applied.
+effective_cmd() { unit_prop ExecStart | sed -n 's/.*argv\[\]=//; s/ ;.*//p' | head -n 1; }
+
+main_pid() {
+  local p; p="$(unit_prop MainPID)"
+  [[ "$p" =~ ^[1-9][0-9]*$ ]] && echo "$p"
+}
+
+# Is the server that is running right now the one that was asked for?
+running_ok() {
+  local pid cmd
+  pid="$(main_pid)" || return 1
+  cmd="$(tr '\0' ' ' < "${PROC_DIR}/${pid}/cmdline" 2>/dev/null)" || return 1
+  policy_ok "${cmd% }"
+}
+
+# `rex server tailscale on` adds an embedded node at runtime, outside the flags
+# checked above: turn it off (sessions keep running, repeating it is harmless).
+embedded_off() {
+  "$1" server tailscale off >/dev/null 2>&1 \
+    || die "Could not turn off Rex's embedded Tailscale node: run 'rex server tailscale off'."
+}
+
+# 0: the server itself listens on the host's Tailscale address (or loopback, with
+# userspace networking); 1: it does not; 2: cannot tell.
+listening() {
+  command -v ss >/dev/null 2>&1 || return 2
+  local pid out addrs
+  pid="$(main_pid)" || return 1
+  out="$(ss -ltnp 2>/dev/null | awk -v port=":${PORT}" '$4 ~ (port "$")')"
+  [[ -n "$out" ]] || return 1
+  # Sockets listed without any owner: the probe cannot answer.
+  [[ "$out" == *"pid="* ]] || return 2
+  addrs=" $(tailscale ip 2>/dev/null | tr '\n' ' ') 127.0.0.1 ::1 "
+  printf '%s\n' "$out" | awk -v pid="pid=${pid}," -v port=":${PORT}" -v ok="$addrs" '
+    index($0, pid) { a = $4; sub(port "$", "", a); gsub(/[][]/, "", a); sub(/%.*/, "", a)
+                     if (index(ok, " " a " ")) found = 1 }
+    END { exit !found }'
+}
+
+setup_service() {
+  local bin="$1" flags=()
+  if [[ "$TAILSCALE" -eq 1 ]]; then
+    read -r -a flags <<< "$LISTEN"
+    [[ "$ALLOW_IDENTIFIED" -eq 0 ]] || flags+=("$ALLOW")
+    warn_if_tagged
+  fi
+  if ! have_systemd_user; then
+    if [[ -f "$STATE" || -f "$DROPIN" || -f "$UNIT" ]]; then
+      die "systemd --user unreachable: the existing server was NOT reconfigured. Run from a normal login session."
+    fi
+    warn "systemd --user unavailable (container?). Start the server by hand: $bin server start ${flags[*]-}"
+    return 0
+  fi
+
+  run "$bin" server install || die "'rex server install' failed."
+  enable_linger
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    [[ "$TAILSCALE" -eq 0 ]] || log "Would ensure rex.service serves ${flags[*]} (drop-in ${DROPIN})."
+    return 0
+  fi
+  # Remember the request first: a rerun after a failure must move towards it,
+  # never back to a wider access.
+  mkdir -p "${STATE%/*}"
+  printf 'tailscale=%s\nallow_identified=%s\n' "$TAILSCALE" "$ALLOW_IDENTIFIED" > "$STATE"
+
+  local unit; unit="$(unit_file)" || die "'rex server install' did not set up rex.service."
+  write_dropin "$unit"
+  systemctl --user daemon-reload || die "systemctl --user daemon-reload failed: the server was not changed."
+  policy_ok "$(effective_cmd)" \
+    || die "rex.service would not start with the requested access: check 'systemctl --user cat rex.service'."
+  systemctl --user enable rex.service >/dev/null 2>&1 || warn "Could not enable rex.service at boot."
+
+  local up=0
+  [[ "$TAILSCALE" -eq 0 ]] || listening || up=$?
+  if running_ok && [[ "$up" -ne 1 ]]; then embedded_off "$bin"; return 0; fi
+
+  # Options only apply to a new server, and socket activation would leave the
+  # listener closed until a local client connects: restart the service.
+  warn "Restarting the Rex server (running sessions end)."
+  "$bin" server stop >/dev/null 2>&1 || true
+  systemctl --user restart rex.service || die "rex.service did not start (journalctl --user -u rex.service)."
+
+  local rc=0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    rc=0
+    [[ "$TAILSCALE" -eq 0 ]] || listening || rc=$?
+    if running_ok && [[ "$rc" -ne 1 ]]; then break; fi
+    sleep 1
+  done
+  running_ok || die "The running server does not match the requested access (journalctl --user -u rex.service)."
+  embedded_off "$bin"
+  case "$rc" in
+    1) die "The Rex server is not listening on port ${PORT} (journalctl --user -u rex.service)." ;;
+    2) warn "Could not verify the listener on port ${PORT} ('ss' missing or without process owners)." ;;
+  esac
+}
+
+# Installing or updating can reconfigure, and so end, the server we run in.
+refuse_inside_rex() {
+  [[ -z "${REX_SERVER:-}${REX_BLOCK:-}" ]] \
+    || die "Run this outside Rex (plain ssh or console): it can restart the Rex server."
+}
+
+do_install() {
+  # Reconfiguring stops the server, which would kill this script with it.
+  if [[ "$MODE" == headless && "$DO_SERVICE" -eq 1 ]]; then refuse_inside_rex; fi
+  # Fail before touching anything if the server could not be served.
+  if [[ "$MODE" == headless && "$DO_SERVICE" -eq 1 && "$TAILSCALE" -eq 1 ]]; then
+    tailscale_up || die "Tailscale is required: install it and run 'tailscale up' (or use --no-tailscale)."
+  elif [[ "$MODE" == gui && "$TAILSCALE" -eq 1 ]]; then
+    tailscale_up || warn "Tailscale is not installed or not running: remote Rex hosts need it."
+  fi
+
+  if [[ "$DO_INSTALL" -eq 1 ]]; then
+    if [[ "$MODE" == gui ]]; then
+      install_macos
+    elif [[ -z "$CHANNEL" ]] && find_rex >/dev/null; then
+      ok "Rex already installed: $(find_rex)"
+    else
+      install_linux
+    fi
+  fi
+
+  local bin=""
+  bin="$(find_rex)" || bin=""
+  if [[ -z "$bin" && "$DRY_RUN" -eq 1 && "$DO_INSTALL" -eq 1 ]]; then bin=rex; fi
+
+  if [[ "$MODE" == headless ]]; then
+    [[ -n "$bin" ]] || die "rex is not installed."
+  else
+    [[ "$DO_INSTALL" -eq 1 || -d "$APP" ]] || die "Rex.app is not installed."
+  fi
+
+  if [[ "$DO_SERVICE" -eq 1 && "$MODE" == headless ]]; then
+    setup_service "$bin"
+  fi
+  if [[ "$DO_SKILL" -eq 1 ]]; then
+    if [[ -n "$bin" ]]; then
+      run "$bin" skill setup || warn "'rex skill setup' failed."
+    else
+      warn "rex CLI not on PATH. Open a Rex terminal and run: rex-setup --no-install"
+    fi
+  fi
+  ok "Done."
+  if [[ "$TAILSCALE" -eq 1 && "$DO_SERVICE" -eq 1 ]]; then
+    if [[ "$MODE" == gui ]]; then
+      log "Add your remote host in Rex with: http://<host>.<tailnet>.ts.net:${PORT}"
+    else
+      log "Connect a client to: $(tailnet_url)"
+    fi
+  fi
+}
+
+# --- Actions ------------------------------------------------------------------
+do_status() {
+  local bin=""
+  bin="$(find_rex)" || bin=""
+  printf '%sRex%s\n' "$c_b" "$c_0"
+  if [[ "$MODE" == gui ]]; then
+    printf '  App      : %s\n' "$([[ -d "$APP" ]] && echo "$APP" || echo missing)"
+    printf '  Tailscale: %s\n' "$(tailscale_up && echo running || echo 'not running')"
+  fi
+  if [[ -z "$bin" ]]; then
+    printf '  Binary   : missing\n'
+    return 0
+  fi
+  printf '  Binary   : %s (%s)\n' "$bin" "$("$bin" version 2>/dev/null | sed -n '1s/^rex //p')"
+  if [[ "$MODE" == headless ]]; then
+    if effective_cmd | grep -q "tailnet://:${PORT}"; then
+      printf '  Tailnet  : %s (%s)\n' "$(tailnet_url)" "$(listening && echo listening || echo 'not listening')"
+    else
+      printf '  Tailnet  : not configured\n'
+    fi
+    printf '  Server   :\n'; "$bin" server status 2>&1 | sed 's/^/    /' || true
+  fi
+  printf '  Skill    :\n'; "$bin" skill status 2>&1 | sed 's/^/    /' || true
+}
+
+do_update() {
+  if [[ "$MODE" == gui ]]; then
+    ok "Rex.app updates itself (Settings > General > App Version)."
+    return 0
+  fi
+  local bin; bin="$(find_rex)" || die "rex is not installed."
+  [[ "$bin" != "$HOME/.local/bin/rex" ]] || USER_MODE=1
+  # Updating must not create a server that was not there before.
+  DO_SERVICE=0
+  install_linux
+  ok "Updated. A running personal server keeps the old version until it restarts."
+}
+
+do_uninstall() {
+  local args=() u=""
+  [[ "$ASSUME_YES" -eq 0 ]] || args+=(-y)
+  [[ "$DRY_RUN" -eq 0 ]] || args+=(--dry-run)
+  local here; here="$(dirname "$0")"
+  for u in "${here}/rex-uninstall" "${here}/executable_rex-uninstall"; do
+    [[ -f "$u" ]] && exec bash "$u" ${args[@]+"${args[@]}"}
+  done
+  command -v rex-uninstall >/dev/null 2>&1 || die "rex-uninstall not found."
+  exec rex-uninstall ${args[@]+"${args[@]}"}
+}
+
+case "$ACTION" in
+  install)   do_install ;;
+  status)    do_status ;;
+  update)    do_update ;;
+  uninstall) do_uninstall ;;
+esac

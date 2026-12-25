@@ -19,7 +19,7 @@ Actions:
   uninstall   Remove the tool/service; retained data depends on the tool.
   purge       Uninstall and remove local state/configuration where supported.
 
-Tools: t3, paseo, moshi, herdr
+Tools: t3, paseo, moshi, herdr, rex
 
 Retired (2026-12-02): orca, happy, cursor (uninstallers purged in HLAB-7).
 
@@ -39,7 +39,7 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then usage; exit 0; fi
 TOOL="$1"; shift
 
 case "$TOOL" in
-  t3|paseo|moshi|herdr) ;;
+  t3|paseo|moshi|herdr|rex) ;;
   orca|happy|cursor)
     die "$TOOL is retired (2026-12-02) and its uninstaller has been removed." ;;
   *) die "unknown tool '$TOOL' (see agentctl --help)" ;;
@@ -51,6 +51,7 @@ require_installed() {
     paseo)  command -v paseo >/dev/null 2>&1 || die "Paseo CLI missing; run: agentctl install paseo (npm install -g @getpaseo/cli@latest)" ;;
     moshi)  command -v moshi-hook >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/moshi-hook" ]] || die "Moshi Hook missing; run: agentctl install moshi" ;;
     herdr)  command -v herdr >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/herdr" ]] || die "herdr missing; run: agentctl install herdr" ;;
+    rex)    command -v rex >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/rex" || -d /Applications/Rex.app || -d "$HOME/Applications/Rex.app" ]] || die "Rex missing; run: agentctl install rex" ;;
   esac
 }
 
@@ -67,6 +68,7 @@ case "$ACTION" in
       paseo)  have npm; exec npm install -g @getpaseo/cli@latest "$@" ;;
       moshi)  run_setup moshi-setup --no-service --no-hooks "$@" ;;
       herdr)  run_setup herdr-setup --no-service "$@" ;;
+      rex)    run_setup rex-setup --no-service "$@" ;;
     esac ;;
   configure)
     require_installed
@@ -75,6 +77,7 @@ case "$ACTION" in
       paseo)  have paseo-setup; exec sudo "$(command -v paseo-setup)" --user "$(id -un)" "$@" ;;
       moshi)  run_setup moshi-setup --no-packages --no-hook "$@" ;;
       herdr)  run_setup herdr-setup "$@" ;;
+      rex)    run_setup rex-setup --no-install "$@" ;;
     esac ;;
   connect)
     [[ "$TOOL" == t3 ]] || die "connect is currently supported for T3 Code only; use 'agentctl pair $TOOL' where pairing is available."
@@ -88,16 +91,24 @@ case "$ACTION" in
       paseo) have paseo-pair; exec paseo-pair "$@" ;;
       moshi) have moshi; exec moshi pair "$@" ;;
       herdr) die "herdr has no client-pairing flow." ;;
+      rex) die "rex has no pairing step here: connect clients over Tailscale to http://<host>.<tailnet>.ts.net:7297 (SSH also works: rex hosts add <name> ssh://user@host)." ;;
     esac ;;
-  status) have agentsvc; exec agentsvc status "$TOOL" "$@" ;;
+  status)
+    # agentsvc is Linux-only; on macOS Rex is a graphical app.
+    if [[ "$TOOL" == rex && "$(uname -s)" == Darwin ]]; then run_setup rex-setup --status "$@"; fi
+    have agentsvc; exec agentsvc status "$TOOL" "$@" ;;
   update)
     case "$TOOL" in
       t3) have update-t3; exec update-t3 "$@" ;;
       paseo) have update-paseo; exec update-paseo "$@" ;;
       moshi) have update-moshi; exec update-moshi "$@" ;;
       herdr) have update-herdr; exec update-herdr "$@" ;;
+      rex) run_setup rex-setup --update "$@" ;;
     esac ;;
   restart|logs)
+    if [[ "$TOOL" == rex && "$(uname -s)" == Darwin ]]; then
+      die "$ACTION is not available for Rex on macOS (graphical app: quit and reopen Rex)."
+    fi
     have agentsvc; exec agentsvc "$ACTION" "$TOOL" "$@" ;;
   uninstall|purge)
     EXTRA=()
@@ -107,6 +118,8 @@ case "$ACTION" in
       paseo)  have paseo-uninstall; exec paseo-uninstall "${EXTRA[@]}" "$@" ;;
       moshi)  have moshi-uninstall; exec moshi-uninstall "${EXTRA[@]}" "$@" ;;
       herdr)  have herdr-uninstall; exec herdr-uninstall "${EXTRA[@]}" "$@" ;;
+      # ${EXTRA[@]+...}: an empty array is "unbound" under set -u on macOS bash 3.2.
+      rex)    have rex-uninstall; exec rex-uninstall ${EXTRA[@]+"${EXTRA[@]}"} "$@" ;;
     esac ;;
   *) usage >&2; die "unknown action '$ACTION'" ;;
 esac

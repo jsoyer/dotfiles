@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# rex-uninstall — take Rex off this machine.
+#
+# Removes the agent skill and hooks, the personal server, then the package, the
+# binaries or the macOS app. Config and saved sessions survive unless --purge.
+# Tailscale itself and the unrelated Perl `rex` ((R)?ex) are never touched.
+
+set -euo pipefail
+
+ASSUME_YES=0
+PURGE=0
+DRY_RUN=0
+APP="${REX_APP_DIR:-/Applications}/Rex.app"
+DROPIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/rex.service.d"
+
+usage() {
+    cat <<'USAGE'
+Usage: rex-uninstall [-y] [--purge] [--dry-run]
+
+  -y, --yes    do not ask for confirmation
+  --purge      also drop the Rex config and saved sessions
+  --dry-run    print without executing
+USAGE
+}
+
+log()  { printf '[rex-uninstall] %s\n' "$*"; }
+warn() { printf '[rex-uninstall] %s\n' "$*" >&2; }
+die()  { warn "$*"; exit 1; }
+
+run() {
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '  + %s\n' "$*"
+        return 0
+    fi
+    "$@"
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes) ASSUME_YES=1 ;;
+        --purge) PURGE=1 ;;
+        --dry-run) DRY_RUN=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "rex-uninstall: unknown option: $arg" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+[[ "$(id -u)" -ne 0 ]] || die "Do not run as root."
+OS="$(uname -s)"
+# Removing the server ends every program in it, this script included.
+[[ -z "${REX_SERVER:-}${REX_BLOCK:-}" ]] || die "Run this outside Rex (plain ssh or console)."
+
+if [[ "$ASSUME_YES" -eq 0 && "$DRY_RUN" -eq 0 ]]; then
+    printf 'Remove Rex (running sessions end)%s? [y/N] ' \
+        "$([[ "$PURGE" -eq 1 ]] && printf ', including config and saved sessions')"
+    read -r reply || reply=""
+    [[ "$reply" =~ ^[Yy]$ ]] || { echo "Aborted."; exit 0; }
+fi
+
+# Same check as rex-setup: never execute or remove the Perl (R)?ex.
+is_rex() {
+    local f="$1" out
+    [[ -f "$f" && -x "$f" ]] || return 1
+    if head -n 1 "$f" 2>/dev/null | LC_ALL=C grep -q '^#!.*perl'; then return 1; fi
+    out="$(cd / && "$f" version </dev/null 2>/dev/null)" || return 1
+    printf '%s\n' "$out" | head -n 1 | grep -q '^rex [0-9]'
+}
+
+# Every genuine Rex, one per line, ~/.local/bin first.
+find_all_rex() {
+    local d seen=":" IFS=:
+    for d in "$HOME/.local/bin" ${REX_BIN_DIR:-} $PATH; do
+        [[ "$seen" != *":$d:"* ]] || continue
+        seen="${seen}${d}:"
+        if is_rex "${d}/rex"; then echo "${d}/rex"; fi
+    done
+}
+
+# Manager and name of the package owning a file, or nothing.
+owner_of() {
+    local out
+    if command -v dpkg >/dev/null 2>&1 && out="$(dpkg -S "$1" 2>/dev/null)"; then
+        echo "apt ${out%%:*}"
+    elif command -v rpm >/dev/null 2>&1 && out="$(rpm -qf --qf '%{NAME}' "$1" 2>/dev/null)"; then
+        echo "rpm $out"
+    elif command -v pacman >/dev/null 2>&1 && out="$(pacman -Qoq "$1" 2>/dev/null)"; then
+        echo "pacman $out"
+    elif command -v apk >/dev/null 2>&1 && apk info -W "$1" >/dev/null 2>&1; then
+        echo "apk rex"
+    fi
+}
+
+remove_package() {
+    local kind="$1" name="$2"
+    case "$kind" in
+        apt) run sudo apt-get remove -y "$name" ;;
+        rpm)
+            if command -v dnf >/dev/null 2>&1; then run sudo dnf remove -y "$name"
+            else run sudo zypper --non-interactive remove "$name"; fi ;;
+        pacman) run sudo pacman -R --noconfirm "$name" ;;
+        apk) run sudo apk del "$name" ;;
+    esac
+}
+
+remove_binaries() {
+    local dir="$1" sudo_cmd="" f
+    [[ -w "$dir" ]] || sudo_cmd="sudo"
+    # Only what the vendor installs: other rex-net-* helpers are the user's.
+    for f in "$dir/rex" "$dir/rex-net-tailscale" "$dir/rex-net-pair"; do
+        [[ -e "$f" || -L "$f" ]] || continue
+        run $sudo_cmd rm -f "$f"
+    done
+    case "$(readlink "$dir/rex-open" 2>/dev/null)" in
+        rex|"$dir/rex") run $sudo_cmd rm -f "$dir/rex-open" ;;
+    esac
+    for f in "$dir"/rex-net-*; do
+        case "${f##*/}" in rex-net-tailscale|rex-net-pair|'rex-net-*') continue ;; esac
+        warn "Left ${f}: not a helper shipped by Rex."
+    done
+}
+
+BINS="$(find_all_rex)"
+
+# Skill and server first: both need the binary.
+first="$(printf '%s\n' "$BINS" | head -n 1)"
+if [[ -n "$first" ]]; then
+    run "$first" skill remove || warn "'rex skill remove' failed."
+    if [[ "$OS" == Linux ]]; then
+        run "$first" server uninstall || warn "'rex server uninstall' failed."
+        # A server started by hand is not covered by `server uninstall`.
+        run "$first" server stop >/dev/null 2>&1 || true
+    fi
+else
+    # Deleting the app would delete the only CLI able to remove its hooks.
+    if [[ "$OS" == Darwin && -d "$APP" ]] \
+        && [[ -e "$HOME/.claude/skills/rex" || -e "$HOME/.agents/skills/rex" ]]; then
+        die "rex CLI not on PATH: run 'rex skill remove' in a Rex terminal first, then rerun outside Rex."
+    fi
+    warn "No Rex binary found: agent skill/hooks and server, if any, were left in place."
+fi
+
+run rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/rex-setup"
+
+# The Tailscale drop-in is ours: `rex server uninstall` leaves it behind.
+if [[ -f "$DROPIN_DIR/10-rex-setup-tailscale.conf" ]]; then
+    run rm -f "$DROPIN_DIR/10-rex-setup-tailscale.conf"
+    run rmdir "$DROPIN_DIR" 2>/dev/null || true
+    run systemctl --user daemon-reload 2>/dev/null || true
+fi
+
+while IFS= read -r bin; do
+    [[ -n "$bin" ]] || continue
+    # On macOS the CLI inside the app goes away with the app.
+    [[ "$bin" != "$APP"/* ]] || continue
+    owner=""
+    [[ "$bin" == "$HOME"/* ]] || owner="$(owner_of "$bin")"
+    if [[ -n "$owner" ]]; then
+        remove_package "${owner%% *}" "${owner#* }" || warn "Could not remove package ${owner#* }."
+    elif [[ "$bin" == "$HOME/.local/bin/rex" || "$bin" == /usr/local/bin/rex ]]; then
+        remove_binaries "${bin%/rex}"
+    else
+        warn "Left ${bin}: not installed by a known method."
+    fi
+done <<< "$BINS"
+
+if [[ "$OS" == Darwin && -d "$APP" ]]; then
+    id="$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist" 2>/dev/null)" || id=""
+    if [[ "$id" == com.superlogical.rex ]]; then
+        log "Removing ${APP} (quit Rex first if it is running)."
+        run rm -rf "$APP"
+    else
+        warn "Left ${APP}: could not confirm it is Superlogical's Rex. Remove it yourself."
+    fi
+fi
+
+if [[ "$PURGE" -eq 1 ]]; then
+    run rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/rex" "${XDG_STATE_HOME:-$HOME/.local/state}/rex"
+    [[ "$OS" != Darwin ]] || run rm -rf "$HOME/Library/Application Support/rex"
+fi
+
+log "Rex removed."

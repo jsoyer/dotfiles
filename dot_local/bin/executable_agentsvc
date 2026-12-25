@@ -5,6 +5,7 @@
 #   moshi   moshi-hook    (--user)  Moshi mobile terminal
 #   herdr   (timer only)            multiplexer — the server daemonizes itself,
 #                                   systemd only manages its update
+#   rex     rex.service   (--user)  Rex multiplexer server (`rex server install`)
 #   t3      t3code        (--user)  T3 Code server (upstream `t3 service`)
 #   paseo   paseo         (system)  Paseo server (paseo-setup, firewall + health timer)
 #   livesync livesync-mirror@* (--user)  Self-hosted LiveSync CLI daemons (livesync-setup
@@ -13,7 +14,7 @@
 #
 # Orca, cursor-worker and Happy were retired (2026-12-02): agentsvc refuses them as targets.
 #
-# Installing stays manual and explicit (moshi-setup / t3-setup / paseo-setup):
+# Installing stays manual and explicit (moshi-setup / rex-setup / t3-setup / paseo-setup):
 # agentsvc only observes and drives what is already in place. No `enable` here.
 #
 # Usage:
@@ -23,7 +24,7 @@
 #   agentsvc logs    <target>   follow the journal (Ctrl-C to quit)
 #   agentsvc reload             systemctl --user daemon-reload + reminder
 #
-# target ∈ moshi | herdr | t3 | paseo | livesync | all
+# target ∈ moshi | herdr | rex | t3 | paseo | livesync | all
 #
 set -uo pipefail
 
@@ -36,9 +37,9 @@ die() { printf '%s[agentsvc]%s %s\n' "$c_r" "$c_0" "$*" >&2; exit 1; }
 usage() { sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//; $d'; }
 
 case "$TARGET" in
-  moshi|herdr|t3|paseo|livesync|all) : ;;
+  moshi|herdr|rex|t3|paseo|livesync|all) : ;;
   orca|cursor|happy) die "${TARGET} is retired (2026-12-02)" ;;
-  *) die "Unknown target: ${TARGET} (moshi|herdr|t3|paseo|livesync|all)" ;;
+  *) die "Unknown target: ${TARGET} (moshi|herdr|rex|t3|paseo|livesync|all)" ;;
 esac
 
 want() { [[ "$TARGET" == "all" || "$TARGET" == "$1" ]]; }
@@ -65,6 +66,19 @@ unit_state() {
 }
 
 row() { printf '  %-22s %s\n' "$1" "$2"; }
+
+# Path of the rex binary (a --user install may not be on PATH), empty if absent.
+# Debian/Fedora ship an unrelated Perl `rex` ((R)?ex): never run that one.
+rex_bin() {
+  local f
+  for f in "$HOME/.local/bin/rex" "$(command -v rex 2>/dev/null)"; do
+    [[ -f "$f" && -x "$f" ]] || continue
+    head -n 1 "$f" 2>/dev/null | LC_ALL=C grep -q '^#!.*perl' && continue
+    printf '%s\n' "$f"
+    return 0
+  done
+  return 0
+}
 
 # Instances of a --user template unit: the loaded ones plus the enabled ones (a *.wants
 # link), so that a stopped unit is still listed. Prints one unit name per line.
@@ -117,6 +131,15 @@ cmd_status() {
     fi
     echo
   fi
+  if want rex; then
+    printf '%srex%s  — multiplexer server\n' "$c_b" "$c_0"
+    row "rex.service" "$(unit_state user rex.service)"
+    local rex
+    rex="$(rex_bin)"
+    row "binary" "${rex:-missing}"
+    [[ -z "$rex" ]] || row "server" "$("$rex" server status 2>/dev/null | head -1)"
+    echo
+  fi
   local n
   if want t3; then
     printf '%sT3 Code%s — user service\n' "$c_b" "$c_0"
@@ -153,11 +176,15 @@ cmd_status() {
 }
 
 cmd_update() {
+  local rc=0
   want moshi  && { printf '%s> moshi%s\n'  "$c_b" "$c_0"; update-moshi         || true; }
   want herdr  && { printf '%s> herdr%s\n'  "$c_b" "$c_0"; update-herdr         || true; }
+  # Skipped when absent: rex-setup must not act on a machine without Rex.
+  want rex    && [[ -n "$(rex_bin)" ]] && { printf '%s> rex%s\n' "$c_b" "$c_0"; rex-setup --update || rc=1; }
   want t3     && { printf '%s> t3%s\n'     "$c_b" "$c_0"; update-t3            || true; }
   want paseo  && { printf '%s> paseo%s\n'  "$c_b" "$c_0"; update-paseo         || true; }
   want livesync && { printf '%s> livesync%s\n' "$c_b" "$c_0"; livesync-update     || true; }
+  return "$rc"
 }
 
 cmd_restart() {
@@ -165,6 +192,12 @@ cmd_restart() {
   want t3     && systemctl --user restart t3code.service        && printf 't3code restarted\n'
   want paseo  && sudo systemctl restart paseo.service           && printf 'paseo restarted\n'
   want livesync && systemctl --user restart 'livesync-mirror@*.service' && printf 'livesync mirrors restarted\n'
+  # Restarting the Rex server ends every program in its sessions: explicit target only.
+  if [[ "$TARGET" == "rex" ]]; then
+    [[ -z "${REX_SERVER:-}${REX_BLOCK:-}" ]] || die "Run this outside Rex: restarting ends this session."
+    systemctl --user restart rex.service || die "rex.service did not restart."
+    printf 'rex restarted (programs in its sessions were ended)\n'
+  fi
   # No herdr restart: the server holds your panes and is not managed by systemd.
   # A blunt restart would lose them — update-herdr does the handoff properly.
   if [[ "$TARGET" == "herdr" ]]; then
@@ -179,10 +212,11 @@ cmd_logs() {
   case "$TARGET" in
     moshi)  exec journalctl --user -u moshi-hook.service -f ;;
     herdr)  exec journalctl --user -u herdr-update.service -f ;;
+    rex)    exec journalctl --user -u rex.service -f ;;
     t3)     exec journalctl --user -u t3code.service -f ;;
     paseo)  exec journalctl -u paseo.service -f ;;
     livesync) exec journalctl --user -u 'livesync-mirror@*' -f ;;
-    all)    die "Pick a target: agentsvc logs moshi|herdr|t3|paseo|livesync" ;;
+    all)    die "Pick a target: agentsvc logs moshi|herdr|rex|t3|paseo|livesync" ;;
   esac
 }
 
@@ -190,7 +224,7 @@ cmd_reload() {
   systemctl --user daemon-reload || die "daemon-reload failed."
   printf '%s[agentsvc]%s systemd --user reloaded.\n' "$c_g" "$c_0"
   printf '%sReminder:%s a unit change only takes effect after a restart —\n' "$c_y" "$c_0"
-  printf '          agentsvc restart moshi|t3|paseo.\n'
+  printf '          agentsvc restart moshi|rex|t3|paseo.\n'
 }
 
 case "$CMD" in
