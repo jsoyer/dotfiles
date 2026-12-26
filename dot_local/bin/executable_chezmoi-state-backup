@@ -37,11 +37,25 @@ if [[ "${1:-}" == "--restore" ]]; then
         trap 'rm -rf "${WORK_DIR}"' EXIT
         age -d -i "${AGE_KEY}" "${RESTORE_FILE}" | tar xz -C "${WORK_DIR}"
         RESTORE_FILE="${WORK_DIR}"
+    elif [[ -f "${RESTORE_FILE}" ]]; then
+        # Unencrypted archives written by earlier versions.
+        WORK_DIR="$(mktemp -d)"
+        trap 'rm -rf "${WORK_DIR}"' EXIT
+        tar xzf "${RESTORE_FILE}" -C "${WORK_DIR}"
+        RESTORE_FILE="${WORK_DIR}"
+    fi
+
+    # The archive holds everything in one chezmoi-state-* directory.
+    for d in "${RESTORE_FILE}"/chezmoi-state-*/; do
+        if [[ -d "${d}" ]]; then RESTORE_FILE="${d%/}"; break; fi
+    done
+    if [[ ! -f "${RESTORE_FILE}/state.json" && ! -f "${RESTORE_FILE}/key.txt" ]]; then
+        echo -e "${RED}Nothing to restore in that backup.${NC}"
+        exit 1
     fi
 
     echo -e "${BLUE}Restoring chezmoi state...${NC}"
     if [[ -f "${RESTORE_FILE}/state.json" ]]; then
-        chezmoi state reset
         echo -e "${GREEN}State dump available at: ${RESTORE_FILE}/state.json${NC}"
         echo "Manual restore: chezmoi state set-bucket --bucket=scriptState < extracted data"
     fi
@@ -56,6 +70,16 @@ if [[ "${1:-}" == "--restore" ]]; then
 fi
 
 # --- Backup mode ---
+# The backup holds the age private key: without a way to encrypt it, write nothing.
+RECIPIENT=""
+if [[ -f "${AGE_KEY}" ]]; then
+    command -v age >/dev/null 2>&1 && command -v age-keygen >/dev/null 2>&1 \
+        || { echo -e "${RED}age and age-keygen are required to encrypt the backup.${NC}"; exit 1; }
+    RECIPIENT="$(age-keygen -y "${AGE_KEY}" 2>/dev/null | head -n 1)" || RECIPIENT=""
+    [[ "${RECIPIENT}" == age1* ]] \
+        || { echo -e "${RED}Could not read a public key from ${AGE_KEY}: no backup written.${NC}"; exit 1; }
+fi
+
 echo -e "${BOLD}Backing up chezmoi state...${NC}"
 
 WORK_DIR="$(mktemp -d)"
@@ -92,20 +116,24 @@ cat > "${BACKUP_PATH}/metadata.json" << METADATA
 }
 METADATA
 
-# 5. Create archive
+# 5. Create the archive, encrypted as it is written: no clear copy on disk
 ARCHIVE="${BACKUP_DIR}/${BACKUP_NAME}.tar.gz"
-tar czf "${ARCHIVE}" -C "${WORK_DIR}" "${BACKUP_NAME}"
-
-# 6. Encrypt with age if key available
-if [[ -f "${AGE_KEY}" ]]; then
-    RECIPIENT="$(grep -v '^#' "${AGE_KEY}" | grep 'public key:' | awk '{print $NF}' 2>/dev/null || true)"
-    if [[ -n "${RECIPIENT}" ]]; then
-        echo -e "  ${BLUE}Encrypting with age...${NC}"
-        age -r "${RECIPIENT}" -o "${ARCHIVE}.age" "${ARCHIVE}"
-        rm -f "${ARCHIVE}"
-        ARCHIVE="${ARCHIVE}.age"
-    fi
+umask 077
+if [[ -n "${RECIPIENT}" ]]; then
+    echo -e "  ${BLUE}Encrypting with age...${NC}"
+    ARCHIVE="${ARCHIVE}.age"
+    tar czf - -C "${WORK_DIR}" "${BACKUP_NAME}" | age -r "${RECIPIENT}" -o "${ARCHIVE}" \
+        || { rm -f "${ARCHIVE}"; echo -e "${RED}Encryption failed: no backup written.${NC}"; exit 1; }
+else
+    tar czf "${ARCHIVE}" -C "${WORK_DIR}" "${BACKUP_NAME}"
 fi
+
+# Earlier versions left the private key in a clear archive: say so.
+for old in "${BACKUP_DIR}"/chezmoi-state-*.tar.gz; do
+    if [[ -f "${old}" && "${old}" != "${ARCHIVE}" ]] && tar tzf "${old}" 2>/dev/null | grep -q '/key\.txt$'; then
+        echo -e "${RED}WARNING: ${old} holds your age private key unencrypted. Delete it.${NC}"
+    fi
+done
 
 # 7. Prune old backups (keep last 5)
 find "${BACKUP_DIR}" -name 'chezmoi-state-*.tar.gz*' -type f | sort -r | tail -n +6 | xargs rm -f 2>/dev/null || true

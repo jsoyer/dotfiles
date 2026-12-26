@@ -40,6 +40,9 @@ jobs:
       - name: No history-purge redaction marker in tracked files
         run: python3 scripts/test_no_redaction_marker.py
 
+      - name: Test chezmoi state backup
+        run: python3 scripts/test_chezmoi_state_backup.py
+
       - name: Chezmoi consistency guards
         run: python3 scripts/test_chezmoi_consistency.py
 
